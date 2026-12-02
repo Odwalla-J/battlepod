@@ -4968,7 +4968,26 @@ static BOOL WINAPI i_ClearCommError(HANDLE h, LPDWORD err, LPCOMSTAT st)
 	return TRUE;
 }
 
-static BOOL WINAPI i_SetCommMask(HANDLE h, DWORD m) { return RIO(h) ? TRUE : o_SetCommMask(h, m); }
+/* Windows completes a pending WaitCommEvent (mask 0) when the mask changes.
+ * The game's board thread relies on it to stop: without it the wait stays
+ * stored, the thread's stack goes, and the next rio_push writes into it. */
+static BOOL WINAPI i_SetCommMask(HANDLE h, DWORD m)
+{
+	if (!RIO(h)) return o_SetCommMask(h, m);
+	if (h == g_rio_h) {
+		EnterCriticalSection(&g_rio_lock);
+		if (g_rio_wait_ov) {
+			if (g_rio_wait_mask) *g_rio_wait_mask = 0;
+			g_rio_wait_ov->Internal = 0;
+			g_rio_wait_ov->InternalHigh = 0;
+			SetEvent(g_rio_wait_ov->hEvent);
+			g_rio_wait_ov = NULL;
+			g_rio_wait_mask = NULL;
+		}
+		LeaveCriticalSection(&g_rio_lock);
+	}
+	return TRUE;
+}
 static BOOL WINAPI i_PurgeComm(HANDLE h, DWORD f) { return RIO(h) ? TRUE : o_PurgeComm(h, f); }
 static BOOL WINAPI i_EscapeCommFunction(HANDLE h, DWORD f)
 {
