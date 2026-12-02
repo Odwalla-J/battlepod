@@ -654,6 +654,8 @@ static void r11_tex_free(struct r11_tex *t)
 	t->t = NULL;
 }
 
+#include "r11tex.c"
+
 /* Read one level of a texture into 0xAARRGGBB. */
 static int r11_read_level(LPDIRECTDRAWSURFACE7 s, uint32_t *out, DWORD w, DWORD h, struct r11_tex *t)
 {
@@ -747,7 +749,17 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 		init[k].SysMemPitch = w * 4;
 		init[k].SysMemSlicePitch = 0;
 	}
-	if (ok && t->nlv) {
+	if (ok && t->nlv && !t->rendered && t->gen == 1) {	/* named by what it holds (not ones the game rewrites, like the HUD's text) */
+		char name[48];
+		r11_tex_name(name, sizeof name, px[0], t->w, t->h);
+		r11_tex_dump(name, px[0], t->w, t->h);
+		if (r11_tex_replace(t, name)) ok = 2;
+	}
+	if (ok == 2) {
+		t->upgen = t->gen;
+		t->upframe = R.frame;
+		R.uploads++;
+	} else if (ok && t->nlv) {
 		r11_tex_free(t);
 		memset(&td, 0, sizeof td);
 		td.Width = t->w;
