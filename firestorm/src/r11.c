@@ -88,6 +88,12 @@ static struct {
 	ID3D11ShaderResourceView *bla_srv, *blb_srv;
 	ID3D11PixelShader *ps_bright, *ps_blur_h, *ps_blur_v;
 	float bloom, bloom_thr;
+	/* sun shadows: MLR's sun (an MLRInfiniteLight, found by its vtable) and the camera */
+	int sun_on;
+	float sun_strength, sun_len, sun_thick, sun_flip, sun_flipz;
+	DWORD *sun_obj;			/* the light, once found */
+	char *sun_scan;			/* the scan's place in memory; NULL when done */
+	int sun_scanning;
 	/* GameOS's state, as last set */
 	DWORD rs[256];
 	DWORD tss[8][32];
@@ -203,14 +209,36 @@ static const char R11_HLSL[] =
 "  float4 out_size;\n"	/* the window's w, h, 1/w, 1/h */
 "  float4 ao_p;\n"	/* radius (metres), strength, on, sharpen */
 "  float4 ao_p2;\n"	/* the frame number, -, -, - */
+"  float4 sun;\n"	/* towards the sun, in view space; how dark its shadow (0 = none) */
+"  float4 sun_p;\n"	/* the longest shadow (m), an occluder's thickness (m), -, - */
 "};\n"
 "Texture2DMS<float> DM : register(t4);\n"
 "float ps_dres(BO i) : SV_Target { return DM.Load(int2(i.p.xy), 0); }\n"
 "Texture2D<float> DS : register(t2);\n"
 "float depth1(float2 uv) { int2 c = int2(uv * out_size.xy * cam.zw); return DS.Load(int3(c, 0)); }\n"
 "float3 view_at(float2 uv, float w) { float2 n = float2(uv.x * 2 - 1, 1 - uv.y * 2); return float3(n.x / cam.x * w, n.y / cam.y * w, w); }\n"
+/* Sun shadow, in screen space: from the pixel towards the sun, is anything
+ * on screen in the way? Only what is drawn can cast; surfaces turned from
+ * the sun are left to the game's own shading. */
+"float sun_shadow(float3 P, float3 N, float2 uv0, float noise) {\n"
+"  if (sun.w <= 0 || P.z < 3) return 1;\n"
+"  float nl = dot(N, sun.xyz);\n"
+"  if (nl <= 0.05) return 1;\n"
+"  const int S = 24;\n"
+"  float len = sun_p.x;\n"
+"  [loop] for (int s = 0; s < S; s++) {\n"
+"    float t = (s + noise) / S; t = t * t;\n"
+"    float3 Q = P + N * (0.02 * P.z) + sun.xyz * (0.3 + t * len);\n"
+"    if (Q.z <= 0.5) break;\n"
+"    float2 uv = float2(Q.x * cam.x / Q.z * 0.5 + 0.5, 0.5 - Q.y * cam.y / Q.z * 0.5);\n"
+"    if (any(uv < 0) || any(uv > 1)) break;\n"
+"    float d = depth1(uv);\n"
+"    if (d > 0 && d < Q.z - 0.01 * Q.z && Q.z - d < sun_p.y) return 1 - sun.w;\n"
+"  }\n"
+"  return 1;\n"
+"}\n"
 "float ps_ao(BO i) : SV_Target {\n"
-"  if (ao_p.z < 0.5) return 1;\n"
+"  if (ao_p.z < 0.5 && sun.w <= 0) return 1;\n"
 "  float w = depth1(i.t);\n"
 "  if (w <= 0) return 1;\n"
 "  float3 P = view_at(i.t, w);\n"
@@ -221,11 +249,12 @@ static const char R11_HLSL[] =
 "  float3 dy = abs(wd - w) < abs(wu - w) ? view_at(i.t + float2(0, px.y), wd) - P : P - view_at(i.t - float2(0, px.y), wu);\n"
 "  float3 N = normalize(cross(dx, dy));\n"
 "  if (N.z > 0) N = -N;\n"
+"  float noise = frac(52.9829189 * frac(dot(i.p.xy, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
+"  float shadow = sun_shadow(P, N, i.t, noise);\n"
 "  float R = ao_p.x;\n"
 "  float rpx = R * cam.x * 0.5 * out_size.x / w;\n"
-"  if (rpx < 2) return 1;\n"
+"  if (ao_p.z < 0.5 || rpx < 2) return shadow;\n"
 "  rpx = min(rpx, 80);\n"
-"  float noise = frac(52.9829189 * frac(dot(i.p.xy, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
 "  float sum = 0; const int K = 12;\n"
 "  [unroll] for (int k = 0; k < K; k++) {\n"
 "    float a = (k + noise) * 2.39996323;\n"
@@ -238,7 +267,7 @@ static const char R11_HLSL[] =
 "    if (vv > 4 * R * R) continue;\n"
 "    sum += max(0, dot(v, N) - 0.01 * w) / (vv + 0.01);\n"
 "  }\n"
-"  return saturate(1 - ao_p.y * 2.0 * sum / K);\n"
+"  return saturate(1 - ao_p.y * 2.0 * sum / K) * shadow;\n"
 "}\n"
 "Texture2D AO : register(t3); SamplerState LS : register(s0);\n"
 "Texture2D BL : register(t5);\n"
@@ -250,7 +279,7 @@ static const char R11_HLSL[] =
 "             + B.Sample(LS, i.t + float2(0, o.y)).rgb + B.Sample(LS, i.t - float2(0, o.y)).rgb;\n"
 "    c = saturate(c + (c - n * 0.25) * ao_p.w);\n"
 "  }\n"
-"  if (ao_p.z > 0.5) {\n"	/* the occlusion, blurred across pixels at about the same distance */
+"  if (ao_p.z > 0.5 || sun.w > 0) {\n"	/* occlusion and sun shadow, blurred across pixels at about the same distance */
 "    float w = depth1(i.t), s = 0, n = 0;\n"
 "    [unroll] for (int y = -2; y <= 2; y++) [unroll] for (int x = -2; x <= 2; x++) {\n"
 "      float2 uv = i.t + float2(x, y) * out_size.zw;\n"
@@ -532,7 +561,7 @@ static int r11_init(void)
 	bd.ByteWidth = sizeof(struct r11_consts);
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cb);
-	bd.ByteWidth = 64;
+	bd.ByteWidth = 96;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cbp);
 	if (FAILED(hr)) { r11_fail("the buffers", hr); goto out; }
 	R.vbpos = R11_VB_BYTES;			/* the first draw starts a fresh buffer */
@@ -630,6 +659,12 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			cfg_str("d3d11", "sharpen", "0", v, sizeof v); R.sharpen = (float)atof(v);
 			cfg_str("d3d11", "bloom", "0.12", v, sizeof v); R.bloom = (float)atof(v);
 			cfg_str("d3d11", "bloom_threshold", "0.85", v, sizeof v); R.bloom_thr = (float)atof(v);
+			R.sun_on = cfg_int("d3d11", "sun_shadows", 1);
+			cfg_str("d3d11", "sun_strength", "0.35", v, sizeof v); R.sun_strength = (float)atof(v);
+			cfg_str("d3d11", "sun_length", "30", v, sizeof v); R.sun_len = (float)atof(v);
+			cfg_str("d3d11", "sun_thickness", "8", v, sizeof v); R.sun_thick = (float)atof(v);
+			R.sun_flip = cfg_int("d3d11", "sun_flip_x", 0) ? -1.0f : 1.0f;
+			R.sun_flipz = cfg_int("d3d11", "sun_flip_z", 1) ? -1.0f : 1.0f;	/* the camera looks along its own -Z */
 		}
 		R.hwnd = d->hwnd;
 		if (!r11_init()) return;
@@ -642,6 +677,8 @@ static void r11_device_gone(void *dev7)
 	if (dev7 && dev7 == R.dev7) {
 		say("d3d11: device %p released; the window back to DirectDraw", dev7);
 		R.dev7 = NULL;
+		R.sun_obj = NULL;
+		R.sun_scanning = 0;
 		if (R.sc) {
 			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, NULL);
 			ID3D11DeviceContext_Flush(R.ctx);
@@ -1208,6 +1245,74 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	R.scene_drawn = 1;
 }
 
+/* MLR's sun: the MLRInfiniteLight (vtable 0x6F853C in this MW4.exe), found by
+ * scanning the game's memory a slice a frame; its lightToWorld is at +0x18 (after the vtable, a word, the intensity and the colour)
+ * (a column-major LinearMatrix4D), the light shining along its Z axis. */
+#define SUN_VTABLE 0x6F853C
+
+static int r11_readable(const void *p, size_t n)
+{
+	MEMORY_BASIC_INFORMATION mi;
+	if (!p || VirtualQuery(p, &mi, sizeof mi) != sizeof mi || mi.State != MEM_COMMIT) return 0;
+	if (!(mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_READ)) || (mi.Protect & PAGE_GUARD)) return 0;
+	return (const char *)p + n <= (const char *)mi.BaseAddress + mi.RegionSize;
+}
+
+static int r11_sun_ok(const DWORD *o)
+{
+	const float *m = (const float *)o + 6;
+	if (!r11_readable(o, 72)) return 0;
+	float zx = m[2], zy = m[6], zz = m[10], l = zx * zx + zy * zy + zz * zz;
+	return o[0] == SUN_VTABLE && l > 0.98f && l < 1.02f;
+}
+
+static void r11_sun_scan(void)
+{
+	MEMORY_BASIC_INFORMATION mi;
+	size_t done = 0;
+
+	if (!R.sun_on || (R.sun_obj && r11_sun_ok(R.sun_obj))) return;
+	if (!R.sun_scanning) { R.sun_scanning = 1; R.sun_scan = (char *)0x10000; R.sun_obj = NULL; }
+	if (!R.sun_scan) return;
+	while (done < (24u << 20) && (ULONG_PTR)R.sun_scan < 0x7FFF0000 && VirtualQuery(R.sun_scan, &mi, sizeof mi) == sizeof mi) {
+		if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
+			DWORD *q = (DWORD *)mi.BaseAddress, *e = (DWORD *)((char *)mi.BaseAddress + mi.RegionSize);
+			for (; q + 16 <= e; q++)
+				if (*q == SUN_VTABLE && r11_sun_ok(q)) {
+					const float *m = (const float *)q + 6;
+					R.sun_obj = q;
+					R.sun_scan = NULL;
+					say("d3d11: the sun at %p, shining along %.3f %.3f %.3f", (void *)q, m[2], m[6], m[10]);
+					return;
+				}
+			done += mi.RegionSize;
+		}
+		R.sun_scan = (char *)mi.BaseAddress + mi.RegionSize;
+	}
+	if ((ULONG_PTR)R.sun_scan >= 0x7FFF0000 || done == 0) {
+		say("d3d11: no sun found - no sun shadows this mission");
+		R.sun_scan = NULL;
+	}
+}
+
+/* Towards the sun in the camera's space (x right, y up, z ahead); 0 if unknown.
+ * The camera's cameraToWorld is at +0x80 in its object (the same layout). */
+static int r11_sun_view(float *out)
+{
+	const float *c, *l;
+	float tx, ty, tz;
+	if (!R.sun_obj || !g_cam_obj || !r11_sun_ok(R.sun_obj) || !r11_readable((const float *)g_cam_obj + 32, 48)) return 0;
+	c = (const float *)g_cam_obj + 32;
+	l = (const float *)R.sun_obj + 6;
+	tx = -l[2]; ty = -l[6]; tz = -l[10];
+	out[0] = (tx * c[0] + ty * c[4] + tz * c[8]) * R.sun_flip;
+	out[1] = tx * c[1] + ty * c[5] + tz * c[9];
+	out[2] = (tx * c[2] + ty * c[6] + tz * c[10]) * R.sun_flipz;
+	if (R.frame % 600 == 1) say("d3d11: towards the sun in view space %.2f %.2f %.2f (camera ahead %.2f %.2f %.2f)",
+				    out[0], out[1], out[2], c[2], c[6], c[10]);
+	return 1;
+}
+
 /* The frame is done: our picture into the window. 1 if presented. */
 static int r11_present(struct dev *d)
 {
@@ -1230,7 +1335,8 @@ static int r11_present(struct dev *d)
 		ID3D11ShaderResourceView *depth = R.msaa > 1 ? R.dres_srv : R.rt2_srv, *nul[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
 		D3D11_MAPPED_SUBRESOURCE m;
 		float fov = g_cam_fov > 0.1f && g_cam_fov < 3.0f ? g_cam_fov : 1.3f, fx = 1.0f / tanf(fov * 0.5f);
-		float cp[16];
+		float cp[24];
+		int sun = 0;
 
 		ID3D11DeviceContext_RSSetState(R.ctx, NULL);
 		ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
@@ -1243,17 +1349,25 @@ static int r11_present(struct dev *d)
 		cp[0] = fx; cp[1] = fx * R.w / R.h; cp[2] = (float)R.scale; cp[3] = (float)R.scale;
 		cp[4] = (float)R.w; cp[5] = (float)R.h; cp[6] = 1.0f / R.w; cp[7] = 1.0f / R.h;
 		cp[8] = R.ao_radius; cp[9] = R.ao_strength; cp[10] = R.ssao ? 1.0f : 0.0f; cp[11] = R.sharpen;
+		cp[19] = 0;
 		cp[12] = (float)(R.frame & 255);
 		cp[13] = (float)cfg_int("d3d11", "ssao_debug", 0);
 		cp[14] = R.bloom;
 		cp[15] = R.bloom_thr;
+		r11_sun_scan();
+		if (R.sun_on && r11_sun_view(cp + 16)) {
+			sun = 1;
+			cp[19] = R.sun_strength;
+			cp[20] = R.sun_len;
+			cp[21] = R.sun_thick;
+		}
 		if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbp, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
 			memcpy(m.pData, cp, sizeof cp);
 			ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cbp, 0);
 		}
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 1, 1, &R.cbp);
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.blit_sampler);
-		if (R.ssao && R.msaa > 1) {		/* sample 0 of each pixel: its distance */
+		if ((R.ssao || sun) && R.msaa > 1) {	/* sample 0 of each pixel: its distance */
 			v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.rw; v.Height = (float)R.rh; v.MinDepth = 0; v.MaxDepth = 1;
 			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.dres_rtv, NULL);
 			ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
@@ -1264,7 +1378,7 @@ static int r11_present(struct dev *d)
 		}
 		v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.w; v.Height = (float)R.h; v.MinDepth = 0; v.MaxDepth = 1;
 		ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
-		if (R.ssao) {
+		if (R.ssao || sun) {
 			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.ao_rtv, NULL);
 			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_ao, NULL, 0);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
@@ -1294,7 +1408,7 @@ static int r11_present(struct dev *d)
 		ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_post, NULL, 0);
 		if (R.bloom > 0) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 5, 1, &R.bla_srv);
 		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.resolved_srv);
-		if (R.ssao) {
+		if (R.ssao || sun) {
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 3, 1, &R.ao_srv);
 		}
@@ -1310,6 +1424,50 @@ static int r11_present(struct dev *d)
 	hr = IDXGISwapChain1_Present(R.sc, 0, 0);
 	if (FAILED(hr)) { r11_fail("Present", hr); return 0; }
 	if (++R.frame == 1) say("d3d11: first frame presented");
+	if (R.frame == 120 && cfg_int("d3d11", "cam_dump", 0)) {	/* research: MLR's lights, found by their vtables */
+		static const DWORD vts[] = { 0x6F853C, 0x6F6CE4, 0x6F849C, 0x6F8584 };
+		static const char *const names[] = { "infinite", "shadow", "infinite+falloff", "ambient" };
+		MEMORY_BASIC_INFORMATION mi;
+		char *a = (char *)0x10000;
+		char path[MAX_PATH];
+		FILE *f;
+		int found = 0;
+		snprintf(path, sizeof path, "%sd3d11-lights.txt", g_dir);
+		f = fopen(path, "a");
+		while (f && (ULONG_PTR)a < 0x7FFF0000 && VirtualQuery(a, &mi, sizeof mi) == sizeof mi) {
+			if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
+				DWORD *p = (DWORD *)mi.BaseAddress, *e = (DWORD *)((char *)mi.BaseAddress + mi.RegionSize);
+				for (; p + 64 <= e && found < 64; p++) {
+					int k;
+					for (k = 0; k < 4 && *p != vts[k]; k++) ;
+					if (k < 4) {
+						const float *fl = (const float *)p;
+						int j;
+						fprintf(f, "%s %p", names[k], (void *)p);
+						for (j = 0; j < 64; j++) fprintf(f, " %.5g", fl[j]);
+						fputc(10, f);
+						found++;
+					}
+				}
+			}
+			a = (char *)mi.BaseAddress + mi.RegionSize;
+		}
+		if (f) fclose(f);
+		say("d3d11: research: %d MLR lights written to d3d11-lights.txt", found);
+	}
+	if (g_cam_obj && R.frame % 60 == 0 && cfg_int("d3d11", "cam_dump", 0)) {	/* research: the camera's memory, once a second */
+		char path[MAX_PATH];
+		FILE *f;
+		snprintf(path, sizeof path, "%sd3d11-cam.txt", g_dir);
+		if ((f = fopen(path, "a"))) {
+			const float *c = (const float *)g_cam_obj;
+			int k;
+			fprintf(f, "%lu %p", (unsigned long)R.frame, g_cam_obj);
+			for (k = 0; k < 256; k++) fprintf(f, " %.5g", c[k]);
+			fputc(10, f);
+			fclose(f);
+		}
+	}
 	if (GetTickCount() - R.tick > 10000) {
 		R.tick = GetTickCount();
 		say("d3d11: frame %lu: %lu draws, %lu triangles a frame; %d textures, %lu uploads so far",

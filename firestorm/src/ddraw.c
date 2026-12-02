@@ -2705,6 +2705,7 @@ static int wide_cam(void *cam)
 }
 
 static float g_cam_fov;			/* the main view's field of view across, radians, for d3d11 */
+static void *g_cam_obj;			/* the main view's camera (for d3d11's camera dump) */
 
 static void __fastcall h_SetPerspective(void *cam, void *edx, float n, float f, const float *fov, float h2w)
 {
@@ -2720,11 +2721,11 @@ static void __fastcall h_SetPerspective(void *cam, void *edx, float n, float f, 
 		nf = 2.0f * atanf(tanf(*fov * 0.5f) * 0.75f / want);
 		say("main view: camera %p widened, %.1f degrees across instead of %.1f", cam,
 		    nf * 57.29578f, *fov * 57.29578f);
-		if (from == 0x514710 || from == 0x57AE86) g_cam_fov = nf;
+		if (from == 0x514710 || from == 0x57AE86) { g_cam_fov = nf; g_cam_obj = cam; }
 		((SetPersp_t)SET_PERSPECTIVE)(cam, 0, n, f, &nf, want);
 		return;
 	}
-	if (fov && from == 0x514710 && fabsf(h2w - 0.75f) < 0.001f) g_cam_fov = *fov;
+	if (fov && from == 0x514710 && fabsf(h2w - 0.75f) < 0.001f) { g_cam_fov = *fov; g_cam_obj = cam; }
 	((SetPersp_t)SET_PERSPECTIVE)(cam, 0, n, f, fov, h2w);
 }
 
