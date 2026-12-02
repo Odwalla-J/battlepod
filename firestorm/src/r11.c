@@ -113,6 +113,15 @@ static struct {
 		 ID3D11ShaderResourceView *srv; ID3D11SamplerState *smp; float atest, aref; } sh[4096];
 	int nsh;
 	int wrapped;			/* the ring buffers started again during this frame */
+	/* MLR's shapes drawn as lines over the picture ([d3d11] mlr_debug) */
+	int mlr_debug;
+	int mlr_shadows;		/* the shadow map from MLR's meshes ([d3d11] mlr_shadows) */
+	ID3D11Buffer *mlr_vb;
+	UINT mlr_tris;
+	ID3D11VertexShader *vs_dbg;
+	ID3D11PixelShader *ps_dbg;
+	ID3D11InputLayout *il_dbg;
+	ID3D11Buffer *dbg_vb;
 	int fresh;			/* no draw yet this frame */
 	/* GameOS's state, as last set */
 	DWORD rs[256];
@@ -236,7 +245,7 @@ static const char R11_HLSL[] =
 "Texture2D<float> SM : register(t6); SamplerComparisonState SC : register(s1);\n"
 /* Sun shadow from the shadow map: the pixel in the map's space, 3x3 taps. */
 "float sun_map(float3 P, float3 N) {\n"
-"  float3 Q = P + N * (0.004 * P.z + 0.05);\n"
+"  float3 Q = P + N * (0.006 * P.z + 0.1) + sun.xyz * (0.4 + 0.008 * P.z);\n"	/* off the surface, towards the sun: the receiver is rebuilt from depth, the casters are exact */
 "  float4 q = float4(Q, 1);\n"
 "  float3 l = float3(dot(lrow0, q), dot(lrow1, q), dot(lrow2, q));\n"
 "  float2 uv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5);\n"
@@ -294,6 +303,7 @@ static const char R11_HLSL[] =
 "  float3 dy = abs(wd - w) < abs(wu - w) ? view_at(i.t + float2(0, px.y), wd) - P : P - view_at(i.t - float2(0, px.y), wu);\n"
 "  float3 N = normalize(cross(dx, dy));\n"
 "  if (N.z > 0) N = -N;\n"
+"  if (ao_p2.y > 3.5) return saturate(dot(N, sun.xyz));\n"	/* ssao_debug=4: how squarely each surface faces the sun */
 "  float noise = frac(52.9829189 * frac(dot(i.p.xy, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
 "  float shadow = sun_shadow(P, N, i.t, noise);\n"
 "  float R = ao_p.x;\n"
@@ -375,7 +385,10 @@ static const char R11_HLSL[] =
 "  return o;\n"
 "}\n"
 "Texture2D ST : register(t0); SamplerState SS : register(s0);\n"
-"void ps_shadow(SO i) { if (sh_at.x > 0.5 && ST.Sample(SS, i.t).a <= sh_at.y) discard; }\n";
+"void ps_shadow(SO i) { if (sh_at.x > 0.5 && ST.Sample(SS, i.t).a <= sh_at.y) discard; }\n"
+/* Debug lines (MLR's shapes, [d3d11] mlr_debug): clip-space points, one colour. */
+"float4 vs_dbg(float4 p : POSITION) : SV_Position { return p; }\n"
+"float4 ps_dbg() : SV_Target { return float4(0.2, 1, 0.2, 1); }\n";
 
 typedef HRESULT (WINAPI *D3DCompile_t)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
 				       LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
@@ -688,6 +701,30 @@ static int r11_init(void)
 		else say("d3d11: sun shadows from a %ux%u map over %.0f m", R.smap_size, R.smap_size, R.smap_range);
 	}
 
+	if (R.mlr_debug || R.mlr_shadows) {
+		D3D11_INPUT_ELEMENT_DESC de;
+		D3D11_BUFFER_DESC db;
+		ID3DBlob *bv = r11_compile("vs_dbg", "vs_5_0"), *bp = r11_compile("ps_dbg", "ps_5_0");
+		HRESULT h3 = bv && bp ? S_OK : E_FAIL;
+		memset(&de, 0, sizeof de);
+		de.SemanticName = "POSITION";
+		de.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+		if (SUCCEEDED(h3)) h3 = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(bv), ID3D10Blob_GetBufferSize(bv), NULL, &R.vs_dbg);
+		if (SUCCEEDED(h3)) h3 = ID3D11Device_CreateInputLayout(R.dev, &de, 1, ID3D10Blob_GetBufferPointer(bv), ID3D10Blob_GetBufferSize(bv), &R.il_dbg);
+		if (SUCCEEDED(h3)) h3 = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bp), ID3D10Blob_GetBufferSize(bp), NULL, &R.ps_dbg);
+		if (bv) ID3D10Blob_Release(bv);
+		if (bp) ID3D10Blob_Release(bp);
+		memset(&db, 0, sizeof db);
+		db.ByteWidth = 400000 * 16;
+		db.Usage = D3D11_USAGE_DYNAMIC;
+		db.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+		db.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+		if (SUCCEEDED(h3)) h3 = ID3D11Device_CreateBuffer(R.dev, &db, NULL, &R.dbg_vb);
+		db.ByteWidth = 600000 * 16;
+		if (SUCCEEDED(h3)) h3 = ID3D11Device_CreateBuffer(R.dev, &db, NULL, &R.mlr_vb);
+		if (FAILED(h3)) { say("d3d11: no MLR debug lines or shadows (%08lX)", (unsigned long)h3); R.mlr_debug = R.mlr_shadows = 0; }
+	}
+
 	memset(&smp, 0, sizeof smp);
 	smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 	smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -785,12 +822,16 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			cfg_str("d3d11", "sun_length", "30", v, sizeof v); R.sun_len = (float)atof(v);
 			cfg_str("d3d11", "sun_thickness", "8", v, sizeof v); R.sun_thick = (float)atof(v);
 			R.sun_flip = cfg_int("d3d11", "sun_flip_x", 0) ? -1.0f : 1.0f;
-			R.sun_flipz = cfg_int("d3d11", "sun_flip_z", 1) ? -1.0f : 1.0f;	/* the camera looks along its own -Z */
+			R.sun_flipz = cfg_int("d3d11", "sun_flip_z", 0) ? -1.0f : 1.0f;	/* the camera looks along its +Z (MLR's meshes line up so) */
 			cfg_str("d3d11", "sun_method", "screen", v, sizeof v); R.sun_map = !_stricmp(v, "map");
 			R.smap_size = cfg_int("d3d11", "sun_map_size", 4096);
 			if (R.smap_size < 512 || R.smap_size > 8192) R.smap_size = 4096;
 			cfg_str("d3d11", "sun_map_range", "400", v, sizeof v); R.smap_range = (float)atof(v);
 			if (R.smap_range < 20) R.smap_range = 400;
+			if (cfg_int("d3d11", "mlr", 0) || cfg_int("d3d11", "mlr_debug", 0)) mlr_install();
+			if (cfg_int("d3d11", "mlr_shadows", 0)) mlr_install();
+			R.mlr_debug = cfg_int("d3d11", "mlr_debug", 0) && g_mlr_on;
+			R.mlr_shadows = cfg_int("d3d11", "mlr_shadows", 0) && g_mlr_on;
 		}
 		R.hwnd = d->hwnd;
 		if (!r11_init()) return;
@@ -1460,6 +1501,69 @@ static int r11_sun_view(float *out)
 	return 1;
 }
 
+/* The shadow map from MLR's meshes: every triangle of every shape drawn this
+ * frame, shape -> world -> camera (view) -> the map, on the CPU; drawn
+ * depth-only. The shadow pass's state is set. 1 if drawn. */
+static int r11_mlr_shadow(const float *rows)
+{
+	const float *c;
+	D3D11_MAPPED_SUBRESOURCE m;
+	float *out;
+	UINT n = 0, max = 600000, stride = 16, off = 0;
+	int i, k, t;
+	static DWORD told;
+
+	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return 0;
+	c = (const float *)g_cam_obj + 32;
+	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
+	out = m.pData;
+	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++) {
+		const float *M = g_mlr_shapes[i].m;
+		void **prims;
+		int np = mlr_shape_prims(g_mlr_shapes[i].shape, &prims);
+		for (k = 0; k < np && n + 3 <= max; k++) {
+			const float *pv;
+			const BYTE *ix;
+			int nv, ni, e;
+			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
+			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
+				float q[3][4];
+				for (e = 0; e < 3; e++) {
+					const float *P;
+					float d[3], v[3];
+					if (ix[t + e] >= nv) break;
+					P = pv + ix[t + e] * 3;
+					d[0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3] - c[3];
+					d[1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7] - c[7];
+					d[2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11] - c[11];
+					v[0] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
+					v[1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
+					v[2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
+					if (v[2] < 3.0f && v[2] > -3.0f && v[0] * v[0] + v[1] * v[1] < 25.0f) break;	/* the cockpit */
+					q[e][0] = rows[0] * v[0] + rows[1] * v[1] + rows[2] * v[2] + rows[3];
+					q[e][1] = rows[4] * v[0] + rows[5] * v[1] + rows[6] * v[2] + rows[7];
+					q[e][2] = rows[8] * v[0] + rows[9] * v[1] + rows[10] * v[2] + rows[11];
+					q[e][3] = 1.0f;
+				}
+				if (e < 3) continue;
+				memcpy(out + n * 4, q, sizeof q);
+				n += 3;
+			}
+		}
+	}
+	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlr_vb, 0);
+	R.mlr_tris = n / 3;
+	if (GetTickCount() - told > 10000) { told = GetTickCount(); say("mlr: the shadow map from %d shapes, %u triangles", g_mlr_nshapes, n / 3); }
+	if (!n) return 0;
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
+	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.mlr_vb, &stride, &off);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_dbg, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, NULL, NULL, 0);
+	ID3D11DeviceContext_Draw(R.ctx, n, 0);
+	return 1;
+}
+
 /* The frame's opaque triangles drawn again, from the sun, into the shadow
  * map: an orthographic view along the sun's light covering the view frustum
  * out to sun_map_range. Sets cp[22..35] (map on, texel, the view-to-map rows). */
@@ -1512,7 +1616,9 @@ static void r11_shadow_pass(float *cp)
 	ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 2, 1, &R.cbs);
 	sc[0] = 2.0f / R.w; sc[1] = -2.0f / R.h; sc[2] = cp[0]; sc[3] = cp[1];
 	memcpy(sc + 4, rows, sizeof rows);
-	for (i = 0; i < R.nsh; i++) {
+	if (R.mlr_shadows && g_mlr_nshapes && r11_mlr_shadow(rows)) i = R.nsh;	/* drawn from MLR's meshes */
+	else i = 0;
+	for (; i < R.nsh; i++) {
 		float at = R.sh[i].atest;
 		if (at != lastat) {
 			sc[16] = at; sc[17] = R.sh[i].aref; sc[18] = sc[19] = 0;
@@ -1539,6 +1645,82 @@ static void r11_shadow_pass(float *cp)
 	cp[22] = 1.0f;
 	cp[23] = 1.0f / R.smap_size;
 	memcpy(cp + 24, rows, sizeof rows);
+}
+
+/* MLR's shapes as lines: shape space, by shapeToWorld into the world, by
+ * the camera into view space, projected with the main view's field of view. */
+static unsigned g_mlr_front, g_mlr_behind;
+
+static void r11_mlr_debug(ID3D11RenderTargetView *bbv)
+{
+	const float *c;
+	float fov = g_cam_fov > 0.1f && g_cam_fov < 3.0f ? g_cam_fov : 1.3f, fx = 1.0f / tanf(fov * 0.5f), fy = fx * R.w / R.h;
+	D3D11_MAPPED_SUBRESOURCE m;
+	D3D11_VIEWPORT v;
+	float *out;
+	UINT n = 0, max = 400000, stride = 16, off = 0;
+	int i, k, t;
+	static DWORD told;
+
+	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return;
+	c = (const float *)g_cam_obj + 32;
+	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.dbg_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+	out = m.pData;
+	for (i = 0; i < g_mlr_nshapes && n + 6 <= max; i++) {
+		const float *M = g_mlr_shapes[i].m;
+		void **prims;
+		int np = mlr_shape_prims(g_mlr_shapes[i].shape, &prims);
+		for (k = 0; k < np && n + 6 <= max; k++) {
+			const float *pv;
+			const BYTE *ix;
+			int nv, ni;
+			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
+			for (t = 0; t + 2 < ni && n + 6 <= max; t += 3) {
+				float q[3][4];
+				int e, bad = 0;
+				for (e = 0; e < 3; e++) {
+					const float *P;
+					float w[3], d[3], vx, vy, vz;
+					if (ix[t + e] >= nv) { bad = 1; break; }
+					P = pv + ix[t + e] * 3;
+					w[0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3];
+					w[1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7];
+					w[2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11];
+					d[0] = w[0] - c[3]; d[1] = w[1] - c[7]; d[2] = w[2] - c[11];
+					vx = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
+					vy = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
+					vz = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
+					if (vz > 0.5f) g_mlr_front++; else if (vz < -0.5f) g_mlr_behind++;
+					if (vz < 0.5f) { bad = 1; break; }
+					q[e][0] = vx * fx; q[e][1] = vy * fy; q[e][2] = 0.5f * vz; q[e][3] = vz;
+				}
+				if (bad) continue;
+				memcpy(out + n * 4, q[0], 16); memcpy(out + n * 4 + 4, q[1], 16);
+				memcpy(out + n * 4 + 8, q[1], 16); memcpy(out + n * 4 + 12, q[2], 16);
+				memcpy(out + n * 4 + 16, q[2], 16); memcpy(out + n * 4 + 20, q[0], 16);
+				n += 6;
+			}
+		}
+	}
+	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.dbg_vb, 0);
+	if (GetTickCount() - told > 10000) {
+		told = GetTickCount();
+		say("mlr: %d shapes this frame, %u line points; vertices in front %u, behind %u", g_mlr_nshapes, n, g_mlr_front, g_mlr_behind);
+	}
+	g_mlr_front = g_mlr_behind = 0;
+	if (!n) return;
+	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.w; v.Height = (float)R.h; v.MinDepth = 0; v.MaxDepth = 1;
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &bbv, NULL);
+	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, NULL, 0);
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
+	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.dbg_vb, &stride, &off);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_LINELIST);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_dbg, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_dbg, NULL, 0);
+	ID3D11DeviceContext_Draw(R.ctx, n, 0);
 }
 
 /* The frame is done: our picture into the window. 1 if presented. */
@@ -1588,7 +1770,7 @@ static int r11_present(struct dev *d)
 			cp[19] = R.sun_strength;
 			cp[20] = R.sun_len;
 			cp[21] = R.sun_thick;
-			if (R.sun_map && R.nsh && !R.wrapped) r11_shadow_pass(cp);
+			if (R.sun_map && ((R.nsh && !R.wrapped) || (R.mlr_shadows && g_mlr_nshapes))) r11_shadow_pass(cp);
 		}
 		if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbp, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
 			memcpy(m.pData, cp, sizeof cp);
@@ -1655,6 +1837,8 @@ static int r11_present(struct dev *d)
 	if (R.ibpos > R11_IB_BYTES / 2) R.ibpos = R11_IB_BYTES;
 	R.fresh = 1;			/* a start from the top here is not a wrap within a frame */
 	ID3D11RenderTargetView_Release(bbv);
+	if (R.mlr_debug) { mlr_dump_once(); mlr_dump_detail(); r11_mlr_debug(bbv); }
+	mlr_frame_done();
 	if (R.snap_post) {
 		R.snap_post = 0;
 		r11_save(bb, d, "post");

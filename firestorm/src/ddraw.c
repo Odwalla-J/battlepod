@@ -1261,6 +1261,7 @@ static int ready_present(struct dev *d)
 }
 
 static void probe_frame(void);
+static void mlr_probe_frame(void);
 static int r11_present(struct dev *d);
 static int r11_snapshot(struct dev *d);
 
@@ -1272,7 +1273,7 @@ static void present(struct dev *d)
 	HRESULT hr;
 	DWORD x, y;
 
-	if (d->kind == K_MAIN) probe_frame();
+	if (d->kind == K_MAIN) { probe_frame(); mlr_probe_frame(); }
 	if (!src || !d->w) return;
 	if (ready_present(d)) return;
 	ms_since(&t);
@@ -2912,8 +2913,10 @@ static void text_hooks(void)
 #define GOS_DRAW_QUADS 0x45C500
 #define GOS_DRAW_LINES 0x45C490
 #define GOS_DEVICE 0x796B0C			/* the IDirect3DDevice7 GameOS draws with */
+#include "mlr.c"
 #include "r11.c"
 #include "d3dprobe.c"
+#include "mlrprobe.c"
 typedef void (__fastcall *HudQuad_t)(void *q, void *edx, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5);
 typedef void (__stdcall *DrawQuads_t)(float *v, int n);
 static HudQuad_t o_HudQuad, o_HudQuadDraw;
