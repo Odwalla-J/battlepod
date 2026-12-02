@@ -166,3 +166,109 @@ static void mlr_dump_detail(void)
 		shown++;
 	}
 }
+
+/* ------------------------------------------------ textures
+ * GameOS's texture handle is a pointer to its texture object; 0x45C6B0
+ * (thiscall, ECX = the handle) gives the DirectDraw surface, before the
+ * render-state code binds it - every call is watched, handle -> surface.
+ * MLR's handle (index * 8 + 1, in a primitive's state at +0x24) is an
+ * MLRTexture's (vtable 0x6F6AA8: its handle at +0x1C, its GOSImage at
+ * +0x2C, the pool at +0x30); a GOSImage (0x6F8B7C) holds the GameOS handle
+ * at +0x1C. The
+ * MLRTextures are found in memory, a slice a frame, and again when a handle
+ * is missing. */
+#define GOS_TEX_SURFACE 0x45C6B0
+#define MLR_TEXTURE_VT 0x6F6AA8
+#define MLR_NTEX 4096
+typedef LPDIRECTDRAWSURFACE7 (__fastcall *GosTexSurface_t)(void *tex, void *edx);
+static struct { void *gos; LPDIRECTDRAWSURFACE7 s; } g_gos_tex[MLR_NTEX];
+static int g_ngos_tex;
+static struct { DWORD handle; void *gos; } g_mlr_tex[MLR_NTEX];
+static int g_nmlr_tex;
+static char *g_mlr_tscan;		/* the scan's place; NULL: not scanning */
+static DWORD g_mlr_tscan_at;
+
+static LPDIRECTDRAWSURFACE7 __fastcall mlr_GosTexSurface(void *tex, void *edx)
+{
+	LPDIRECTDRAWSURFACE7 s = ((GosTexSurface_t)GOS_TEX_SURFACE)(tex, 0);
+	int i;
+	for (i = 0; i < g_ngos_tex && g_gos_tex[i].gos != tex; i++) ;
+	if (i == g_ngos_tex) {
+		if (g_ngos_tex == MLR_NTEX) return s;
+		g_ngos_tex++;
+		g_gos_tex[i].gos = tex;
+	}
+	g_gos_tex[i].s = s;
+	return s;
+}
+
+static void mlr_tex_install(void)
+{
+	static const DWORD sites[] = { 0x445B38, 0x44719A, 0x447209, 0x448ACC };
+	static int done;
+	if (done) return;
+	done = 1;
+	if (repoint(sites, 4, GOS_TEX_SURFACE, (void *)mlr_GosTexSurface))
+		say("mlr: GameOS's texture handles watched (handle -> DirectDraw surface)");
+	else say("mlr: GameOS's texture lookup is not where this build has it");
+}
+
+/* A slice of the MLRTexture scan (8 MB, stopping inside a region if need
+ * be); call once a frame. */
+static void mlr_tex_scan(void)
+{
+	MEMORY_BASIC_INFORMATION mi;
+	size_t budget = 8u << 20;
+	static int told;
+	while (g_mlr_tscan && budget && (ULONG_PTR)g_mlr_tscan < 0x7FFF0000 && VirtualQuery(g_mlr_tscan, &mi, sizeof mi) == sizeof mi) {
+		char *end = (char *)mi.BaseAddress + mi.RegionSize;
+		if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
+			DWORD *q = (DWORD *)(((ULONG_PTR)g_mlr_tscan + 3) & ~3u), *e;
+			char *stop = end - (char *)q > (ptrdiff_t)budget ? (char *)q + budget : end;
+			e = (DWORD *)stop;
+			for (; q + 13 <= e; q++)
+				if (*q == MLR_TEXTURE_VT) {
+					const DWORD *img = (const DWORD *)q[11];
+					int k, ok = (q[7] & 7) == 1 && mlr_readable(img, 0x20) && img[0] == 0x6F8B7C;
+					if (told < 6) { told++; say("mlr: MLRTexture at %p: handle %lX, image %p (%s)", (void *)q, (unsigned long)q[7], (void *)img, ok ? "taken" : "not"); }
+					if (!ok) continue;
+					for (k = 0; k < g_nmlr_tex && g_mlr_tex[k].handle != q[7]; k++) ;
+					if (k == g_nmlr_tex) { if (g_nmlr_tex == MLR_NTEX) continue; g_nmlr_tex++; }
+					g_mlr_tex[k].handle = q[7];
+					g_mlr_tex[k].gos = (void *)img[7];
+				}
+			budget -= stop - g_mlr_tscan > (ptrdiff_t)budget ? budget : (size_t)(stop - g_mlr_tscan);
+			g_mlr_tscan = stop;
+			if (stop < end) return;			/* the rest of the region next frame */
+			continue;
+		}
+		g_mlr_tscan = end;
+	}
+	if (g_mlr_tscan && (ULONG_PTR)g_mlr_tscan >= 0x7FFF0000) {
+		say("mlr: %d MLR textures found", g_nmlr_tex);
+		g_mlr_tscan = NULL;
+	}
+}
+
+/* The DirectDraw surface of a primitive's texture, or NULL. */
+static LPDIRECTDRAWSURFACE7 mlr_prim_surface(void *prim)
+{
+	DWORD h;
+	void *gos = NULL;
+	int k;
+	if (!mlr_readable((const BYTE *)prim + 0x24, 4)) return NULL;
+	h = *(const DWORD *)((const BYTE *)prim + 0x24) & 0xFFFF;
+	if (!h) return NULL;
+	for (k = 0; k < g_nmlr_tex; k++)
+		if (g_mlr_tex[k].handle == h) { gos = g_mlr_tex[k].gos; break; }
+	if (!gos) {
+		if (!g_mlr_tscan && GetTickCount() - g_mlr_tscan_at > 30000) {	/* a new texture: look again, now and then */
+			g_mlr_tscan_at = GetTickCount();
+			g_mlr_tscan = (char *)0x10000;
+		}
+		return NULL;
+	}
+	for (k = 0; k < g_ngos_tex; k++)
+		if (g_gos_tex[k].gos == gos) return g_gos_tex[k].s;
+	return NULL;
+}
