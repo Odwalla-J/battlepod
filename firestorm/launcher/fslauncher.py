@@ -106,6 +106,7 @@ def d3d11_get(shim):
     return {"d3d11_enable": shim.get("d3d11", "enable", "0") == "1", "d3d11_quality": quality,
             "d3d11_ssao": shim.get("d3d11", "ssao", "1") != "0",
             "d3d11_sun": shim.get("d3d11", "sun_shadows", "1") != "0",
+            "d3d11_sunmap": shim.get("d3d11", "sun_method", "screen").strip().lower() == "map",
             "d3d11_bloom": shim.get("d3d11", "bloom", "") not in ("0", "0.0")}
 
 
@@ -119,6 +120,7 @@ def d3d11_set(shim, s):
     shim.set("d3d11", "d3d7_draws", "0")
     shim.set("d3d11", "ssao", None if s.get("d3d11_ssao", True) else "0")
     shim.set("d3d11", "sun_shadows", None if s.get("d3d11_sun", True) else "0")
+    shim.set("d3d11", "sun_method", "map" if s.get("d3d11_sunmap") else None)
     shim.set("d3d11", "bloom", None if s.get("d3d11_bloom", True) else "0")
 
 
