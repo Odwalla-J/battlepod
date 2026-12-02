@@ -787,10 +787,10 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.sun_flip = cfg_int("d3d11", "sun_flip_x", 0) ? -1.0f : 1.0f;
 			R.sun_flipz = cfg_int("d3d11", "sun_flip_z", 1) ? -1.0f : 1.0f;	/* the camera looks along its own -Z */
 			cfg_str("d3d11", "sun_method", "screen", v, sizeof v); R.sun_map = !_stricmp(v, "map");
-			R.smap_size = cfg_int("d3d11", "sun_map_size", 2048);
-			if (R.smap_size < 512 || R.smap_size > 8192) R.smap_size = 2048;
-			cfg_str("d3d11", "sun_map_range", "120", v, sizeof v); R.smap_range = (float)atof(v);
-			if (R.smap_range < 20) R.smap_range = 120;
+			R.smap_size = cfg_int("d3d11", "sun_map_size", 4096);
+			if (R.smap_size < 512 || R.smap_size > 8192) R.smap_size = 4096;
+			cfg_str("d3d11", "sun_map_range", "400", v, sizeof v); R.smap_range = (float)atof(v);
+			if (R.smap_range < 20) R.smap_range = 400;
 		}
 		R.hwnd = d->hwnd;
 		if (!r11_init()) return;
