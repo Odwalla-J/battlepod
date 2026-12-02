@@ -446,6 +446,14 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 	say("d3d11: mirroring device %p (the main view, %lux%lu)", dev7, (unsigned long)d->w, (unsigned long)d->h);
 }
 
+static void r11_device_gone(void *dev7)
+{
+	if (dev7 && dev7 == R.dev7) {
+		say("d3d11: device %p released", dev7);
+		R.dev7 = NULL;
+	}
+}
+
 static int r11_mine(void *dev7)
 {
 	return R.active && dev7 && dev7 == R.dev7;
@@ -1019,6 +1027,41 @@ static int r11_present(struct dev *d)
 		    (unsigned long)(R.tris / (R.frame ? R.frame : 1)), R.ntx, (unsigned long)R.uploads);
 	}
 	return 1;
+}
+
+/* A snapshot: this frame as we drew it, at our size, beside the shim's. */
+static void r11_snapshot(struct dev *d)
+{
+	D3D11_TEXTURE2D_DESC td;
+	D3D11_MAPPED_SUBRESOURCE m;
+	ID3D11Texture2D *st = NULL;
+	uint32_t *rgb;
+	char path[MAX_PATH];
+	UINT y;
+
+	if (!R.active || !R.dev7 || d != R.d || !R.scene_drawn) return;
+	if (R.msaa > 1)
+		ID3D11DeviceContext_ResolveSubresource(R.ctx, (ID3D11Resource *)R.resolved, 0, (ID3D11Resource *)R.rt, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+	else
+		ID3D11DeviceContext_CopyResource(R.ctx, (ID3D11Resource *)R.resolved, (ID3D11Resource *)R.rt);
+	ID3D11Texture2D_GetDesc(R.resolved, &td);
+	td.Usage = D3D11_USAGE_STAGING;
+	td.BindFlags = 0;
+	td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	if (FAILED(ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &st))) return;
+	ID3D11DeviceContext_CopyResource(R.ctx, (ID3D11Resource *)st, (ID3D11Resource *)R.resolved);
+	if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
+		rgb = malloc((size_t)td.Width * td.Height * 4);
+		if (rgb) {
+			for (y = 0; y < td.Height; y++) memcpy(rgb + y * td.Width, (char *)m.pData + y * m.RowPitch, td.Width * 4);
+			snprintf(path, sizeof path, "%ssnap-%s%s%d-%05u-d3d11.bmp", g_dir, g_tag, KIND[d->kind], d->serial, d->frames + 1);
+			write_bmp(path, rgb, td.Width, td.Height);
+			say("snapshot %s", path);
+			free(rgb);
+		}
+		ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)st, 0);
+	}
+	ID3D11Texture2D_Release(st);
 }
 
 /* Whether the Direct3D 7 device should draw too. */

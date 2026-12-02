@@ -39,7 +39,7 @@ static struct pr_count g_prcallers[PR_KEYS];
 static int g_nprcallers;
 static CRITICAL_SECTION g_prlock;
 /* Each kind of device (HAL, T&L HAL...) has its own vtable. */
-#define PR_VTBLS 32
+#define PR_VTBLS 512
 static void **g_prvt[PR_VTBLS];
 static void *g_pro[PR_VTBLS][64];
 static int g_nprvt, g_prinit;
@@ -50,6 +50,7 @@ static void *pr_orig(void *dev, int slot)
 	int i;
 	for (i = 0; i < g_nprvt; i++)
 		if (g_prvt[i] == vt) return g_pro[i][slot];
+	say("probe: a call through vtable %p we do not know - slot %d", (void *)vt, slot);
 	return g_pro[0][slot];
 }
 
@@ -126,6 +127,7 @@ typedef HRESULT (WINAPI *PrDPtr_t)(void *, DWORD, void *);
 typedef HRESULT (WINAPI *PrDD_t)(void *, DWORD, DWORD);
 
 static void pr_retake(void *dev);
+static void pr_after(void *dev);
 static int g_probe_on;
 #define PR_ENTER(slot) struct pr_dev *p = NULL; EnterCriticalSection(&g_prlock); pr_retake(dev); if (g_probe_on && (p = pr_dev(dev))) p->calls[slot]++
 #define PR_LEAVE LeaveCriticalSection(&g_prlock)
@@ -137,7 +139,7 @@ static HRESULT WINAPI pr_DrawPrimitive(void *dev, D3DPRIMITIVETYPE t, DWORD fvf,
 	PR_LEAVE;
 	r11_draw(dev, t, fvf, v, n, NULL, 0);
 	if (!r11_d3d7_draws(dev)) return D3D_OK;
-	return ((PrDP_t)PR_ORIG(25))(dev, t, fvf, v, n, fl);
+	{ HRESULT hr_ = ((PrDP_t)PR_ORIG(25))(dev, t, fvf, v, n, fl); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_DrawIndexedPrimitive(void *dev, D3DPRIMITIVETYPE t, DWORD fvf, LPVOID v, DWORD n, LPWORD ix, DWORD ni, DWORD fl)
@@ -148,7 +150,7 @@ static HRESULT WINAPI pr_DrawIndexedPrimitive(void *dev, D3DPRIMITIVETYPE t, DWO
 	PR_LEAVE;
 	r11_draw(dev, t, fvf, v, n, ix, ni);
 	if (!r11_d3d7_draws(dev)) return D3D_OK;
-	return ((PrDIP_t)PR_ORIG(26))(dev, t, fvf, v, n, ix, ni, fl);
+	{ HRESULT hr_ = ((PrDIP_t)PR_ORIG(26))(dev, t, fvf, v, n, ix, ni, fl); pr_after(dev); return hr_; }
 }
 
 static DWORD pr_vbfvf(LPDIRECT3DVERTEXBUFFER7 vb)
@@ -165,7 +167,7 @@ static HRESULT WINAPI pr_DrawPrimitiveVB(void *dev, D3DPRIMITIVETYPE t, LPDIRECT
 	PR_ENTER(31);
 	if (p) pr_add(p->draws, &p->ndraws, PR_KEYS, 31u << 24 | (DWORD)t << 16 | (pr_vbfvf(vb) & 0xFFFF), 0, n);
 	PR_LEAVE;
-	return ((PrDPVB_t)PR_ORIG(31))(dev, t, vb, s, n, fl);
+	{ HRESULT hr_ = ((PrDPVB_t)PR_ORIG(31))(dev, t, vb, s, n, fl); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_DrawIndexedPrimitiveVB(void *dev, D3DPRIMITIVETYPE t, LPDIRECT3DVERTEXBUFFER7 vb, DWORD s, DWORD n, LPWORD ix, DWORD ni, DWORD fl)
@@ -173,7 +175,7 @@ static HRESULT WINAPI pr_DrawIndexedPrimitiveVB(void *dev, D3DPRIMITIVETYPE t, L
 	PR_ENTER(32);
 	if (p) pr_add(p->draws, &p->ndraws, PR_KEYS, 32u << 24 | (DWORD)t << 16 | (pr_vbfvf(vb) & 0xFFFF), 0, ni);
 	PR_LEAVE;
-	return ((PrDIPVB_t)PR_ORIG(32))(dev, t, vb, s, n, ix, ni, fl);
+	{ HRESULT hr_ = ((PrDIPVB_t)PR_ORIG(32))(dev, t, vb, s, n, ix, ni, fl); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_DrawPrimitiveStrided(void *dev, D3DPRIMITIVETYPE t, DWORD fvf, LPD3DDRAWPRIMITIVESTRIDEDDATA v, DWORD n, DWORD fl)
@@ -181,7 +183,7 @@ static HRESULT WINAPI pr_DrawPrimitiveStrided(void *dev, D3DPRIMITIVETYPE t, DWO
 	PR_ENTER(29);
 	if (p) pr_add(p->draws, &p->ndraws, PR_KEYS, 29u << 24 | (DWORD)t << 16 | (fvf & 0xFFFF), fvf, n);
 	PR_LEAVE;
-	return ((PrDPS_t)PR_ORIG(29))(dev, t, fvf, v, n, fl);
+	{ HRESULT hr_ = ((PrDPS_t)PR_ORIG(29))(dev, t, fvf, v, n, fl); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_DrawIndexedPrimitiveStrided(void *dev, D3DPRIMITIVETYPE t, DWORD fvf, LPD3DDRAWPRIMITIVESTRIDEDDATA v, DWORD n, LPWORD ix, DWORD ni, DWORD fl)
@@ -189,7 +191,7 @@ static HRESULT WINAPI pr_DrawIndexedPrimitiveStrided(void *dev, D3DPRIMITIVETYPE
 	PR_ENTER(30);
 	if (p) pr_add(p->draws, &p->ndraws, PR_KEYS, 30u << 24 | (DWORD)t << 16 | (fvf & 0xFFFF), fvf, ni);
 	PR_LEAVE;
-	return ((PrDIPS_t)PR_ORIG(30))(dev, t, fvf, v, n, ix, ni, fl);
+	{ HRESULT hr_ = ((PrDIPS_t)PR_ORIG(30))(dev, t, fvf, v, n, ix, ni, fl); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_SetRenderState(void *dev, D3DRENDERSTATETYPE s, DWORD v)
@@ -198,7 +200,7 @@ static HRESULT WINAPI pr_SetRenderState(void *dev, D3DRENDERSTATETYPE s, DWORD v
 	if (p) pr_add(p->rs, &p->nrs, PR_KEYS, s, v, 1);
 	PR_LEAVE;
 	r11_set_render_state(dev, s, v);
-	return ((PrSRS_t)PR_ORIG(20))(dev, s, v);
+	{ HRESULT hr_ = ((PrSRS_t)PR_ORIG(20))(dev, s, v); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_SetTextureStageState(void *dev, DWORD st, D3DTEXTURESTAGESTATETYPE t, DWORD v)
@@ -207,7 +209,7 @@ static HRESULT WINAPI pr_SetTextureStageState(void *dev, DWORD st, D3DTEXTURESTA
 	if (p) pr_add(p->tss, &p->ntss, PR_KEYS, st << 8 | t, v, 1);
 	PR_LEAVE;
 	r11_set_tss(dev, st, t, v);
-	return ((PrSTSS_t)PR_ORIG(37))(dev, st, t, v);
+	{ HRESULT hr_ = ((PrSTSS_t)PR_ORIG(37))(dev, st, t, v); pr_after(dev); return hr_; }
 }
 
 static void pr_texture(LPDIRECTDRAWSURFACE7 s)
@@ -249,7 +251,7 @@ static HRESULT WINAPI pr_SetTexture(void *dev, DWORD st, LPDIRECTDRAWSURFACE7 s)
 	if (g_probe_on) pr_texture(s);
 	PR_LEAVE;
 	r11_set_texture(dev, st, s);
-	return ((PrST_t)PR_ORIG(35))(dev, st, s);
+	{ HRESULT hr_ = ((PrST_t)PR_ORIG(35))(dev, st, s); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_SetTransform(void *dev, D3DTRANSFORMSTATETYPE t, LPD3DMATRIX m)
@@ -257,7 +259,7 @@ static HRESULT WINAPI pr_SetTransform(void *dev, D3DTRANSFORMSTATETYPE t, LPD3DM
 	PR_ENTER(11);
 	if (p) pr_add(p->xf, &p->nxf, 32, t, 0, 1);
 	PR_LEAVE;
-	return ((PrXF_t)PR_ORIG(11))(dev, t, m);
+	{ HRESULT hr_ = ((PrXF_t)PR_ORIG(11))(dev, t, m); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_Clear(void *dev, DWORD n, LPD3DRECT r, DWORD fl, D3DCOLOR c, D3DVALUE z, DWORD s)
@@ -266,7 +268,7 @@ static HRESULT WINAPI pr_Clear(void *dev, DWORD n, LPD3DRECT r, DWORD fl, D3DCOL
 	if (p) pr_add(p->clears, &p->nclears, 16, fl, c, n);
 	PR_LEAVE;
 	r11_clear(dev, n, r, fl, c, z, s);
-	return ((PrClear_t)PR_ORIG(10))(dev, n, r, fl, c, z, s);
+	{ HRESULT hr_ = ((PrClear_t)PR_ORIG(10))(dev, n, r, fl, c, z, s); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_SetViewport(void *dev, LPD3DVIEWPORT7 vp)
@@ -275,7 +277,7 @@ static HRESULT WINAPI pr_SetViewport(void *dev, LPD3DVIEWPORT7 vp)
 	if (p && vp) p->vp = *vp;
 	PR_LEAVE;
 	r11_set_viewport(dev, vp);
-	return ((PrVP_t)PR_ORIG(13))(dev, vp);
+	{ HRESULT hr_ = ((PrVP_t)PR_ORIG(13))(dev, vp); pr_after(dev); return hr_; }
 }
 
 static HRESULT WINAPI pr_BeginScene(void *dev)
@@ -283,12 +285,12 @@ static HRESULT WINAPI pr_BeginScene(void *dev)
 	PR_ENTER(5);
 	if (p) p->frames++;
 	PR_LEAVE;
-	return ((PrNoArg_t)PR_ORIG(5))(dev);
+	{ HRESULT hr_ = ((PrNoArg_t)PR_ORIG(5))(dev); pr_after(dev); return hr_; }
 }
 
 /* The rest: counted only. */
 #define PR_COUNT_ONLY(slot, name, type, params, args) \
-static HRESULT WINAPI name params { PR_ENTER(slot); PR_LEAVE; return ((type)PR_ORIG(slot)) args; }
+static HRESULT WINAPI name params { PR_ENTER(slot); PR_LEAVE; { HRESULT hr_ = ((type)PR_ORIG(slot)) args; pr_after(dev); return hr_; } }
 PR_COUNT_ONLY(6, pr_EndScene, PrNoArg_t, (void *dev), (dev))
 PR_COUNT_ONLY(8, pr_SetRenderTarget, PrPtrD_t, (void *dev, void *s, DWORD f), (dev, s, f))
 PR_COUNT_ONLY(16, pr_SetMaterial, PrPtr_t, (void *dev, void *m), (dev, m))
@@ -435,36 +437,77 @@ static void pr_retake(void *dev)
 	}
 }
 
-static void pr_patch(int slot, void *fn)
+/* After the real method: it may have rewritten the slots just now. */
+static void pr_after(void *dev)
 {
-	g_prfn[slot] = fn;
-	void **vt = g_prvt[g_nprvt];
+	EnterCriticalSection(&g_prlock);
+	pr_retake(dev);
+	LeaveCriticalSection(&g_prlock);
+}
+
+static void pr_patch(int i, int slot, void *fn)
+{
+	void **vt = g_prvt[i];
 	DWORD old;
-	g_pro[g_nprvt][slot] = vt[slot];
+	g_prfn[slot] = fn;
+	if (vt[slot] == fn) return;
+	g_pro[i][slot] = vt[slot];
 	VirtualProtect(&vt[slot], sizeof(void *), PAGE_EXECUTE_READWRITE, &old);
 	vt[slot] = fn;
 	VirtualProtect(&vt[slot], sizeof(void *), old, &old);
 }
 
+/* IUnknown::Release (slot 2): a device gone frees its vtable's entry. */
+typedef ULONG (WINAPI *PrRelease_t)(void *);
+static ULONG WINAPI pr_Release(void *dev)
+{
+	void **vt = *(void ***)dev;
+	PrRelease_t o;
+	ULONG n;
+	int i;
+	EnterCriticalSection(&g_prlock);
+	for (i = 0; i < g_nprvt && g_prvt[i] != vt; i++) ;
+	o = (PrRelease_t)(i < g_nprvt ? g_pro[i][2] : NULL);
+	LeaveCriticalSection(&g_prlock);
+	if (!o) return 0;
+	n = o(dev);
+	if (n == 0) {
+		EnterCriticalSection(&g_prlock);
+		if (i < g_nprvt && g_prvt[i] == vt) g_prvt[i] = NULL;
+		for (i = 0; i < PR_DEVS; i++)
+			if (g_pr[i].dev == dev) g_pr[i].dev = NULL;
+		LeaveCriticalSection(&g_prlock);
+		r11_device_gone(dev);
+	}
+	return n;
+}
+
+/* A device's vtable, patched: d3dim700 gives each device its own, inside the
+ * device, so a new device may reuse a dead one's address - patched again. */
 static void pr_hook_device(void *dev)
 {
 	void **vt = *(void ***)dev;
-	int i;
-	if (g_nprvt >= PR_VTBLS) return;
+	int i, k;
 	for (i = 0; i < g_nprvt && g_prvt[i] != vt; i++) ;
-	if (i < g_nprvt) return;
-	g_prvt[g_nprvt] = vt;
-	g_pro[g_nprvt][9] = vt[9];
-	pr_patch(5, pr_BeginScene); pr_patch(6, pr_EndScene); pr_patch(8, pr_SetRenderTarget);
-	pr_patch(10, pr_Clear); pr_patch(11, pr_SetTransform); pr_patch(13, pr_SetViewport);
-	pr_patch(16, pr_SetMaterial); pr_patch(18, pr_SetLight); pr_patch(20, pr_SetRenderState);
-	pr_patch(25, pr_DrawPrimitive); pr_patch(26, pr_DrawIndexedPrimitive);
-	pr_patch(29, pr_DrawPrimitiveStrided); pr_patch(30, pr_DrawIndexedPrimitiveStrided);
-	pr_patch(31, pr_DrawPrimitiveVB); pr_patch(32, pr_DrawIndexedPrimitiveVB);
-	pr_patch(35, pr_SetTexture); pr_patch(37, pr_SetTextureStageState);
-	pr_patch(39, pr_ApplyStateBlock); pr_patch(43, pr_Load); pr_patch(44, pr_LightEnable);
-	g_nprvt++;
-	say("probe: IDirect3DDevice7 vtable %p hooked (device %p); the report: d3d7-probe-%s.txt", (void *)vt, dev, g_role);
+	if (i == g_nprvt) {
+		for (i = 0; i < g_nprvt && g_prvt[i]; i++) ;	/* a free entry */
+		if (i == g_nprvt) {
+			if (g_nprvt == PR_VTBLS) { say("probe: too many Direct3D devices"); return; }
+			g_nprvt++;
+		}
+		g_prvt[i] = vt;
+		for (k = 0; k < 64; k++) g_pro[i][k] = vt[k];
+	}
+	pr_patch(i, 2, pr_Release);
+	pr_patch(i, 5, pr_BeginScene); pr_patch(i, 6, pr_EndScene); pr_patch(i, 8, pr_SetRenderTarget);
+	pr_patch(i, 10, pr_Clear); pr_patch(i, 11, pr_SetTransform); pr_patch(i, 13, pr_SetViewport);
+	pr_patch(i, 16, pr_SetMaterial); pr_patch(i, 18, pr_SetLight); pr_patch(i, 20, pr_SetRenderState);
+	pr_patch(i, 25, pr_DrawPrimitive); pr_patch(i, 26, pr_DrawIndexedPrimitive);
+	pr_patch(i, 29, pr_DrawPrimitiveStrided); pr_patch(i, 30, pr_DrawIndexedPrimitiveStrided);
+	pr_patch(i, 31, pr_DrawPrimitiveVB); pr_patch(i, 32, pr_DrawIndexedPrimitiveVB);
+	pr_patch(i, 35, pr_SetTexture); pr_patch(i, 37, pr_SetTextureStageState);
+	pr_patch(i, 39, pr_ApplyStateBlock); pr_patch(i, 43, pr_Load); pr_patch(i, 44, pr_LightEnable);
+	if (g_probe_on) say("probe: IDirect3DDevice7 vtable %p hooked (device %p)", (void *)vt, dev);
 }
 
 /* IDirect3D7::CreateDevice (slot 4): a new device's vtable is hooked before

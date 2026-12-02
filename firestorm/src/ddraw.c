@@ -1262,6 +1262,7 @@ static int ready_present(struct dev *d)
 
 static void probe_frame(void);
 static int r11_present(struct dev *d);
+static void r11_snapshot(struct dev *d);
 
 static void present(struct dev *d)
 {
@@ -1275,7 +1276,8 @@ static void present(struct dev *d)
 	if (!src || !d->w) return;
 	if (ready_present(d)) return;
 	ms_since(&t);
-	if (d->kind == K_MAIN && r11_present(d)) {
+	if (d->kind == K_MAIN && snap_due(d, d->frames + 1)) r11_snapshot(d);	/* and Direct3D 7's below */
+	else if (d->kind == K_MAIN && r11_present(d)) {
 		if (++d->frames == 1)
 			say("%s%d: first frame, %lux%lu (Direct3D 11)", KIND[d->kind], d->serial, d->w, d->h);
 		g_t_draw[0] += ms_since(&t);
