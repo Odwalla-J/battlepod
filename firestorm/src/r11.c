@@ -113,6 +113,7 @@ static struct {
 		 ID3D11ShaderResourceView *srv; ID3D11SamplerState *smp; float atest, aref; } sh[4096];
 	int nsh;
 	int wrapped;			/* the ring buffers started again during this frame */
+	int fresh;			/* no draw yet this frame */
 	/* GameOS's state, as last set */
 	DWORD rs[256];
 	DWORD tss[8][32];
@@ -272,6 +273,16 @@ static const char R11_HLSL[] =
 "  return 1;\n"
 "}\n"
 "float ps_ao(BO i) : SV_Target {\n"
+"  if (ao_p2.y > 2.5 && sun_p.z > 0.5) {\n"	/* ssao_debug=3: each pixel's depth from the sun against the map's (grey = equal, white = in front) */
+"    float w0 = depth1(i.t); if (w0 <= 0) return 0;\n"
+"    float4 q = float4(view_at(i.t, w0), 1);\n"
+"    float3 l = float3(dot(lrow0, q), dot(lrow1, q), dot(lrow2, q));\n"
+"    float2 uv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5);\n"
+"    if (any(uv <= 0) || any(uv >= 1)) return 0.1;\n"
+"    float m = SM.Load(int3(int2(uv / sun_p.w), 0));\n"
+"    return saturate(0.5 + (m - l.z) * 200);\n"
+"  }\n"
+"  if (ao_p2.y > 1.5 && sun_p.z > 0.5) { float m = SM.Load(int3(int2(i.t / sun_p.w), 0)); return m < 1 ? 0.2 + 0.8 * frac(m * 8) : 1; }\n"	/* ssao_debug=2: the map */
 "  if (ao_p.z < 0.5 && sun.w <= 0) return 1;\n"
 "  float w = depth1(i.t);\n"
 "  if (w <= 0) return 1;\n"
@@ -1277,7 +1288,7 @@ static int r11_put_vertices(const void *v, DWORD n)
 	int first;
 
 	if (bytes > R11_VB_BYTES) return -1;
-	if (R.vbpos + bytes > R11_VB_BYTES) { R.vbpos = 0; how = D3D11_MAP_WRITE_DISCARD; R.wrapped = 1; }
+	if (R.vbpos + bytes > R11_VB_BYTES) { R.vbpos = 0; how = D3D11_MAP_WRITE_DISCARD; if (!R.fresh) R.wrapped = 1; }
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.vb, 0, how, 0, &m))) return -1;
 	memcpy((char *)m.pData + R.vbpos, v, bytes);
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.vb, 0);
@@ -1296,7 +1307,7 @@ static int r11_put_indices(const WORD *ix, DWORD n)
 
 	bytes = (bytes + 3) & ~3u;
 	if (bytes > R11_IB_BYTES) return -1;
-	if (R.ibpos + bytes > R11_IB_BYTES) { R.ibpos = 0; how = D3D11_MAP_WRITE_DISCARD; R.wrapped = 1; }
+	if (R.ibpos + bytes > R11_IB_BYTES) { R.ibpos = 0; how = D3D11_MAP_WRITE_DISCARD; if (!R.fresh) R.wrapped = 1; }
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.ib, 0, how, 0, &m))) return -1;
 	memcpy((char *)m.pData + R.ibpos, ix, n * 2);
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.ib, 0);
@@ -1362,6 +1373,7 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	}
 	R.draws++;
 	R.scene_drawn = 1;
+	R.fresh = 0;
 	if (R.sun_map && R.nsh < (int)(sizeof R.sh / sizeof R.sh[0]) && R.rs[D3DRENDERSTATE_ZENABLE] &&
 	    R.rs[D3DRENDERSTATE_ZWRITEENABLE] && t >= D3DPT_TRIANGLELIST) {
 		R.sh[R.nsh].topo = topo;
@@ -1641,6 +1653,7 @@ static int r11_present(struct dev *d)
 	R.wrapped = 0;
 	if (R.vbpos > R11_VB_BYTES / 2) R.vbpos = R11_VB_BYTES;
 	if (R.ibpos > R11_IB_BYTES / 2) R.ibpos = R11_IB_BYTES;
+	R.fresh = 1;			/* a start from the top here is not a wrap within a frame */
 	ID3D11RenderTargetView_Release(bbv);
 	if (R.snap_post) {
 		R.snap_post = 0;
