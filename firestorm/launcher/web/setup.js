@@ -115,7 +115,7 @@ $("#fw").addEventListener("click", async () => {
 function finishHint() {
   $("#finish-hint").textContent = A.role === "console"
     ? "The launcher opens on its Pods page each time Windows starts. Close the launcher's window to stop it."
-    : "From now on, when Windows starts this pod shows Ready on its main view and waits for the console. To change its settings later, use Settings on the console's Pods page.";
+    : "From now on, when Windows starts this pod shows Ready on its main view and waits for the console. To change its settings later, use the launcher's menus on the console.";
 }
 
 async function finish() {
@@ -125,7 +125,7 @@ async function finish() {
     main: A.main, cockpit: A.cockpit || 0, autostart: $("#autostart").checked }).catch(e => ({ error: String(e) }));
   $("#next").disabled = false;
   if (!r.ok) return msg(r.error || "Could not save", true);
-  if (A.role === "console") { location.href = "/#pods"; return; }
+  if (A.role === "console") { location.href = "/#home"; return; }
   $$(".step").forEach(s => s.classList.toggle("on", s.dataset.step === "done"));
   $("#done-title").textContent = "Ready";
   $("#done-text").textContent = "This pod is set up. Its Ready screen comes up in a moment.";

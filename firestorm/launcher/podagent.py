@@ -302,6 +302,7 @@ class PodAgent:
         self.joined = None              # this pod's 3.0 cockpit, while in a battle
         self.lock = threading.RLock()
         self.changed = threading.Event()
+        self.edition = "firestorm"      # the edition the console last ran (EDITION_NAMES)
         self.settings_proc = None
         ReadyScreen.main_monitor = int(app.ini("shim.ini").get("main.ctcl2", "monitor", "1") or 1)
         self.screen = ReadyScreen()
@@ -313,7 +314,8 @@ class PodAgent:
         return {"t": "pod", "v": 1, "name": self.name, "num": self.num, "mode": self.mode, "state": self.state,
                 "detail": self.detail, "port": AGENT_PORT, "console_seen": self.console_seen,
                 "game_up": self.game_up, "fs_live": self.fs_live, "host": socket.gethostname(), "ip": own_ip(),
-                "games": ["firestorm"] + (["bt3"] if self.app.bt3.available else [])}
+                "games": ["firestorm"] + (["ultimate"] if self.app.edition_available("ultimate") else []) +
+                         (["bt3"] if self.app.bt3.available else []), "edition": self.edition}
 
     def set_state(self, state, detail=""):
         if (state, detail) != (self.state, self.detail):
@@ -321,7 +323,7 @@ class PodAgent:
             self.changed.set()
 
     def sub(self):
-        game = "BattleTech: Firestorm" if self.mode == "auto" and self.fs_live else ""
+        game = EDITION_NAMES.get(self.edition, "BattleTech: Firestorm") if self.mode == "auto" and self.fs_live else ""
         return "   ".join(x for x in (self.name, game) if x)
 
     def in_battle(self):
@@ -374,19 +376,32 @@ class PodAgent:
     def waiting(self):
         return "out of service" if self.mode == "ready" else "" if self.fs_live else "waiting for the console"
 
-    def fs_run(self, run, fresh=False):
+    def fs_run(self, run, fresh=False, edition="firestorm"):
         """The console's Firestorm started (run) or closed. Started:
         Firestorm's pod side up - afresh if a console has used this run of
-        it already (its MW4 takes one console a run) - and a 3.0 cockpit
-        left. Closed: no game, Ready."""
+        it already (its MW4 takes one console a run), or if the console runs
+        the other edition (BattleTech: Firestorm or Ultimate) - and a 3.0
+        cockpit left. Closed: no game, Ready."""
         with self.lock:
             self.fs_live = run
+            changed = run and edition != self.edition
+            if run:
+                self.edition = edition if edition in EDITION_NAMES else "firestorm"
             if self.mode != "auto":
+                return
+            if run and not self.app.edition_available(self.edition):
+                self.stop_firestorm()
+                self.screen.show("Ready", self.name)
+                self.set_state("ready", "%s is not installed on this pod" % EDITION_NAMES[self.edition])
                 return
             if run:
                 if self.in_battle():
                     self.stop_bt3()
-                if not self.firestorm_procs():
+                if changed and self.firestorm_procs():
+                    self.set_state("switching", "starting %s" % EDITION_NAMES[self.edition])
+                    self.stop_firestorm()
+                    self.start_firestorm()
+                elif not self.firestorm_procs():
                     self.set_state("switching", "starting Firestorm")
                     self.start_firestorm()
                 elif fresh and self.console_seen:
@@ -406,7 +421,7 @@ class PodAgent:
         shim.set("ready", "text", "Ready")
         shim.set("ready", "sub", self.sub())
         shim.save()
-        self.app.start("pod")
+        self.app.start("pod", {"edition": self.edition})
         self.fs_started = time.time()
 
     def join(self, host, seat, name=""):
@@ -517,8 +532,10 @@ class PodAgent:
                     q = json.loads(msg)
                     if q.get("t") == "who":
                         self.learn_console(ip, q.get("port"))
-                        if "fs" in q and bool(q["fs"]) != self.fs_live:     # a /firestorm missed
-                            threading.Thread(target=self.fs_run, args=(bool(q["fs"]),), daemon=True).start()
+                        ed = str(q.get("ed") or "firestorm")
+                        if "fs" in q and (bool(q["fs"]) != self.fs_live or (q["fs"] and ed != self.edition)):
+                            # a /firestorm missed, or the console now runs the other edition
+                            threading.Thread(target=self.fs_run, args=(bool(q["fs"]), False, ed), daemon=True).start()
                         out.sendto(json.dumps(self.status()).encode(), (ip, BEACON_PORT))
             except (socket.timeout, ValueError, OSError):
                 pass
@@ -589,7 +606,8 @@ class PodAgent:
                     if p == "/mode":
                         threading.Thread(target=agent.set_mode, args=(body.get("mode"),), daemon=True).start()
                     elif p == "/firestorm":
-                        threading.Thread(target=agent.fs_run, args=(bool(body.get("run")), bool(body.get("fresh"))),
+                        threading.Thread(target=agent.fs_run, args=(bool(body.get("run")), bool(body.get("fresh")),
+                                                                    str(body.get("edition") or "firestorm")),
                                          daemon=True).start()
                     elif p == "/bt3/join":
                         agent.join(str(body.get("host") or self.client_address[0]), int(body.get("seat") or 2),
@@ -623,14 +641,19 @@ class PodAgent:
         threading.Thread(target=self.watch, daemon=True).start()
 
 
+# The console's editions of Firestorm (fslauncher.EDITIONS), by the name a pod shows.
+EDITION_NAMES = {"firestorm": "BattleTech: Firestorm", "ultimate": "BattleTech: Ultimate"}
+
+
 class PodDirectory:
     """On the console: every pod on the centre's network, from their beacons,
     and the way to tell them what to do. Asks "who" every few seconds, which
     also tells each pod where the console is."""
 
-    def __init__(self, pod_port, fs_live=lambda: False):
+    def __init__(self, pod_port, fs_live=lambda: False, edition=lambda: "firestorm"):
         self.pod_port = pod_port        # where pods reach this console's launcher (roster, careers)
         self.fs_live = fs_live          # whether the Firestorm console is up, for the pods' Firestorm
+        self.edition = edition          # which edition the console runs (EDITION_NAMES)
         self.pods = {}                  # ip -> (status, last seen)
         self.lock = threading.Lock()
         threading.Thread(target=self.run, daemon=True).start()
@@ -664,7 +687,8 @@ class PodDirectory:
         s = out or socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         try:
-            s.sendto(json.dumps({"t": "who", "port": self.pod_port, "fs": bool(self.fs_live())}).encode(),
+            s.sendto(json.dumps({"t": "who", "port": self.pod_port, "fs": bool(self.fs_live()),
+                                 "ed": self.edition()}).encode(),
                      ("255.255.255.255", WHO_PORT))
         except OSError:
             pass

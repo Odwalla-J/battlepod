@@ -11,30 +11,71 @@
 <div class="app">
   <nav class="side">
     <div class="brand">
-      <div class="title">BattleTech<br>Firestorm</div>
-      <div class="sub">Launcher V1.1</div>
+      <div class="title">BattleTech<br>Firestorm<br><span class="title-ult">&amp; Ultimate</span></div>
+      <div class="sub">Launcher V1.2</div>
     </div>
-    <div class="gameswitch" title="Which game this launcher is setting up">
-      <button data-game="fs" class="on">Firestorm</button><button data-game="bt3">3.0</button>
-    </div>
-    <a href="#pods" class="nav only-console" data-page="pods">Pods</a>
-    <a href="#pc" class="nav on" data-page="pc" data-game="fs">This PC</a>
-    <a href="#displays" class="nav" data-page="displays" data-game="fs">Displays</a>
-    <a href="#mfds" class="nav" data-page="mfds">MFD boards</a>
-    <a href="#plasma" class="nav" data-page="plasma" data-game="fs">Plasma sign</a>
-    <a href="#controls" class="nav" data-page="controls" data-game="fs">Controls</a>
-    <a href="#performance" class="nav" data-page="performance" data-game="fs">Performance</a>
-    <a href="#bt3" class="nav" data-page="bt3" data-game="bt3">Battle</a>
-    <a href="#bt3display" class="nav" data-page="bt3display" data-game="bt3">Display</a>
-    <a href="#bt3controls" class="nav" data-page="bt3controls" data-game="bt3">Controls</a>
-    <a href="#pilots" class="nav" data-page="pilots">Pilots</a>
-    <a href="#leaderboards" class="nav" data-page="leaderboards">Leaderboards</a>
-    <a href="#console" class="nav" data-page="console" data-game="fs">Console</a>
-    <a href="#launch" class="nav" data-page="launch" data-game="fs">Launch</a>
+    <!-- The menus; each one's tabs are drawn above its pages (app.js, MENUS) -->
+    <a href="#home" class="nav" data-menu="home"><span class="nav-ico">&#9673;</span>Home</a>
+    <a href="#launch" class="nav" data-menu="play"><span class="nav-ico">&#9654;</span>Play</a>
+    <a href="#graphics" class="nav" data-menu="game"><span class="nav-ico">&#9881;</span>Game settings</a>
+    <a href="#pc" class="nav" data-menu="cab"><span class="nav-ico">&#9636;</span>Cab &amp; screens</a>
+    <a href="#pilots" class="nav" data-menu="pilots"><span class="nav-ico">&#9733;</span>Pilots &amp; scores</a>
     <div class="side-foot" id="gamepath"></div>
   </nav>
 
   <main>
+    <div class="tabs" id="tabs"></div>
+
+    <!-- Home: what the launcher opens on -->
+    <section class="page" id="page-home">
+      <div class="home">
+        <div class="home-title">
+          <div class="home-kicker">BattleTech</div>
+          <div class="home-name">Firestorm <span class="home-amp">&amp;</span> Ultimate</div>
+          <div class="home-sub" id="home-sub">Ready when you are.</div>
+        </div>
+        <div class="home-ask">Which game would you like to play?</div>
+        <div class="home-games">
+          <div class="game-tile" id="tile-fs">
+            <div class="tile-name">Firestorm</div>
+            <div class="tile-desc" id="tile-fs-desc">MechWarrior 4 in the pod: the console sets up matches, the pods drop in.</div>
+            <div class="tile-state" id="tile-fs-state"></div>
+            <div class="tile-btns">
+              <button class="big" id="home-go">Play Firestorm</button>
+              <button class="big ghost" id="home-stop" hidden>Stop</button>
+            </div>
+          </div>
+          <div class="game-tile" id="tile-ult">
+            <div class="tile-name">BattleTech: Ultimate</div>
+            <div class="tile-desc">Firestorm with the 18 MechWarrior 4: Mercenaries arenas added: the same pods, console, pilots and scores.</div>
+            <div class="tile-state" id="tile-ult-state"></div>
+            <div class="tile-btns">
+              <button class="big" id="home-ult">Play Ultimate</button>
+              <button class="big ghost" id="home-ult-stop" hidden>Stop</button>
+            </div>
+          </div>
+          <div class="game-tile" id="tile-bt3">
+            <div class="tile-name">BattleTech 3.0</div>
+            <div class="tile-desc">The 1990s pod, its own firmware on the emulator: pick a 'Mech and a map, add CPU pilots, drop in.</div>
+            <div class="tile-state" id="tile-bt3-state"></div>
+            <div class="tile-btns"><button class="big" id="home-bt3">Set up a battle</button></div>
+          </div>
+        </div>
+        <div class="home-msg" id="home-msg"></div>
+
+        <div class="card health">
+          <div class="card-head"><h3>Health check</h3>
+            <div><span class="hint" id="health-when"></span> <button class="btn ghost" id="health-again">Check again</button></div></div>
+          <div id="health-list"><div class="hint">Checking...</div></div>
+        </div>
+
+        <div class="home-links">
+          <a href="#graphics" class="home-link"><b>Game settings</b><span>Graphics, performance, controls</span></a>
+          <a href="#pc" class="home-link"><b>Cab &amp; screens</b><span>This PC, screens, MFD boards, plasma sign</span></a>
+          <a href="#pilots" class="home-link"><b>Pilots &amp; scores</b><span>The roster and the leaderboards</span></a>
+        </div>
+      </div>
+    </section>
     <!-- Pods: the centre's, found on the network (podagent.py) -->
     <section class="page" id="page-pods">
       <h1>Pods</h1>
@@ -42,7 +83,7 @@
       <div class="card pods-all">
         <div class="card-head"><h3>Game</h3><span id="game-state"></span></div>
         <div class="pod-btns game-btns">
-          <button class="btn" id="game-fs">Firestorm</button><button class="btn" id="game-bt3">3.0 battle</button>
+          <button class="btn" id="game-fs">Firestorm</button><button class="btn" id="game-ult">Ultimate</button><button class="btn" id="game-bt3">3.0 battle</button>
           <button class="btn ghost" id="game-ready">Back to Ready</button></div>
         <p class="hint" id="game-hint"></p>
       </div>
@@ -56,7 +97,7 @@
     </section>
 
     <!-- This PC -->
-    <section class="page on" id="page-pc">
+    <section class="page" id="page-pc">
       <h1>This PC</h1>
       <p class="lead">What this computer is in the centre. A pod is a cockpit: it waits for the console to send it a match. The console is the operator's station: it sets up matches for every pod and prints the reports.</p>
       <div class="roles">
@@ -84,21 +125,57 @@
       </div>
     </section>
 
-    <!-- Displays -->
+    <!-- Game settings: Graphics -->
+    <section class="page" id="page-graphics">
+      <h1>Graphics</h1>
+      <p class="lead">How the game looks. Takes effect at the next match.</p>
+      <div class="grid2">
+        <div class="card">
+          <h3>Picture</h3>
+          <div class="row"><label>Resolution</label>
+            <select id="mode"></select>
+            <span class="hint">At a wide size (16:9, 21:9 ...) you see more to the sides, not a stretched view; the HUD is still stretched. "monitor": a monitor's own size. Wider than 2048 is drawn at 2048 and scaled up.</span></div>
+          <div class="row"><label>Colour</label>
+            <select id="bitdepth"><option value="32">32-bit (recommended)</option><option value="16">16-bit</option></select>
+            <span class="hint">32-bit takes the banding out of skies and smoke; the menus stay 800x600 either way. At 32-bit and 1600x1200 the MFDs go black: pick a wide size or 16-bit there.</span></div>
+          <div class="row"><label>Graphics card</label>
+            <span id="gpu_info" class="hint"></span></div>
+          <p class="hint">Which monitor the picture goes on is under Cab &amp; screens, <a href="#displays" class="link">Screens</a>.</p>
+        </div>
+
+        <div class="card">
+          <h3>Detail</h3>
+          <div class="row"><label>Preset</label>
+            <select id="gfx_preset"><option value="max">Maximum</option><option value="high">High</option>
+              <option value="medium">Medium</option><option value="low">Low</option><option value="custom" disabled>Custom</option></select>
+            <span class="hint">MW4 is light for a modern PC: try Maximum, and step down only if the pod's frame rate drops.</span></div>
+          <div class="row"><label>Shadows</label>
+            <select id="gfx_shadows"><option value="2">Articulated (limbs cast their own)</option><option value="1">Simple</option><option value="0">None</option></select></div>
+          <div class="row"><label>Effects</label>
+            <select id="gfx_effects"><option value="0">At any distance</option><option value="500">Within 500 m</option>
+              <option value="250">Within 250 m</option><option value="100">Within 100 m</option></select>
+            <span class="hint">Explosions, smoke and weapon fire past this distance are not drawn.</span></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="gfx_culturals"> Scenery: trees, rocks, buildings beyond the base</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="gfx_antialias"> Anti-aliasing (smoother edges)</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="gfx_detailtexture"> Detail textures (ground close up)</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="gfx_fancywater"> Reflective water</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="gfx_lightmaps"> Light maps (baked lighting on terrain)</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="gfx_footsteps"> Footprints</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="gfx_movietextures"> Animated textures (screens, signs)</label></div>
+          <div class="row"><label></label><span class="hint">Takes effect at the next match.</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Cab & screens: Screens -->
     <section class="page" id="page-displays">
-      <h1>Displays</h1>
+      <h1>Screens</h1>
       <p class="lead">Where each of the pod's screens goes. The map is to scale; drag nothing, it follows the fields.</p>
       <div class="monmap"><svg id="map"></svg></div>
 
       <div class="grid2">
         <div class="card">
           <h3>Main view</h3>
-          <div class="row"><label>Resolution</label>
-            <select id="mode"></select>
-            <span class="hint">At a wide size (16:9, 21:9 ...) you see more to the sides, not a stretched view; the HUD is still stretched. "monitor": a monitor's own size. Wider than 2048 is drawn at 2048 and scaled up.</span></div>
-          <div class="row"><label>Colour</label>
-            <select id="bitdepth"><option value="16">16-bit (recommended)</option><option value="32">32-bit</option></select>
-            <span class="hint">At 32-bit and 1600x1200 the MFDs go black.</span></div>
           <div class="row"><label>Show</label>
             <select id="main_fullscreen"><option value="1">Full screen on a monitor</option><option value="0">In a window</option></select></div>
           <div class="row only-full"><label>Monitor</label><select id="main_monitor"></select></div>
@@ -107,6 +184,7 @@
             <input id="main_w" class="num" placeholder="width"><input id="main_h" class="num" placeholder="height"></div>
           <div class="row"><label></label><label class="check"><input type="checkbox" id="keep_aspect"> Keep the view's shape (black bars where the window's shape differs)</label></div>
           <div class="row"><label></label><span class="hint" id="shape_hint"></span></div>
+          <p class="hint">The picture's size and detail are under Game settings, <a href="#graphics" class="link">Graphics</a>.</p>
         </div>
 
         <div class="card">
@@ -147,7 +225,7 @@
     <!-- Controls -->
     <section class="page" id="page-controls">
       <h1>Controls</h1>
-      <p class="lead">The pod's stick, throttle, pedals and buttons, from USB controllers, the keyboard and a gamepad. The MFD soft keys are F1-F8 (the selected MFD) and the radar's Ctrl/Shift+F1-F6, or a click on their labels.</p>
+      <p class="lead">What each key, gamepad button and cockpit button does, from the keyboard, a gamepad or the pod's own controls. The MFD soft keys are F1-F8 (the selected MFD) and the radar's Ctrl/Shift+F1-F6, or a click on their labels. The cockpit's throttle, stick and pedals are set up under Cab &amp; screens, <a href="#cabcontrols" class="link">Cockpit controls</a>.</p>
       <div class="grid2">
         <div class="card">
           <h3>Gamepad</h3>
@@ -166,6 +244,20 @@
         </div>
       </div>
       <div class="card">
+        <div class="card-head"><h3>Bindings</h3><button class="btn ghost" id="binds_reset">Reset all to defaults</button></div>
+        <table class="tbl" id="bindtable">
+          <thead><tr><th>Action</th><th>Keys</th><th>Gamepad</th><th>USB controller</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="hint">Click <b>+</b> and press a key to add it (up to four), or under USB controller press the controller's button or push its hat; click a key or input to remove it.</p>
+      </div>
+    </section>
+
+    <!-- Cab & screens: the cockpit's own controls -->
+    <section class="page" id="page-cabcontrols">
+      <h1>Cockpit controls</h1>
+      <p class="lead">The pod's throttle, stick and pedals: USB game controllers, each axis bound here. What their buttons do is under Game settings, <a href="#controls" class="link">Controls</a>.</p>
+      <div class="card">
         <h3>USB controllers</h3>
         <div class="row"><label></label><label class="check"><input type="checkbox" id="joy_enabled"> Use USB game controllers - the pod's own throttle, stick and pedals, or a flight stick</label></div>
         <div id="joy_devs" class="joydevs"></div>
@@ -174,15 +266,7 @@
           <tbody></tbody>
         </table>
         <div class="row"><label>Dead zone</label><input type="range" id="joy_deadzone" min="0" max="20" step="1"><span class="hint" id="joy_deadzone_v"></span></div>
-        <p class="hint">Click <b>Learn</b> and move the control as it says; or type an input: a controller's USB ids (as listed above), part of its name, or #number, then the axis - <span class="mono">2E8A:1001.X</span>, a "-" in front to reverse it. Buttons and the hat are bound in the table below.</p>
-      </div>
-      <div class="card">
-        <div class="card-head"><h3>Bindings</h3><button class="btn ghost" id="binds_reset">Reset all to defaults</button></div>
-        <table class="tbl" id="bindtable">
-          <thead><tr><th>Action</th><th>Keys</th><th>Gamepad</th><th>USB controller</th></tr></thead>
-          <tbody></tbody>
-        </table>
-        <p class="hint">Click <b>+</b> and press a key to add it (up to four), or under USB controller press the controller's button or push its hat; click a key or input to remove it.</p>
+        <p class="hint">Click <b>Learn</b> and move the control as it says; or type an input: a controller's USB ids (as listed above), part of its name, or #number, then the axis - <span class="mono">2E8A:1001.X</span>, a "-" in front to reverse it. Buttons and the hat are bound under Game settings, <a href="#controls" class="link">Controls</a>.</p>
       </div>
     </section>
 
@@ -255,7 +339,7 @@
         <p class="hint" id="mfd_bridge_state"></p>
         <div class="row"><label></label><label class="check"><input type="checkbox" id="mfd_bridge_auto"> Start the bridge with the pod</label></div>
         <pre id="mfd_bridge_log" class="hint"></pre>
-        <p class="hint">The bridge carries the game's MFD pictures to the boards while the pod runs: it opens the ports of the boards given an MFD above, and takes the pictures from the game when <i>The game streams its MFD pictures</i> is ticked. Finding boards, test pictures and recording stop it, as they need the same ports; Stop on the launch page stops it too. Its log is <span class="mono">bridge.log</span> beside the game.</p>
+        <p class="hint">The bridge carries the game's MFD pictures to the boards while the pod runs: it opens the ports of the boards given an MFD above, and takes the pictures from the game when <i>The game streams its MFD pictures</i> is ticked. Finding boards, test pictures and recording stop it, as they need the same ports; Stop on Play, Firestorm stops it too. Its log is <span class="mono">bridge.log</span> beside the game.</p>
       </div>
       <div class="card">
         <h3>Test pictures</h3>
@@ -303,7 +387,7 @@
         <div class="row"><label for="plasma_width">Width</label><select id="plasma_width"><option value="128">128 x 32 dots - an LED matrix</option><option value="112">112 x 32 dots - the game's own sign</option></select></div>
         <p class="hint">On a sign wider than the game's 112 dots, the game's picture is moved across to its middle - in the sign's window, and in the bytes the control port passes on to a real display - and the rank line has the room for more stars: one more each rank from Sergeant up, six for a General at 128.</p>
         <div class="row"><label></label><label class="check"><input type="checkbox" id="plasma_ranks"> The pilot's rank on the sign's top row</label></div>
-        <p class="hint">Off, the sign is as the game draws it: the name, and the match's boxes. The sign's window itself is on the Displays page (<i>Plasma sign</i>), placed with the other cockpit windows. Save, then start the pod again.</p>
+        <p class="hint">Off, the sign is as the game draws it: the name, and the match's boxes. The sign's window itself is under Screens (<i>Plasma sign</i>), placed with the other cockpit windows. Save, then start the pod again.</p>
       </div>
     </section>
 
@@ -384,7 +468,7 @@
       </div>
       <div class="card">
         <h3>Join a battle on another PC</h3>
-        <p class="hint">When another PC's launcher runs the battle with seats for other PCs, this PC's cockpit takes one: its address (that launcher's This PC page) and the seat it gave you. That PC's operator chooses your name and 'Mech, as the arcade's did. Its firewall has to let the battle in - Windows asks the first time.</p>
+        <p class="hint">When another PC's launcher runs the battle with seats for other PCs, this PC's cockpit takes one: its address (that launcher's This PC tab) and the seat it gave you. That PC's operator chooses your name and 'Mech, as the arcade's did. Its firewall has to let the battle in - Windows asks the first time.</p>
         <div class="row"><label>Battle on</label><input id="bt3-join-host" class="wide" placeholder="e.g. 192.168.1.132"><label>Seat</label><select id="bt3-join-seat"></select>
           <button class="btn primary" id="bt3-join">Join</button></div>
       </div>
@@ -496,6 +580,9 @@
     <section class="page" id="page-launch">
       <h1>Launch</h1>
       <p class="lead" id="launch-lead"></p>
+      <div class="row launch-game"><label>Game</label>
+        <select id="launch_edition"><option value="firestorm">BattleTech: Firestorm</option><option value="ultimate">BattleTech: Ultimate</option></select>
+        <span class="hint" id="launch_edition_hint"></span></div>
       <div class="launchers">
         <button class="big" id="go">Start</button>
         <button class="big ghost" id="stop">Stop everything</button>
@@ -506,7 +593,7 @@
         <div class="row"><label>Pilot</label><input id="test_pilot" value="Pilot"><button class="btn" id="test">Start a test match</button></div>
       </div>
       <div class="grid2">
-        <div class="card"><h3>Running</h3><div id="procs"></div></div>
+        <div class="card"><h3>Running</h3><div class="hint" id="procs-game"></div><div id="procs"></div></div>
         <div class="card"><h3>Log</h3><select id="logrole"><option value="ctcl2">Pod</option><option value="ctcl1">Console</option><option value="launcher">Pod launcher</option><option value="mw4print">Report printer</option><option value="bridge">MFD bridge</option></select><pre id="log"></pre></div>
       </div>
     </section>

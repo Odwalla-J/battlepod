@@ -329,7 +329,7 @@ class BT3:
         remote = max(0, min(3, int(s["game.remote"] or 0))) if pods is None else min(len(pods), 8 - local)
         bots = max(0, min(8 - local - remote, int(s["game.bots"] or 0)))
         if not local and not remote:
-            raise ValueError("no pod is in service, and this PC has no cockpit: put a pod in service (Pods page)")
+            raise ValueError("no pod is in service, and this PC has no cockpit: put a pod in service (Play, Pods)")
         opp = [v for v in (s["game.opponents"] or "").split(",") if v.strip().isdigit()]
         rv = [v for v in (s["game.remote_vehicles"] or "").split(",") if v.strip().isdigit()]
         rn = [n for n in (s["game.remote_names"] or "").split(",")]
@@ -391,7 +391,7 @@ class BT3:
         s = self.settings()
         host, seat = (s["game.join_host"] or "").strip(), int(s["game.join_seat"] or 2)
         if not re.match(r"^[0-9A-Za-z.-]+$", host):
-            raise ValueError("which PC runs the battle? Its address, as its launcher's This PC page shows it")
+            raise ValueError("which PC runs the battle? Its address, as its launcher's This PC tab shows it")
         if not 1 <= seat <= 8:
             raise ValueError("a seat from 1 to 8")
         gf = self.game_files()

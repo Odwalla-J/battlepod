@@ -16,7 +16,7 @@ usage: fslauncher.py [--game DIR] [--port N] [--no-window] [--auto]
 --auto is how Windows starts it on a centre's PCs (Start with Windows, set
 by the first-time setup): the setup itself the first time; after that a pod
 runs unattended with no window (podagent.py: the Ready screen, the console's
-commands), and the console opens the launcher on its Pods page.
+commands), and the console opens the launcher on its home screen.
 
 --game is the Firestorm folder (MW4.exe, fsrun.exe and the shim's
 ddraw.dll); by default the folder this file is in if MW4.exe is there, else
@@ -41,6 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)        # its own modules (mfdtest.py), in a packaged copy too
 import career  # noqa: E402
 import bt3  # noqa: E402
+import gpu  # noqa: E402
 import podagent  # noqa: E402
 START = int(time.time())
 # What the page may borrow from the game folder: its fonts and pictures.
@@ -55,6 +56,44 @@ MODES = [(512, 384), (640, 480), (800, 600), (1024, 768), (1280, 1024), (1600, 1
 # makes the mission that size and widens the cockpit's view to fit it
 # (docs/WIDESCREEN.md). These are offered too, with each monitor's own size.
 WIDE = [(1280, 720), (1366, 768), (1600, 900), (1920, 1080), (1920, 1200), (2560, 1080), (2560, 1440)]
+# The detail options.ini's [graphics options] holds that the Displays page
+# offers: (setting, key, kind, default). As MW4.exe reads them: ShadowMode
+# 0 none, 1 simple, 2 articulated (0x50AF20); EffectLOD a distance past
+# which effects are not drawn, 0 none (0x4D3C00); the rest on/off.
+GFX = [("gfx_shadows", "shadowmode", "int", "2"), ("gfx_effects", "effectlod", "float", "0"),
+       ("gfx_culturals", "culturals", "bool", False), ("gfx_antialias", "antialias", "bool", False),
+       ("gfx_detailtexture", "detailtexture", "bool", True), ("gfx_fancywater", "fancywater", "bool", True),
+       ("gfx_lightmaps", "lightmaps", "bool", True), ("gfx_footsteps", "footsteps", "bool", True),
+       ("gfx_movietextures", "movietextures", "bool", True)]
+
+
+def gfx_get(opts):
+    out = {}
+    for name, key, kind, default in GFX:
+        v = opts.get("graphics options", key, None)
+        if kind == "bool":
+            out[name] = default if v is None else v.strip().lower() in ("true", "1")
+        elif kind == "float":
+            try:
+                out[name] = str(int(float(v))) if v is not None else default
+            except ValueError:
+                out[name] = default
+        else:
+            out[name] = v.strip() if v is not None else default
+    return out
+
+
+def gfx_set(opts, s):
+    for name, key, kind, _ in GFX:
+        if name not in s:
+            continue
+        v = s[name]
+        if kind == "bool":
+            opts.set("graphics options", key, "true" if v else "false")
+        elif kind == "float":
+            opts.set("graphics options", key, "%f" % float(v or 0))
+        else:
+            opts.set("graphics options", key, str(int(v)))
 
 
 def mode_list(monitors, current):
@@ -234,7 +273,7 @@ def monitors():
     def cb(hm, dc, r, lp):
         mi = MONITORINFOEX()
         mi.cbSize = ctypes.sizeof(mi)
-        user32.GetMonitorInfoW(hm, ctypes.byref(mi))
+        user32.GetMonitorInfoW(wintypes.HMONITOR(hm), ctypes.byref(mi))  # a handle may not fit a C int
         m, w = mi.rcMonitor, mi.rcWork
         found.append({"primary": bool(mi.dwFlags & 1), "device": mi.szDevice,
                       "x": m.left, "y": m.top, "w": m.right - m.left, "h": m.bottom - m.top,
@@ -321,6 +360,76 @@ def local_addresses():
         return sorted({a[4][0] for a in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)})
     except OSError:
         return []
+
+
+# The pod on a PC that is also the console. MW4 and Launcher.exe skip a
+# [teslas] entry at the PC's own address (that is "me", not a pod) and refuse
+# 127.0.0.1, so with only that entry they stop on "no valid tesla infos!!!".
+# Another loopback address still reaches this PC's pod and is neither.
+LOCAL_POD = "127.0.0.2"
+
+
+def on_this_pc(ip):
+    return ip.startswith("127.") or ip.lower() == "localhost" or ip in local_addresses()
+
+
+def heal_teslas(ctcl, both):
+    """Put [teslas] in the form MW4 reads, in place; what it changed.
+
+    Each entry becomes ip=name, ip (a bare address or one without its name
+    counts for nothing to the game), and on a PC that is both console and
+    pod, this PC's own pod goes under LOCAL_POD whatever address it was
+    listed by - once."""
+    r = ctcl._find("teslas")
+    if not r:
+        return []
+    fixed, seen, n = [], set(), 0
+    out = []
+    for l in ctcl.lines[r[0] + 1:r[1]]:
+        m = re.match(r"\s*([#*]?)\s*([0-9A-Za-z_.-]+)\s*(?:=(.*))?$", l)
+        if not m:                                 # blank lines and ; comments
+            out.append(l)
+            continue
+        mark, ip, val = m.group(1), m.group(2), m.group(3)
+        n += 1
+        name = (val or "").split(",")[0].strip()
+        moved = both and on_this_pc(ip) and ip != LOCAL_POD
+        if moved:
+            fixed.append("this PC's pod (%s, was %s)" % (LOCAL_POD, ip))
+            ip = LOCAL_POD
+        if ip in seen:
+            fixed.append("a second entry for %s (dropped)" % ip)
+            continue
+        seen.add(ip)
+        broken = val is None or "," not in val or not name
+        if broken:
+            fixed.append("the entry for %s (it needs name, address)" % ip)
+        out.append("%s%s=%s, %s" % (mark, ip, name or "Pilot%d" % n, ip) if moved or broken else l)
+    if fixed:
+        ctcl.lines[r[0] + 1:r[1]] = out
+    return fixed
+
+
+def game_teslas(ctcl):
+    """The [teslas] entries the console's MW4 will take, as it judges them:
+    on, an address, not 127.0.0.1, not this PC's (gethostbyname's, its "me")
+    and with a name and an address after the =."""
+    try:
+        me = socket.gethostbyname(socket.gethostname())
+    except OSError:
+        me = "127.0.0.1"
+    out = []
+    for k, v in ctcl.items("teslas"):
+        ip, name = k.lstrip("*"), v.split(",")[0].strip()
+        if k.startswith("#") or ip in ("0.0.0.0", "127.0.0.1", "255.255.255.255", me) or "," not in v or not name:
+            continue
+        try:
+            socket.inet_aton(ip)
+        except OSError:
+            continue
+        if v.split(",", 1)[1].strip():
+            out.append(ip)
+    return out
 
 
 def processes():
@@ -457,6 +566,84 @@ def bring_forward(title):
         u.SetForegroundWindow(hw)
 
 
+def main_window(pid):
+    """A process's largest visible top-level window and its rect, or (None, None)."""
+    u = ctypes.windll.user32
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    best = [None, None, 0]
+
+    def cb(hw, lp):
+        owner = wintypes.DWORD()
+        u.GetWindowThreadProcessId(hw, ctypes.byref(owner))
+        if owner.value == pid and u.IsWindowVisible(hw):
+            r = wintypes.RECT()
+            u.GetWindowRect(hw, ctypes.byref(r))
+            area = max(0, r.right - r.left) * max(0, r.bottom - r.top)
+            if area > best[2]:
+                best[:] = [hw, (r.left, r.top, r.right, r.bottom), area]
+        return True
+    u.EnumWindows(proto(cb), 0)
+    return best[0], best[1]
+
+
+def topmost(hw):
+    return bool(ctypes.windll.user32.GetWindowLongW(hw, -20) & 0x8)   # GWL_EXSTYLE, WS_EX_TOPMOST
+
+
+def window_in_front(hw, behind=None):
+    """hw in front and focused; `behind` (a full-screen window, perhaps
+    topmost) sent to the back first so it cannot cover hw."""
+    u = ctypes.windll.user32
+    u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                               ctypes.c_int, wintypes.UINT]
+    flags = 0x0001 | 0x0002 | 0x0010                    # SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+    if behind:
+        u.SetWindowPos(behind, wintypes.HWND(-2), 0, 0, 0, 0, flags)   # HWND_NOTOPMOST
+        u.SetWindowPos(behind, wintypes.HWND(1), 0, 0, 0, 0, flags)    # HWND_BOTTOM
+    if u.IsIconic(hw):
+        u.ShowWindow(hw, 9)                              # SW_RESTORE
+    # Windows lets a background process take the front only while Alt is
+    # held: hold it (by scan code, as tools\desk.py does) across the call.
+    u.keybd_event(0x12, 0x38, 0, 0)
+    u.SetWindowPos(hw, wintypes.HWND(0), 0, 0, 0, 0, 0x0001 | 0x0002)  # HWND_TOP
+    u.BringWindowToTop(hw)
+    u.SetForegroundWindow(hw)
+    u.keybd_event(0x12, 0x38, 2, 0)
+
+
+def clicked_in(hw, box):
+    """A left click (button down now, up last time asked) inside box - client
+    coordinates of hw, scaled from the game's 800x600 - is under way."""
+    u = ctypes.windll.user32
+    if not u.GetAsyncKeyState(0x01) & 0x8000:            # VK_LBUTTON
+        return False
+    pt, r = wintypes.POINT(), wintypes.RECT()
+    u.GetCursorPos(ctypes.byref(pt))
+    u.ScreenToClient(hw, ctypes.byref(pt))
+    u.GetClientRect(hw, ctypes.byref(r))
+    if r.right <= 0 or r.bottom <= 0:
+        return False
+    x, y = pt.x * 800 / r.right, pt.y * 600 / r.bottom
+    return box[0] <= x <= box[2] and box[1] <= y <= box[3]
+
+
+def overlaps(a, b):
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+# ------------------------------------------------------------ editions
+# BattleTech: Firestorm is the game folder this launcher runs from. BattleTech:
+# Ultimate is the same game with the MechWarrior 4: Mercenaries arenas ported
+# in (tools\mw4res\port_arenas.py), kept in a copy of the game folder -
+# game-combined beside it, or launcher.ini [ultimate] folder=. Both run the
+# same way. Settings, pilots and records stay in the Firestorm folder: before
+# Ultimate starts, the settings files are copied over (prepare_edition) and
+# its pilots, match records, reports and stats folders are links to
+# Firestorm's, so careers and leaderboards cover both.
+EDITIONS = {"firestorm": "BattleTech: Firestorm", "ultimate": "BattleTech: Ultimate"}
+SHARED_DIRS = ("profiles", "mw4files", "reports", "stats")
+
+
 # ------------------------------------------------------------ the launcher
 class Launcher:
     def __init__(self, game):
@@ -477,7 +664,16 @@ class Launcher:
         self.pods = None                # podagent.PodDirectory: the console's pods
         self.window = None              # the Edge window this launcher opened
         self.console_pid = None         # the console's MW4, while the launcher watches it
+        self.gpu = {}                   # gpu_setup(): the discrete card, if any, and the game's preference for it
         self.fs_live = False            # the console is up (or starting): the pods run Firestorm
+        self.edition = self.ini("launcher.ini").get("launcher", "edition", "firestorm")
+        if self.edition not in EDITIONS:
+            self.edition = "firestorm"
+        for ed in EDITIONS:                     # a test match's pod window left behind: the pod's own setting back
+            try:
+                self.test_window_restore(self.edition_folder(ed))
+            except OSError:
+                pass
 
     # ---- pilots: kept on the console; a pod asks the console's launcher
     def role(self):
@@ -493,7 +689,7 @@ class Launcher:
         import urllib.request
         addr = self.console_addr()
         if not addr:
-            raise ValueError("this pod does not know the console's address yet (This PC page)")
+            raise ValueError("this pod does not know the console's address yet (Cab & screens, This PC)")
         req = urllib.request.Request("http://%s%s" % (addr, path), method="POST" if body is not None else "GET",
                                      data=json.dumps(body).encode() if body is not None else None,
                                      headers={"Content-Type": "application/json"})
@@ -609,7 +805,7 @@ class Launcher:
             time.sleep(15)
 
     def my_pod(self):
-        mine = [t["ip"] for t in self.state_teslas() if t["ip"] in local_addresses()]
+        mine = [t["ip"] for t in self.state_teslas() if on_this_pc(t["ip"])]
         return mine[0] if mine else "127.0.0.1"
 
     def state_teslas(self):
@@ -641,6 +837,76 @@ class Launcher:
     def path(self, *p):
         return os.path.join(self.game, *p)
 
+    # ---- editions
+    def edition_folder(self, edition):
+        """The game folder an edition runs from."""
+        if edition == "ultimate":
+            folder = self.ini("launcher.ini").get("ultimate", "folder", "")
+            return folder or os.path.join(os.path.dirname(self.game), "game-combined")
+        return self.game
+
+    def edition_available(self, edition):
+        f = self.edition_folder(edition)
+        return all(os.path.exists(os.path.join(f, n)) for n in ("MW4.exe", "fsrun.exe", "ddraw.dll"))
+
+    def run_path(self, *p):
+        """A path in the folder of the edition last started (its logs)."""
+        return os.path.join(self.edition_folder(self.edition), *p)
+
+    def prepare_edition(self, edition):
+        """Make an edition's folder run with this launcher's settings, pilots
+        and records. Firestorm's is this launcher's own folder: nothing to do.
+        Ultimate's: the settings files (*.ini) copied from Firestorm's (its
+        ctcl.ini starting the pod from Ultimate's folder), and its profiles,
+        mw4files, reports and stats folders made links to Firestorm's - a
+        folder already there is kept beside it as NAME.before-ultimate.
+        Returns an error, or ""."""
+        if edition == "firestorm":
+            return ""
+        folder = self.edition_folder(edition)
+        if not self.edition_available(edition):
+            return "%s is not installed: no MW4.exe, fsrun.exe and ddraw.dll in %s." % (EDITIONS[edition], folder)
+        same = os.path.normcase(os.path.abspath(folder)) == os.path.normcase(os.path.abspath(self.game))
+        if same:
+            return ""
+        for name in os.listdir(self.game):
+            src = os.path.join(self.game, name)
+            if name.lower().endswith(".ini") and os.path.isfile(src):
+                with open(src, "rb") as f:
+                    data = f.read()
+                if name.lower() == "ctcl.ini":     # the pod's MW4 started from this edition's folder
+                    new = folder.encode("latin-1")
+                    data = re.sub(re.escape(self.game.encode("latin-1")), lambda m: new, data, flags=re.IGNORECASE)
+                dst = os.path.join(folder, name)
+                try:
+                    with open(dst, "rb") as f:
+                        if f.read() == data:
+                            continue
+                except OSError:
+                    pass
+                with open(dst + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(dst + ".tmp", dst)
+        for d in SHARED_DIRS:
+            src, dst = os.path.join(self.game, d), os.path.join(folder, d)
+            os.makedirs(src, exist_ok=True)
+            if os.path.isjunction(dst) or os.path.islink(dst):
+                if os.path.normcase(os.path.realpath(dst)) == os.path.normcase(os.path.realpath(src)):
+                    continue
+                os.rmdir(dst) if os.path.isjunction(dst) else os.unlink(dst)
+            elif os.path.exists(dst):
+                aside = dst + ".before-ultimate"
+                n = 1
+                while os.path.exists(aside):
+                    n += 1
+                    aside = "%s.before-ultimate%d" % (dst, n)
+                os.rename(dst, aside)
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", dst, src], capture_output=True, text=True,
+                               creationflags=0x08000000)
+            if r.returncode:
+                return "Could not link %s to %s: %s" % (dst, src, (r.stderr or r.stdout).strip())
+        return ""
+
     def ini(self, name):
         return Ini(self.path(name))
 
@@ -648,24 +914,25 @@ class Launcher:
         """Follow the game folder when it moves, and this PC when its address does.
 
         ctcl.ini names fsrun.exe by full path in [Games] 1=, and on a PC that
-        is both console and pod, [teslas] names the pod by this PC's address;
-        a copied folder or a new DHCP lease leaves either pointing nowhere."""
+        is both console and pod, [teslas] names the pod; a copied folder
+        leaves the path pointing nowhere. The pod goes under LOCAL_POD, which
+        no DHCP lease moves (see heal_teslas)."""
         ctcl, fixed = self.ini("ctcl.ini"), []
         cmd = ctcl.get("Games", "1", "")
         m = re.match(r'\s*"?(.*?fsrun\.exe)"?(.*)$', cmd, re.I)
         if m and os.path.normcase(os.path.abspath(m.group(1))) != os.path.normcase(self.path("fsrun.exe")):
             ctcl.set("Games", "1", self.path("fsrun.exe") + m.group(2))
             fixed.append("the pod's path")
-        mine = [a for a in local_addresses() if not a.startswith("127.")]
+        both = self.role() == "both"
         r = ctcl._find("teslas")
-        if self.role() == "both" and mine and r:
+        if both and r:
+            # A lone pod at none of our addresses is this PC under an old lease.
             pods = [i for i in range(r[0] + 1, r[1]) if re.match(r"\s*[0-9.]+\s*=", ctcl.lines[i])]
             ips = [re.match(r"\s*([0-9.]+)", ctcl.lines[i]).group(1) for i in pods]
-            if len(pods) == 1 and ips[0] not in mine and not ips[0].startswith("127."):
-                old = ips[0]
-                new = next((a for a in mine if a.rsplit(".", 1)[0] == old.rsplit(".", 1)[0]), mine[0])
-                ctcl.lines[pods[0]] = ctcl.lines[pods[0]].replace(old, new)
-                fixed.append("this PC's address (%s, was %s)" % (new, old))
+            if len(pods) == 1 and not on_this_pc(ips[0]):
+                ctcl.lines[pods[0]] = ctcl.lines[pods[0]].replace(ips[0], LOCAL_POD)
+                fixed.append("this PC's pod (%s, was %s)" % (LOCAL_POD, ips[0]))
+        fixed += heal_teslas(ctcl, both)
         if fixed:
             ctcl.save()
             self.message = "ctcl.ini follows %s." % " and ".join(fixed)
@@ -713,7 +980,8 @@ class Launcher:
             "settings": {
                 "mode": "%sx%s" % (opts.get("graphics options", "screenwidth", "800"),
                                    opts.get("graphics options", "screenheight", "600")),
-                "bitdepth": opts.get("graphics options", "bitdepth", "16"),
+                "bitdepth": opts.get("graphics options", "bitdepth", "32"),
+                **gfx_get(opts),
                 "main_fullscreen": main("fullscreen", "0") == "1",
                 "main_monitor": int(main("monitor", "1") or 1),
                 "main_x": main("x", "0"), "main_y": main("y", "0"),
@@ -754,6 +1022,7 @@ class Launcher:
             },
             "processes": processes(),
             "mechs": self.pilots.mechs(),
+            "gpu": self.gpu,
             "message": self.message,
         }
 
@@ -771,7 +1040,8 @@ class Launcher:
         w, h = s["mode"].split("x")
         opts.set("graphics options", "screenwidth", w)
         opts.set("graphics options", "screenheight", h)
-        opts.set("graphics options", "bitdepth", s.get("bitdepth", "16"))
+        opts.set("graphics options", "bitdepth", s.get("bitdepth", "32"))
+        gfx_set(opts, s)
 
         pod = "main.ctcl2"
         if s["main_fullscreen"]:
@@ -839,6 +1109,7 @@ class Launcher:
             want = '%s -mechview 1 -tmfds 1 -3dt -ctcltype 2 /gosnoblade' % self.path("fsrun.exe")
             if "fsrun.exe" not in cmd.lower():
                 ctcl.set("Games", "1", want)
+        heal_teslas(ctcl, s["role"] == "both")
         for f in (shim, opts, ctcl, me):
             f.save()
         self.message = "Saved."
@@ -852,7 +1123,22 @@ class Launcher:
     def start(self, what, args=None):
         args = args or {}
         self.bridge_note = ""
-        game, fsrun = self.game, self.path("fsrun.exe")
+        if what in ("pod", "console", "both", "test"):
+            edition = args.get("edition") or self.edition
+            if edition not in EDITIONS:
+                self.message = "No such game: %s." % edition
+                return
+            problem = self.prepare_edition(edition)
+            if problem:
+                self.message = problem
+                return
+            if edition != self.edition:
+                self.edition = edition
+                me = self.ini("launcher.ini")
+                me.set("launcher", "edition", edition)
+                me.save()
+        game = self.edition_folder(self.edition)
+        fsrun = os.path.join(game, "fsrun.exe")
         hidden = subprocess.STARTUPINFO()
         hidden.dwFlags |= subprocess.STARTF_USESHOWWINDOW
         hidden.wShowWindow = 0
@@ -878,6 +1164,7 @@ class Launcher:
         if not os.path.exists(fsrun):
             self.message = "fsrun.exe and ddraw.dll are not in %s: install the shim first (make install)." % game
             return
+        self.gpu_setup()                        # a card plugged in (or a driver installed) since the launcher started
         # A second copy of a role would fight the first for its ports: start
         # each afresh. Only what is being started - a console started beside
         # a running pod leaves the pod alone.
@@ -889,7 +1176,7 @@ class Launcher:
                            capture_output=True, creationflags=0x08000000)
             time.sleep(1.5)                     # until Windows lets go of ddraw.dll and the ports
         if what in ("pod", "both"):
-            pod_log = self.path("shim-ctcl2.log")
+            pod_log = os.path.join(game, "shim-ctcl2.log")
             pod_was = os.path.getmtime(pod_log) if os.path.exists(pod_log) else 0
             run([fsrun, "-exe", "Launcher.exe"])
             if self.bridge_wanted():
@@ -910,6 +1197,9 @@ class Launcher:
                     time.sleep(1)
                 self.bt3_off()                  # the pods play one game at a time
                 self.sync_teslas()
+                if not self.teslas_ready():
+                    return
+                self.prepare_edition(self.edition)  # the pod list just synced, into this edition's folder
                 self.pods_firestorm(True, wait=True)
                 if me.get("launcher", "start_printer", "1") == "1":
                     run([fsrun, "-exe", "mw4print.exe"], minimised=True)
@@ -924,11 +1214,47 @@ class Launcher:
                     "-Mission", "-Pilot", args.get("pilot") or "Pilot"]
             if me.get("launcher", "start_printer", "1") != "1":
                 argv.append("-NoPrint")
-            subprocess.Popen(argv, creationflags=0x08000000)
+            self.test_window(game)
+            proc = subprocess.Popen(argv, creationflags=0x08000000)
+            threading.Thread(target=self.test_window_restore, args=(game, proc), daemon=True).start()
         self.message = {"pod": "Pod started: the launcher is waiting for the console.",
                         "console": "Starting the console...",
                         "both": "Pod started; the console follows once the pod is up (a few seconds).",
                         "test": "Starting a test match on this PC (about 35 s)..."}.get(what, "") + self.bridge_note
+        if what in ("pod", "console", "both", "test") and self.edition != "firestorm":
+            self.message = EDITIONS[self.edition] + ": " + self.message
+
+    # ---- the test match's pod window
+    # The test match clicks through the console's screen. A pod shown full
+    # screen on the console's monitor (a one-PC centre) covers it, so for the
+    # test the pod runs in a window beside the console; the pod's own setting
+    # is kept in shim.ini.test-backup and put back when the test script ends
+    # (or, should the launcher go first, when it next starts).
+    TEST_BACKUP = "shim.ini.test-backup"
+
+    def test_window(self, folder):
+        shim_path = os.path.join(folder, "shim.ini")
+        shim = Ini(shim_path)
+        if shim.get("main.ctcl2", "fullscreen", "0") != "1":
+            return                              # already a window: the console shows beside it
+        mons = monitors()
+        main = next((m for m in mons if m["primary"]), mons[0] if mons else {"x": 0, "y": 0, "w": 1920, "h": 1080})
+        cx = int(shim.get("main.ctcl1", "x", "0") or 0)
+        left = main["x"] + max(cx, 0) + 820             # right of the console's 806-wide window
+        w = max(640, main["x"] + main["w"] - left)
+        shutil.copyfile(shim_path, os.path.join(folder, self.TEST_BACKUP))
+        shim.set("main.ctcl2", "fullscreen", None)
+        shim.set("main.ctcl2", "monitor", None)
+        for k, v in (("x", left), ("y", main["y"]), ("w", w), ("h", w * 9 // 16)):
+            shim.set("main.ctcl2", k, str(v))
+        shim.save()
+
+    def test_window_restore(self, folder, proc=None):
+        if proc is not None:
+            proc.wait()                         # start-centre.ps1 has launched the match (or given up)
+        backup = os.path.join(folder, self.TEST_BACKUP)
+        if os.path.exists(backup):
+            os.replace(backup, os.path.join(folder, "shim.ini"))
 
     # ---- a centre: the first-time setup, the console's pods, its way out
     def setup_done(self):
@@ -1062,7 +1388,7 @@ class Launcher:
     def pods_start(self):
         if self.pods is None:
             port = int(self.ini("launcher.ini").get("launcher", "pod_port", str(POD_PORT)))
-            self.pods = podagent.PodDirectory(port, lambda: self.fs_live)
+            self.pods = podagent.PodDirectory(port, lambda: self.fs_live, lambda: self.edition)
             # A console already running (this launcher started after it): watch it as one it started.
             if any(p["role"] == "console" for p in processes()):
                 self.fs_live = True
@@ -1072,9 +1398,10 @@ class Launcher:
         listed = {t["ip"] for t in self.state_teslas()}
         pods = self.pods.list() if self.pods else []
         for p in pods:
-            p["listed"] = p["ip"] in listed
+            p["listed"] = p["ip"] in listed or (on_this_pc(p["ip"]) and LOCAL_POD in listed)
         return {"pods": pods, "console": self.console_running() or self.fs_live, "bt3": self.bt3.available,
-                "battle": bool(self.bt3.running()) if self.bt3.available else False}
+                "battle": bool(self.bt3.running()) if self.bt3.available else False,
+                "edition": self.edition, "editions": EDITIONS, "ultimate": self.edition_available("ultimate")}
 
     def pods_cmd(self, body):
         """A command to one pod or several ({"ips": [...]}), at once."""
@@ -1131,6 +1458,37 @@ class Launcher:
                             "mark": m.group(1)})
         return out
 
+    def gpu_setup(self):
+        """With a discrete graphics card, the game's programs set to it in
+        Windows (Settings > Display > Graphics: High performance). See gpu.py
+        for what that does and does not move for a DirectDraw game."""
+        try:
+            card = gpu.discrete()
+            exes = [self.path("MW4.exe")] if os.path.exists(self.path("MW4.exe")) else []
+            changed = gpu.prefer_fast(exes) if card else []
+        except OSError as e:
+            self.gpu = {"error": str(e)}
+            return
+        self.gpu = {"discrete": card["name"] if card else None,
+                    "preferred": bool(card) and all(gpu.preference(e) == gpu.HIGH_PERFORMANCE for e in exes)}
+        if changed:
+            print("graphics: %s set to %s" % (", ".join(os.path.basename(e) for e in changed), card["name"]), flush=True)
+
+    def teslas_ready(self):
+        """Before the console starts: [teslas] healed, and some pod in it the
+        game will take - else say so here, not in MW4's "no valid tesla
+        infos!!!" box that ends the console."""
+        ctcl = self.ini("ctcl.ini")
+        fixed = heal_teslas(ctcl, self.role() == "both")
+        if fixed:
+            ctcl.save()
+            print("ctcl.ini: fixed %s" % ", ".join(fixed), flush=True)
+        if game_teslas(ctcl):
+            return True
+        self.message = ("The console did not start: ctcl.ini lists no pod it can use. Add one under Cab & screens, Console "
+                        "(or turn one on); this PC's own pod is %s." % LOCAL_POD)
+        return False
+
     def sync_teslas(self):
         """The console's pod list ([teslas] in ctcl.ini) as the network has
         it: each pod found in service on, in pod-number order after those
@@ -1140,6 +1498,10 @@ class Launcher:
         found = {p["ip"]: p for p in self.pods.list() if p["online"]}
         if not found:
             return
+        both = self.role() == "both"
+        if both:                                # our own pod answers from our address; it is listed as LOCAL_POD
+            for ip in [ip for ip in found if on_this_pc(ip)]:
+                found.setdefault(LOCAL_POD, found.pop(ip))
         ctcl = self.ini("ctcl.ini")
         cur = self.teslas_all()
         have = {t["ip"] for t in cur}
@@ -1159,6 +1521,7 @@ class Launcher:
         if changed:
             ctcl.replace_section("teslas", [(("#" if not t["enabled"] else "*" if t.get("mark") == "*" else "") + t["ip"],
                                              "%s, %s" % (t["name"] or "Pilot", t["ip"])) for t in cur])
+        if heal_teslas(ctcl, both) or changed:
             ctcl.save()
 
     # ---- the console's way out: its own Exit (the shim's), or the launcher's
@@ -1185,7 +1548,7 @@ class Launcher:
         ips = [p["ip"] for p in self.pods.list() if p["online"] and serving(p)]
         for ip in ips:
             try:
-                self.pods.command(ip, "/firestorm", {"run": run, "fresh": run})
+                self.pods.command(ip, "/firestorm", {"run": run, "fresh": run, "edition": self.edition})
             except ValueError:
                 pass
         if run and wait and ips:
@@ -1219,6 +1582,7 @@ class Launcher:
                 self.pods_firestorm(False)
             return
         self.console_pid = pid
+        threading.Thread(target=self.console_over_pod, args=(pid,), daemon=True).start()
         wait_process(pid)
         if self.console_pid != pid:
             return                              # a newer console's watcher has it
@@ -1227,6 +1591,62 @@ class Launcher:
         self.message = "The console is closed. The pods leave Firestorm and show Ready."
         bring_forward("BattleTech Launcher")
         self.pods_firestorm(False)
+
+    # The console's LOAD / LAUNCH button, in its 800x600 screen (tools\start-centre.ps1 clicks 672,580).
+    LAUNCH_BUTTON = (600, 555, 760, 600)
+
+    def console_over_pod(self, pid):
+        """A pod on this PC shown full screen over the console's window (a
+        one-monitor centre) hides the console's game setup. So: the console
+        in front while it is being set up; the pod once it has loaded (its
+        shim log's "RIO from game: 84" - it lights its panel) and LAUNCH is
+        clicked on the console; the console again when the match is over (the
+        pod resets its board, "RIO from game: 83", or waits for the console).
+        Only on those changes, so switching windows by hand still works -
+        except that the pod is not let stay always-on-top while the console
+        is being set up. ("pod: in a mission" is no use: the pod says it as
+        soon as it shows its idle cockpit, before any match.)"""
+        log = os.path.join(self.edition_folder(self.edition), "shim-ctcl2.log")
+        try:
+            pos = os.path.getsize(log)
+        except OSError:
+            pos = 0
+        state, shown, down = "setup", None, False
+        pod_pid, looked = None, 0
+        while process_alive(pid) and self.console_pid == pid:
+            try:
+                if os.path.getsize(log) < pos:
+                    pos = 0                             # the pod restarted: a new log
+                with open(log, encoding="latin-1", errors="replace") as f:
+                    f.seek(pos)
+                    for line in f.read().splitlines():
+                        if "RIO from game: 84" in line and state == "setup":
+                            state = "loaded"
+                        elif "RIO from game: 83" in line or "pod: waiting for the console" in line:
+                            state = "setup"
+                    pos = f.tell()
+            except OSError:
+                pass
+            if not (pod_pid and process_alive(pod_pid)) and time.time() - looked > 5:
+                looked = time.time()
+                pod_pid = next((p["pid"] for p in processes() if p["role"] == "pod"), None)
+                shown = None
+            con, con_rect = main_window(pid)
+            pod, pod_rect = main_window(pod_pid) if pod_pid else (None, None)
+            if con and pod and overlaps(con_rect, pod_rect):
+                if state == "loaded":
+                    now = clicked_in(con, self.LAUNCH_BUTTON) and ctypes.windll.user32.GetForegroundWindow() == con
+                    if down and not now:                # released: LAUNCH pressed
+                        state = "match"
+                    down = now
+                if state == "match":
+                    if shown != "match":
+                        window_in_front(pod)
+                        shown = "match"
+                elif shown != "setup" or topmost(pod):
+                    window_in_front(con, behind=pod)
+                    shown = "setup"
+            time.sleep(0.05 if state == "loaded" else 0.5)
 
     def console_stop(self):
         """Close the console - only the console: a pod on this same PC, and
@@ -1561,7 +1981,7 @@ class Launcher:
         script, profile, layout = files
         shim = self.ini("shim.ini")
         if game == "firestorm" and shim.get("stream", "enable", "0") != "1":
-            self.bridge_note = " The game does not stream its MFDs (MFD boards page): the boards stay dark."
+            self.bridge_note = " The game does not stream its MFDs (Cab & screens, MFD boards): the boards stay dark."
         argv = [sys.executable, script, "--game", game, "--profile", profile, "--layout", layout]
         if game == "firestorm":
             argv += ["--stream-port", shim.get("stream", "port", "9110") or "9110"]
@@ -1611,11 +2031,192 @@ class Launcher:
         if os.path.exists(p):
             out["bridge"] = self.bridge_log_tail(12)
         for role in ("ctcl2", "ctcl1", "launcher", "mw4print"):
-            p = self.path("shim-%s.log" % role)
+            p = self.run_path("shim-%s.log" % role)
             if os.path.exists(p):
                 with open(p, encoding="latin-1", errors="replace") as f:
                     out[role] = [l.rstrip() for l in f.readlines()[-12:]]
         return out
+
+    # ---- the health check (the home screen): what would stop a match, or
+    # spoil one, found before Start. Reads only: no port is opened, no file
+    # written, so it is safe while the game runs.
+    def health(self):
+        checks = []
+
+        def add(id, title, level, text, fix=None, fix_label=None):
+            checks.append({"id": id, "title": title, "level": level, "text": text,
+                           "fix": fix, "fix_label": fix_label})
+
+        shim, opts, me = self.ini("shim.ini"), self.ini("options.ini"), self.ini("launcher.ini")
+        role = me.get("launcher", "role", "pod")
+
+        # The game and the shim.
+        if not os.path.exists(self.path("MW4.exe")):
+            add("game", "Game files", "bad", "No MW4.exe in %s." % self.game, "pc", "This PC")
+        elif not (os.path.exists(self.path("ddraw.dll")) and os.path.exists(self.path("fsrun.exe"))):
+            add("game", "Game files", "bad", "The shim (ddraw.dll and fsrun.exe) is not installed in the game folder.",
+                "pc", "This PC")
+        else:
+            add("game", "Game files", "ok", "MW4.exe and the shim are in place.")
+
+        # The pod list (the console), or the console's address (a pod).
+        if role in ("console", "both"):
+            ctcl = self.ini("ctcl.ini")
+            fixable = heal_teslas(ctcl, role == "both")      # on this copy only: nothing is saved
+            usable = game_teslas(ctcl)
+            names = [t["name"] for t in self.teslas_all() if t["enabled"]]
+            if not usable:
+                add("pods", "Pod list", "bad", "ctcl.ini lists no pod the console can use: it would stop with "
+                    "\"no valid tesla infos\". This PC's own pod is %s." % LOCAL_POD, "console", "Console")
+            elif fixable:
+                add("pods", "Pod list", "warn", "%d pod%s; Start will tidy ctcl.ini first (%s)." % (
+                    len(usable), "" if len(usable) == 1 else "s", ", ".join(fixable)), "console", "Console")
+            else:
+                add("pods", "Pod list", "ok", "%d pod%s: %s." % (len(usable), "" if len(usable) == 1 else "s",
+                                                               ", ".join(names[:6]) + (" ..." if len(names) > 6 else "")))
+        if role == "pod":
+            addr = self.console_addr()
+            if not addr:
+                add("console", "Console", "warn", "This pod does not know the console's address: no pilot roster "
+                    "or rank on the sign.", "pc", "This PC")
+            else:
+                host, _, port = addr.partition(":")
+                try:
+                    socket.create_connection((host, int(port or POD_PORT)), timeout=1.5).close()
+                    add("console", "Console", "ok", "The console's launcher answers at %s." % addr)
+                except OSError:
+                    add("console", "Console", "warn", "The console's launcher at %s does not answer: is it on, "
+                        "with its launcher open?" % addr, "pc", "This PC")
+
+        # Screens: every monitor the settings name is plugged in, every placed window on one.
+        mons = monitors()
+        nums = {m["n"] for m in mons}
+        pod_main = lambda k, d: shim.get("main.ctcl2", k, shim.get("main", k, d))
+        lost = []
+        if pod_main("fullscreen", "0") == "1" and int(pod_main("monitor", "1") or 1) not in nums:
+            lost.append("the main view's monitor %s" % pod_main("monitor", "1"))
+        rm = shim.get("radar", "monitor", "")
+        if rm.isdigit() and shim.get("radar", "show", "1") != "0" and int(rm) not in nums:
+            lost.append("the radar's monitor %s" % rm)
+
+        def on_screen(x, y):
+            return any(m["x"] <= x < m["x"] + m["w"] and m["y"] <= y < m["y"] + m["h"] for m in mons)
+        mfd_wins = shim.get("mfd", "layout", "windows") == "wall" and ("mfd_wall",) or MFD_WINDOWS[:5]
+        shown = [s for s in mfd_wins if shim.get(s, "show", "1") != "0"]
+        if shim.get("radar", "show", "1") != "0" and not rm.isdigit():
+            shown.append("radar")
+        if shim.get("plasma", "enabled", "1") == "1" and shim.get("plasma", "show", "1") != "0":
+            shown.append("plasma")
+        titles = {s: t for s, t, _, _ in WINDOWS}
+        for sec in shown:
+            x, y = shim.get(sec, "x", ""), shim.get(sec, "y", "")
+            if re.match(r"^-?\d+$", x or "") and re.match(r"^-?\d+$", y or "") and not on_screen(int(x) + 8, int(y) + 8):
+                lost.append(titles.get(sec, sec) + " window")
+        w, h = opts.get("graphics options", "screenwidth", "800"), opts.get("graphics options", "screenheight", "600")
+        if lost:
+            add("screens", "Screens", "warn", "Off every monitor now: %s. A monitor unplugged, or the "
+                "desktop rearranged?" % ", ".join(lost), "displays", "Screens")
+        else:
+            add("screens", "Screens", "ok", "%d monitor%s; the game at %s x %s, %s-bit." % (
+                len(mons), "" if len(mons) == 1 else "s", w, h, opts.get("graphics options", "bitdepth", "32")))
+        if opts.get("graphics options", "bitdepth", "32") == "32" and (w, h) == ("1600", "1200"):
+            add("mode", "Resolution", "warn", "At 32-bit and 1600 x 1200 the MFDs go black: pick a wide size "
+                "or 16-bit.", "graphics", "Graphics")
+
+        # MFD boards: listed from USB, never opened (the bridge may hold them).
+        mfd_windows = bool(shown and any(s in MFD_WINDOWS for s in shown))
+        want = self.bridge_ports()
+        try:
+            import mfdflash
+            here = [p["port"] for p in mfdflash.candidates()] if mfdflash.serial is not None else None
+        except Exception:                       # pyserial missing or broken: the boards cannot be checked
+            here = None
+        if here is None:
+            add("mfds", "MFD boards", "warn" if want else "info",
+                "This launcher has no pyserial: the MFD boards cannot be reached.", "mfds", "MFD boards")
+        elif want:
+            gone = [p for p in want if p not in here]
+            if gone:
+                which = ("None of the %d MFD boards is plugged in (%s)." % (len(want), ", ".join(want))
+                         if len(gone) == len(want) else
+                         "Not plugged in: %s, of the %d MFD boards." % (", ".join(gone), len(want)))
+                if mfd_windows:
+                    add("mfds", "MFD boards", "warn", which + " The MFDs still show in their windows.",
+                        "mfds", "MFD boards")
+                else:
+                    add("mfds", "MFD boards", "bad", which + " The MFD windows are off, so those MFDs show "
+                        "nowhere: plug the boards in, or turn on MFD windows under Screens.", "displays", "Screens")
+            elif shim.get("stream", "enable", "0") != "1":
+                add("mfds", "MFD boards", "warn", "%d board%s on %s, but the game does not stream its MFDs to "
+                    "them: they stay dark." % (len(want), "" if len(want) == 1 else "s", ", ".join(want)),
+                    "mfds", "MFD boards")
+            else:
+                add("mfds", "MFD boards", "ok", "%d board%s on %s." % (len(want), "" if len(want) == 1 else "s",
+                                                                     ", ".join(want)))
+        elif mfd_windows:
+            add("mfds", "MFD boards", "ok", "No boards set up: the MFDs show in windows on screen." +
+                (" %d new board%s found on USB." % (len(here), "" if len(here) == 1 else "s") if here else ""))
+        else:
+            add("mfds", "MFD boards", "bad", "No MFD boards set up, and the MFD windows are off: the MFDs show "
+                "nowhere.", "mfds", "MFD boards")
+
+        # The cockpit's controls: the controllers the axes are bound to, connected.
+        if role in ("pod", "both"):
+            sticks = joysticks()
+
+            def found(spec):
+                spec = spec.lstrip("-").rsplit(".", 1)[0]
+                if spec.startswith("#"):
+                    return any(str(j["n"]) == spec[1:] for j in sticks)
+                if re.match(r"^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$", spec):
+                    return any(j["ids"].upper() == spec.upper() for j in sticks)
+                return any(spec.lower() in j["name"].lower() for j in sticks)
+            if shim.get("joy", "enabled", "1") == "1":
+                bound = {}
+                for a, d in JOY_AXES.items():
+                    spec = joy_get(shim, a, d)
+                    if spec:
+                        bound.setdefault(spec.lstrip("-").rsplit(".", 1)[0], []).append(a)
+                missing = [dev for dev in bound if not found(dev)]
+                pad = shim.get("pad", "enabled", "1") == "1" and pads()
+                if missing:
+                    add("controls", "Controls", "warn", "Not connected: %s.%s" % (", ".join(missing),
+                        " A gamepad and the keyboard still work." if pad else " The keyboard still works."),
+                        "cabcontrols", "Cockpit controls")
+                else:
+                    add("controls", "Controls", "ok", ", ".join(j["name"] for j in sticks) + " connected."
+                        if sticks else "Keyboard" + (" and gamepad." if pad else "."))
+            else:
+                add("controls", "Controls", "info", "USB controllers are off: keyboard%s." % (
+                    " and gamepad" if pads() else ""), "cabcontrols", "Cockpit controls")
+
+            # The LED sign, when its window is off: the sign is then the only place the name shows.
+            if shim.get("plasma", "enabled", "1") == "1" and shim.get("plasma", "show", "1") == "0":
+                signs = self.plasma_ports()
+                if signs is not None and not signs:
+                    add("plasma", "Plasma sign", "warn", "The sign's window is off and no LED sign is plugged in: "
+                        "the pilot's name shows nowhere.", "plasma", "Plasma sign")
+
+        # The graphics card.
+        g = self.gpu or {}
+        if g.get("error"):
+            add("gpu", "Graphics card", "info", "Could not read the graphics cards: %s" % g["error"])
+        elif g.get("discrete"):
+            # gpu.py sets Windows' preference, but MW4 draws through DirectDraw /
+            # Direct3D 7, which ignores it: the game stays on the card that drives the screen.
+            add("gpu", "Graphics card", "info", "%s is set as the game's card in Windows, but the game draws "
+                "through DirectDraw, which ignores that setting: it renders on the card that drives "
+                "the screen." % g["discrete"])
+
+        if self.edition_available("ultimate"):
+            add("ultimate", EDITIONS["ultimate"], "ok", "Installed: Firestorm with the MechWarrior 4: Mercenaries arenas"
+                " (%s)." % self.edition_folder("ultimate"))
+        running = [p["role"] for p in processes()]
+        level = "bad" if any(c["level"] == "bad" for c in checks) else \
+            "warn" if any(c["level"] == "warn" for c in checks) else "ok"
+        return {"level": level, "checks": checks, "running": running, "role": role,
+                "bt3": self.bt3.available, "bt3_running": bool(self.bt3.available and self.bt3.running()),
+                "edition": self.edition, "editions": EDITIONS, "ultimate": self.edition_available("ultimate")}
 
 
 # ------------------------------------------------------------ pilots
@@ -1853,12 +2454,16 @@ def make_handler(app):
             self.wfile.write(data)
 
         def do_GET(self):
-            app.last_ping = time.time()
             path = self.path.split("?")[0]
+            if path == "/api/alive":            # the launcher asking itself (watch_server): not the window
+                return self.send(200, {"pid": os.getpid()})
+            app.last_ping = time.time()
             if path == "/api/state":
                 return self.send(200, app.state())
             if path == "/api/processes":
-                return self.send(200, {"processes": processes(), "message": app.message, "pads": pads()})
+                return self.send(200, {"processes": processes(), "message": app.message, "pads": pads(),
+                                       "edition": app.edition, "editions": EDITIONS,
+                                       "ultimate": app.edition_available("ultimate")})
             if path == "/api/logs":
                 return self.send(200, app.logs())
             if path == "/api/mfd":
@@ -1869,6 +2474,8 @@ def make_handler(app):
                 return self.send(200, app.plasma_state())
             if path == "/api/ping":
                 return self.send(200, {"ok": True})
+            if path == "/api/health":
+                return self.send(200, app.health())
             if path == "/api/setup":
                 return self.send(200, app.setup_view())
             if path == "/api/pods":
@@ -2020,8 +2627,8 @@ def make_pod_handler(app):
     def pod_of(ip):
         """The pod a request comes from. One on this same PC asks from
         127.0.0.1: it is the pod listed under one of our addresses."""
-        if ip.startswith("127.") or ip in local_addresses():
-            mine = [t["ip"] for t in app.state_teslas() if t["ip"] in local_addresses()]
+        if on_this_pc(ip):
+            mine = [t["ip"] for t in app.state_teslas() if on_this_pc(t["ip"])]
             return mine[0] if mine else ip
         return ip
 
@@ -2082,6 +2689,139 @@ def edge():
     return None
 
 
+def open_window(url, maximised):
+    """The launcher's page in an Edge app window (or the default browser);
+    the Edge process, or None."""
+    e = edge()
+    if not e:
+        import webbrowser
+        webbrowser.open(url)
+        return None
+    profile = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "FirestormLauncher", "window")
+    argv = [e, "--app=" + url, "--user-data-dir=" + profile, "--no-first-run", "--disable-features=Translate"]
+    argv += ["--start-maximized"] if maximised else ["--window-size=1280,860"]
+    return subprocess.Popen(argv)
+
+
+class Server(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets a second program bind a port already in
+    # use, both then answering at random: a second launcher must fail instead.
+    allow_reuse_address = False
+
+
+class _Log:
+    """sys.stdout / sys.stderr into launcher.log, each line with its time.
+    pythonw (how Firestorm.exe starts the launcher) has no console, and
+    without this whatever the launcher says - and its tracebacks - is lost."""
+    def __init__(self, f):
+        self.f, self.lock, self.bol = f, threading.Lock(), True
+
+    def write(self, s):
+        with self.lock:
+            for part in s.splitlines(keepends=True):
+                if self.bol:
+                    self.f.write(time.strftime("%Y-%m-%d %H:%M:%S  "))
+                self.f.write(part)
+                self.bol = part.endswith("\n")
+            self.f.flush()
+        return len(s)
+
+    def flush(self):
+        self.f.flush()
+
+    def fileno(self):
+        return self.f.fileno()
+
+
+def open_log(game):
+    """launcher.log in the game folder, beside the shim's logs; the last
+    one kept as launcher.log.1 once it passes 1 MB. Faults (a crash in the
+    interpreter) and stuck threads are written there too."""
+    import faulthandler
+    path = os.path.join(game, "launcher.log")
+    try:
+        if os.path.exists(path) and os.path.getsize(path) > 2 ** 20:
+            os.replace(path, path + ".1")
+        f = open(path, "a", encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    log = _Log(f)
+    if sys.stdout is None or not sys.stdout.isatty():
+        sys.stdout = sys.stderr = log
+    faulthandler.enable(file=f, all_threads=True)
+    return log
+
+
+def answers(url, timeout=3):
+    """The pid of the launcher answering /api/alive at url, or None."""
+    try:
+        import urllib.request
+        with urllib.request.urlopen(url.rstrip("/") + "/api/alive", timeout=timeout) as r:
+            return json.loads(r.read() or b"{}").get("pid") or None
+    except (OSError, ValueError):
+        return None
+
+
+def other_launcher(game):
+    """Another launcher for this game folder, from launcher.run: (pid, url),
+    or None. One that no longer answers is ended here - it holds its ports
+    while serving nothing - and None returned."""
+    try:
+        with open(os.path.join(game, "launcher.run"), encoding="utf-8") as f:
+            pid, url = f.read().split()[:2]
+            pid = int(pid)
+    except (OSError, ValueError):
+        return None
+    if pid == os.getpid():
+        return None
+    if answers(url) == pid:
+        return pid, url
+    # Not answering: end it only if that pid is still a launcher (a pid
+    # from an old launcher.run may since be some other program's).
+    out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                          "(Get-CimInstance Win32_Process -Filter 'ProcessId=%d').CommandLine" % pid],
+                         capture_output=True, text=True, creationflags=0x08000000).stdout.lower()
+    if "fslauncher" not in out and HERE.lower() not in out:
+        return None
+    print("an earlier launcher (pid %d, %s) holds its ports but does not answer: ended" % (pid, url), flush=True)
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, creationflags=0x08000000)
+    time.sleep(1)
+    return None
+
+
+def watch_server(state, make):
+    """Ask the launcher's own page server every 20 s whether it answers. A
+    server that stops (its thread gone, or stuck with the window still open)
+    leaves its port open and every request refused; after three misses in a
+    row the threads are written to the log and the server is opened afresh
+    on the same port, so the window carries on."""
+    import faulthandler
+    misses = 0
+    while not state.get("ending"):
+        time.sleep(20)
+        srv = state["srv"]
+        if state.get("ending") or answers("http://127.0.0.1:%d/" % srv.server_address[1], timeout=5) == os.getpid():
+            misses = 0
+            continue
+        misses += 1
+        print("page server: no answer (%d of 3)" % misses, flush=True)
+        if misses < 3:
+            continue
+        print("page server: not answering; its threads, then a fresh server on port %d" % srv.server_address[1], flush=True)
+        if state.get("log"):
+            faulthandler.dump_traceback(file=state["log"].f, all_threads=True)
+        port = srv.server_address[1]
+        try:
+            srv.server_close()                       # the old socket, so the port is free again
+            new = make(port)
+        except OSError as e:
+            print("page server: could not reopen port %d: %s" % (port, e), flush=True)
+            continue
+        state["srv"] = new
+        threading.Thread(target=new.serve_forever, daemon=True).start()
+        misses = 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     default = HERE if os.path.exists(os.path.join(HERE, "MW4.exe")) else (
@@ -2096,30 +2836,53 @@ def main():
     ap.add_argument("--pod", action="store_true", help="run as an unattended pod (podagent.py), whatever the role")
     a = ap.parse_args()
 
-    app = Launcher(os.path.abspath(a.game))
+    game = os.path.abspath(a.game)
+    log = open_log(game)
+    print("launcher starting (pid %d)" % os.getpid(), flush=True)
+    # One launcher per game folder: a second Firestorm.exe shows the first's
+    # window rather than starting another that fights it for its ports.
+    other = other_launcher(game)
+    if other:
+        print("already running (pid %d): showing its window" % other[0], flush=True)
+        if not (a.no_window or a.pod or a.auto):
+            open_window(other[1], False)
+        return
+
+    app = Launcher(game)
     app.auto = a.auto
     app.finish_setup = None
     if os.path.exists(app.path("MW4.exe")):
         app.relocate()
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(app))
+        app.gpu_setup()
+
+    def make(port):
+        return Server(("127.0.0.1", port), make_handler(app))
+    srv = make(a.port)
     url = "http://127.0.0.1:%d/" % srv.server_address[1]
     app.url = url
+    run_file = os.path.join(game, "launcher.run")
+    try:
+        with open(run_file, "w", encoding="utf-8") as f:
+            f.write("%d %s\n" % (os.getpid(), url))
+    except OSError:
+        pass
+    served = {"srv": srv, "log": log}
     first = a.auto and not app.setup_done()
     agent = a.pod or (a.auto and not first and app.role() == "pod")
     if first:
         url += "setup.html"
-    elif a.auto and app.role() != "pod":
-        url += "#pods"
-    elif re.match(r"^\w+$", a.page):
+    elif re.match(r"^\w+$", a.page):          # else the home screen
         url += "#" + a.page
     print("Firestorm launcher: %s (game: %s)" % (url, app.game), flush=True)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=watch_server, args=(served, make), daemon=True).start()
+    pods = None
     # On the console, the pods' way in to the roster ([launcher] pod_port).
     if app.role() in ("console", "both") and not agent:
         app.pods_start()
         port = int(app.ini("launcher.ini").get("launcher", "pod_port", str(POD_PORT)))
         try:
-            pods = ThreadingHTTPServer(("0.0.0.0", port), make_pod_handler(app))
+            pods = Server(("0.0.0.0", port), make_pod_handler(app))
             threading.Thread(target=pods.serve_forever, daemon=True).start()
             print("pilots for the pods: port %d" % port, flush=True)
         except OSError as e:
@@ -2137,26 +2900,25 @@ def main():
     if agent:
         run_pod()
     elif not a.no_window:
-        e = edge()
-        profile = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "FirestormLauncher", "window")
-        if e:
-            argv = [e, "--app=" + url, "--user-data-dir=" + profile, "--no-first-run", "--disable-features=Translate"]
-            argv += ["--start-maximized"] if a.auto else ["--window-size=1280,860"]
-            app.window = subprocess.Popen(argv)
-        else:
-            import webbrowser
-            webbrowser.open(url)
+        app.window = open_window(url, a.auto)
     # The window says when it closes (/api/bye) and the launcher ends a few
     # seconds later, unless a page asks for something again - a reload says
     # bye too. Its pings are only the fallback for a window that could not
     # say: Edge slows a page that is not in front, to a timer a minute once
     # it has been hidden a while, so a short silence means nothing - ten
     # seconds of it used to end the launcher under a window still open,
-    # which then showed nothing and did nothing.
+    # which then showed nothing and did nothing. The PC asleep is silence
+    # too: on waking the clock has jumped, so the wait starts again then.
+    tick = time.time()
     try:
         while True:
             time.sleep(1)
             now = time.time()
+            if now - tick > 30:
+                print("resumed after %d s asleep" % (now - tick), flush=True)
+                if app.last_ping:
+                    app.last_ping = now
+            tick = now
             # The first-time setup done on a pod: its window closes, and this
             # launcher carries on as the pod - as it will at every start.
             if app.finish_setup and now - app.finish_setup > 2 and not app.agent:
@@ -2168,12 +2930,34 @@ def main():
             if a.no_window or app.agent:
                 continue
             if app.bye and now - app.bye > 4 and (not app.last_ping or app.last_ping < app.bye):
+                print("window closed: ending", flush=True)
                 break
             if app.last_ping and now - app.last_ping > 600:
+                print("no word from the window for 10 minutes: ending", flush=True)
                 break
     except KeyboardInterrupt:
         pass
-    srv.shutdown()
+    # Close the ports, not only stop serving them: a stopped server whose
+    # socket stays open refuses everyone while looking taken.
+    import faulthandler
+    served["ending"] = True
+    for s in (served["srv"], pods):
+        if s:
+            s.shutdown()
+            s.server_close()
+    try:
+        with open(run_file, encoding="utf-8") as f:
+            mine = f.read().split()[:1] == [str(os.getpid())]
+        if mine:
+            os.remove(run_file)
+    except OSError:
+        pass
+    print("launcher ended", flush=True)
+    # Anything still running after 5 s keeps the process up for no one: its
+    # threads to the log, and out.
+    out = log.f if log else sys.__stderr__
+    if out:
+        faulthandler.dump_traceback_later(5, exit=True, file=out)
 
 
 podagent.monitors, podagent.edge = monitors, edge

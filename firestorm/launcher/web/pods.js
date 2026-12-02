@@ -17,14 +17,16 @@ async function loadPods() {
 
 function renderPods() {
   const r = PODS, pods = r.pods || [];
-  const game = r.console ? "fs" : r.battle ? "bt3" : "";
-  $("#game-state").innerHTML = game ? `<span class="pill live">${game === "fs" ? "Firestorm" : "3.0 battle"}</span>`
+  const game = r.console ? (r.edition === "ultimate" ? "ult" : "fs") : r.battle ? "bt3" : "";
+  $("#game-state").innerHTML = game ? `<span class="pill live">${{ fs: "Firestorm", ult: "Ultimate", bt3: "3.0 battle" }[game]}</span>`
     : '<span class="pill ok">Ready</span>';
   $("#game-fs").className = "btn " + (game === "fs" ? "primary" : "");
+  $("#game-ult").className = "btn " + (game === "ult" ? "primary" : "");
+  $("#game-ult").hidden = !r.ultimate;
   $("#game-bt3").className = "btn " + (game === "bt3" ? "primary" : "");
   $("#game-bt3").hidden = !r.bt3;
   $("#game-ready").hidden = !game;
-  $("#game-hint").textContent = game === "fs" ? "The console is up: the pods in service run Firestorm and wait for its LOAD."
+  $("#game-hint").textContent = game === "fs" || game === "ult" ? `The console is up: the pods in service run ${game === "ult" ? "BattleTech: Ultimate" : "Firestorm"} and wait for its LOAD.`
     : game === "bt3" ? "A 3.0 battle is on, with the 3.0 page's Battle settings. The pods go back to Ready when it ends."
     : "Nothing running: the pods show Ready. Starting one game closes the other first.";
   $("#pod-grid").innerHTML = pods.map(p => {
@@ -82,7 +84,10 @@ $$(".pods-all [data-all]").forEach(el => el.addEventListener("click", () => {
 }));
 // The game: whichever this PC starts, the pods in service play; starting
 // one closes the other first (the launcher does, fslauncher.py).
-function gameNow() { return PODS ? (PODS.console ? "fs" : PODS.battle ? "bt3" : "") : ""; }
+function gameNow() {
+  return PODS ? (PODS.console ? (PODS.edition === "ultimate" ? "ult" : "fs") : PODS.battle ? "bt3" : "") : "";
+}
+const GAME_NAME = { fs: "Firestorm", ult: "BattleTech: Ultimate" };
 
 async function gameCmd(path, body, text) {
   status(text);
@@ -97,18 +102,26 @@ $("#game-fs").addEventListener("click", () => {
   const now = gameNow();
   if (now === "fs") return status("Firestorm is already up.");
   if (now === "bt3" && !confirm("End the 3.0 battle and start Firestorm?")) return;
-  gameCmd("/api/start", { what: "console" }, "Starting Firestorm...");
+  if (now === "ult" && !confirm("Close BattleTech: Ultimate (a match on now ends) and start Firestorm?")) return;
+  gameCmd("/api/start", { what: "console", edition: "firestorm" }, "Starting Firestorm...");
+});
+$("#game-ult").addEventListener("click", () => {
+  const now = gameNow();
+  if (now === "ult") return status("BattleTech: Ultimate is already up.");
+  if (now === "bt3" && !confirm("End the 3.0 battle and start BattleTech: Ultimate?")) return;
+  if (now === "fs" && !confirm("Close Firestorm (a match on now ends) and start BattleTech: Ultimate?")) return;
+  gameCmd("/api/start", { what: "console", edition: "ultimate" }, "Starting BattleTech: Ultimate...");
 });
 $("#game-bt3").addEventListener("click", () => {
   const now = gameNow();
   if (now === "bt3") return status("The 3.0 battle is already on.");
-  if (now === "fs" && !confirm("Close Firestorm (a match on now ends) and start a 3.0 battle?")) return;
-  gameCmd("/api/bt3/start", {}, now === "fs" ? "Closing Firestorm, then starting the 3.0 battle..." : "Starting the 3.0 battle...");
+  if (GAME_NAME[now] && !confirm(`Close ${GAME_NAME[now]} (a match on now ends) and start a 3.0 battle?`)) return;
+  gameCmd("/api/bt3/start", {}, GAME_NAME[now] ? `Closing ${GAME_NAME[now]}, then starting the 3.0 battle...` : "Starting the 3.0 battle...");
 });
 $("#game-ready").addEventListener("click", () => {
   const now = gameNow();
-  if (!now || !confirm(now === "fs" ? "Close Firestorm? A match on now ends." : "End the 3.0 battle?")) return;
-  if (now === "fs") gameCmd("/api/start", { what: "console_stop" }, "Closing Firestorm...");
+  if (!now || !confirm(GAME_NAME[now] ? `Close ${GAME_NAME[now]}? A match on now ends.` : "End the 3.0 battle?")) return;
+  if (GAME_NAME[now]) gameCmd("/api/start", { what: "console_stop" }, `Closing ${GAME_NAME[now]}...`);
   else gameCmd("/api/bt3/stop", {}, "Ending the 3.0 battle...");
 });
 

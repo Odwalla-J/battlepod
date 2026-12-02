@@ -4,28 +4,9 @@
 "use strict";
 
 // ------------------------------------------------------------ which game
-const GAMES = { fs: { title: "BattleTech<br>Firestorm", home: "pc" }, bt3: { title: "BattleTech<br>3.0", home: "bt3" } };
-function gameOf(page) {
-  const a = $(`.nav[data-page="${page}"]`);
-  return a ? a.dataset.game || null : null;
-}
-function setGame(g, keepPage) {
-  if (!GAMES[g]) g = "fs";
-  document.body.dataset.game = g;
-  $$(".gameswitch button").forEach(b => b.classList.toggle("on", b.dataset.game === g));
-  $(".brand .title").innerHTML = GAMES[g].title;
-  try { localStorage.setItem("game", g); } catch (e) { /* a private window: fine */ }
-  const page = location.hash.slice(1);
-  if (!keepPage || !page || (gameOf(page) && gameOf(page) !== g)) location.hash = GAMES[g].home;
-}
-$$(".gameswitch button").forEach(b => b.addEventListener("click", () => setGame(b.dataset.game)));
-(() => {
-  let g = "fs";
-  try { g = localStorage.getItem("game") || "fs"; } catch (e) { /* none kept */ }
-  const page = location.hash.slice(1);
-  if (gameOf(page)) g = gameOf(page);
-  setGame(g, true);
-})();
+// The launcher's menus hold both games' pages now (app.js, MENUS): nothing to switch.
+const gameOf = () => null;
+const setGame = () => {};
 
 // ------------------------------------------------------------ state
 let B = null;            // /api/bt3, as last read
@@ -91,7 +72,7 @@ function renderBt3() {
   $("#bt3-remote").value = s["game.remote"] || "0";
   $("#bt3-join-host").value = s["game.join_host"] || "";
   $("#bt3-join-seat").innerHTML = options([2, 3, 4, 5, 6, 7, 8].map(n => [n, "Seat " + n]), s["game.join_seat"] || 2);
-  renderSeats();
+  renderBt3Seats();
   $("#bt3-arena").value = s["game.arena"] === "0" ? "0" : "1";
   $("#bt3-minutes").value = s["game.minutes"] || "0";
   $("#bt3-respawn").value = s["game.respawn"] ?? "10";
@@ -116,7 +97,7 @@ function renderOpponents() {
   }));
 }
 // Seats for people on other PCs: each a name and a Mech the operator gives.
-function renderSeats() {
+function renderBt3Seats() {
   const cp = B.centre_pods || [];
   const n = cp.length || +B3["game.remote"] || 0, first = cp.length && B3["game.local"] === "0" ? 1 : 2;
   $("#bt3-remote-row").hidden = !n;

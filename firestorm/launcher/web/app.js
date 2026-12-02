@@ -22,26 +22,156 @@ window.addEventListener("unhandledrejection", e => status("Launcher error: " + (
 function touch() { dirty = true; status("Unsaved changes", true); drawMap(); }
 
 // ------------------------------------------------------------ navigation
+// The side's menus, each with its tabs: [page, tab label, shown when]. A page
+// is #page-<id>, reached at #<id>; the menu's first page it shows is its home.
+const forConsole = () => !V || V.role !== "pod";
+const MENUS = {
+  home: [["home", "Home"]],
+  play: [["launch", "Firestorm &amp; Ultimate"], ["bt3", "BattleTech 3.0"], ["pods", "Pods", forConsole]],
+  game: [["graphics", "Graphics"], ["performance", "Performance"], ["controls", "Controls"],
+         ["bt3display", "3.0 display"], ["bt3controls", "3.0 controls"]],
+  cab: [["pc", "This PC"], ["displays", "Screens"], ["cabcontrols", "Cockpit controls"], ["mfds", "MFD boards"],
+        ["plasma", "Plasma sign"], ["console", "Console", forConsole]],
+  pilots: [["pilots", "Pilots"], ["leaderboards", "Leaderboards"]],
+};
+// Pages that keep their own settings (saved as they change, or with their own
+// buttons): the footer's Save and Revert are not for them.
+const OWN_SAVE = new Set(["home", "launch", "bt3", "pods", "bt3display", "bt3controls", "pilots", "leaderboards"]);
+const menuOf = page => Object.keys(MENUS).find(m => MENUS[m].some(t => t[0] === page));
+function renderTabs(page) {
+  const menu = menuOf(page), tabs = MENUS[menu].filter(t => !t[2] || t[2]());
+  $("#tabs").innerHTML = tabs.length < 2 ? "" : tabs.map(([p, label]) =>
+    `<a href="#${p}" class="tab${p === page ? " on" : ""}">${label}</a>`).join("");
+}
+let current = "home";
 function show(page) {
-  $$(".nav").forEach(a => a.classList.toggle("on", a.dataset.page === page));
+  if (!menuOf(page) || !$("#page-" + page)) page = "home";
+  const menu = menuOf(page);
+  current = page;
+  $$(".nav").forEach(a => a.classList.toggle("on", a.dataset.menu === menu));
   $$(".page").forEach(p => p.classList.toggle("on", p.id === "page-" + page));
+  renderTabs(page);
+  document.body.dataset.menu = menu;
+  document.body.classList.toggle("own-save", OWN_SAVE.has(page));
+  $("main").scrollTop = 0;
+  if (page === "home") loadHealth();
   if (page === "launch") refreshRun();
   if (page === "pilots") loadPilots();
   if (page === "mfds") loadMfd();
   if (page === "leaderboards") loadBoards();
 }
-window.addEventListener("hashchange", () => show(location.hash.slice(1) || "pc"));
+window.addEventListener("hashchange", () => show(location.hash.slice(1) || "home"));
+// A menu opens on the tab last used in it.
+const lastTab = {};
+window.addEventListener("hashchange", () => { const p = location.hash.slice(1); if (menuOf(p)) lastTab[menuOf(p)] = p; });
+$$(".nav[data-menu]").forEach(a => a.addEventListener("click", e => {
+  const t = lastTab[a.dataset.menu];
+  if (t) { e.preventDefault(); location.hash = t; }
+}));
+
+// ------------------------------------------------------------ home and the health check
+let H = null;              // /api/health, as last read
+const HEALTH_ICON = { ok: "&#10003;", warn: "!", bad: "&#10005;", info: "i" };
+async function loadHealth() {
+  if (loadHealth.busy) return;
+  loadHealth.busy = true;
+  try { H = await api("/api/health"); } catch (e) { return; } finally { loadHealth.busy = false; }
+  renderHome();
+}
+function renderHome() {
+  if (!H) return;
+  $("#health-list").innerHTML = H.checks.map(c => `<div class="check-row ${c.level}">
+      <span class="check-ico">${HEALTH_ICON[c.level]}</span>
+      <div class="check-body"><b>${esc(c.title)}</b><span>${esc(c.text)}</span></div>
+      ${c.fix && c.level !== "ok" ? `<a class="btn ghost" href="#${c.fix}">Fix: ${esc(c.fix_label)}</a>` : ""}</div>`).join("");
+  const now = new Date();
+  $("#health-when").textContent = "Checked " + now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const bad = H.checks.filter(c => c.level === "bad").length, warn = H.checks.filter(c => c.level === "warn").length;
+  const role = { pod: "a pod", console: "the console", both: "a pod and the console" }[H.role] || H.role;
+  $("#home-sub").textContent = `This PC is ${role}. ` + (bad ? `${bad} problem${bad > 1 ? "s" : ""} to look at below: you can still play.`
+    : warn ? `${warn} thing${warn > 1 ? "s" : ""} to look at below.` : "Everything checks out.");
+  // Firestorm's and Ultimate's tiles (the same game, two editions; the one
+  // last started is H.edition): start one, or what of it runs and a way to stop it.
+  const fs = H.running.filter(r => r !== "MFD bridge");
+  const ult = H.edition === "ultimate";
+  const fsOn = fs.length > 0 && !ult, ultOn = fs.length > 0 && ult;
+  const runningText = "Running: " + [...new Set(fs)].join(", ") + ".";
+  $("#tile-fs").classList.toggle("live", fsOn);
+  $("#tile-fs-state").textContent = fsOn ? runningText : "";
+  $("#home-stop").hidden = !fsOn;
+  $("#home-go").textContent = fsOn ? "Start again" : "Play Firestorm";
+  $("#tile-ult").classList.toggle("live", ultOn);
+  $("#tile-ult").classList.toggle("off", !H.ultimate);
+  $("#home-ult").disabled = !H.ultimate;
+  $("#home-ult-stop").hidden = !ultOn;
+  $("#home-ult").textContent = ultOn ? "Start again" : "Play Ultimate";
+  $("#tile-ult-state").textContent = !H.ultimate ? "Not found: the ported game folder (game-combined) is not beside the game."
+    : ultOn ? runningText : "";
+  $("#tile-fs-desc").textContent = { pod: "This pod waits for the console to send it a match.",
+    console: "The console: set up and launch matches for every pod.",
+    both: "A pod and the console on this PC: set up a match and drop in." }[H.role] || "";
+  $("#tile-bt3").classList.toggle("off", !H.bt3);
+  $("#tile-bt3").classList.toggle("live", !!H.bt3_running);
+  $("#home-bt3").disabled = !H.bt3;
+  $("#home-bt3").textContent = H.bt3_running ? "Battle on: watch it" : "Set up a battle";
+  $("#tile-bt3-state").textContent = !H.bt3 ? "Not found: point the launcher at the 13.1.8 release under Play, BattleTech 3.0."
+    : H.bt3_running ? "A battle is running." : "";
+}
+function homeMsg(text) { $("#home-msg").textContent = text || ""; }
+$("#health-again").addEventListener("click", () => { $("#health-list").classList.add("busy"); loadHealth().then(() => $("#health-list").classList.remove("busy")); });
+$("#home-go").addEventListener("click", async () => {
+  if (!V) return;
+  homeMsg("Starting...");
+  await start(V.role, { edition: "firestorm" });
+  homeMsg($("#status").textContent);
+  setTimeout(loadHealth, 2500); setTimeout(loadHealth, 8000);
+});
+$("#home-stop").addEventListener("click", async () => {
+  await start("stop");
+  homeMsg($("#status").textContent);
+  setTimeout(loadHealth, 1500);
+});
+$("#home-ult").addEventListener("click", async () => {
+  if (!V) return;
+  homeMsg("Starting BattleTech: Ultimate...");
+  await start(V.role, { edition: "ultimate" });
+  homeMsg($("#status").textContent);
+  setTimeout(loadHealth, 2500); setTimeout(loadHealth, 8000);
+});
+$("#home-ult-stop").addEventListener("click", async () => {
+  await start("stop");
+  homeMsg($("#status").textContent);
+  setTimeout(loadHealth, 1500);
+});
+$("#home-bt3").addEventListener("click", () => { location.hash = "bt3"; });
+setInterval(() => { if (!document.hidden && $("#page-home").classList.contains("on")) loadHealth(); }, 10000);
 
 // ------------------------------------------------------------ simple fields
-const TEXT = ["plasma_width", "mode", "bitdepth", "main_monitor", "main_x", "main_y", "main_w", "main_h", "mfd_layout", "mfd_tint",
+const TEXT = ["gfx_shadows", "gfx_effects", "plasma_width", "mode", "bitdepth", "main_monitor", "main_x", "main_y", "main_w", "main_h", "mfd_layout", "mfd_tint",
   "wall_cols", "radar_rotate", "pad_index", "pad_deadzone", "ramp_ms", "capture_mouse", "vsync", "max_fps",
   "print_to_file", "print_folder", "console_addr", "joy_deadzone", "radar_monitor"];
 const CHECK = ["keep_aspect", "show_surface", "plasma", "plasma_ranks", "pad_enabled", "pad_invert_y", "gpu_present", "frame_stats",
-  "start_printer", "joy_enabled", "mfd_windows", "plasma_window"];
+  "start_printer", "joy_enabled", "mfd_windows", "plasma_window",
+  "gfx_culturals", "gfx_antialias", "gfx_detailtexture", "gfx_fancywater", "gfx_lightmaps", "gfx_footsteps", "gfx_movietextures"];
+// The Detail card's presets: each sets every one of these (options.ini [graphics options]).
+const GFX_PRESETS = {
+  max:    { gfx_shadows: "2", gfx_effects: "0",   gfx_culturals: true,  gfx_antialias: true,  gfx_detailtexture: true,  gfx_fancywater: true,  gfx_lightmaps: true, gfx_footsteps: true,  gfx_movietextures: true },
+  high:   { gfx_shadows: "2", gfx_effects: "0",   gfx_culturals: true,  gfx_antialias: false, gfx_detailtexture: true,  gfx_fancywater: true,  gfx_lightmaps: true, gfx_footsteps: true,  gfx_movietextures: true },
+  medium: { gfx_shadows: "1", gfx_effects: "500", gfx_culturals: true,  gfx_antialias: false, gfx_detailtexture: true,  gfx_fancywater: false, gfx_lightmaps: true, gfx_footsteps: true,  gfx_movietextures: true },
+  low:    { gfx_shadows: "0", gfx_effects: "250", gfx_culturals: false, gfx_antialias: false, gfx_detailtexture: false, gfx_fancywater: false, gfx_lightmaps: true, gfx_footsteps: false, gfx_movietextures: false },
+};
+function gfxPreset() {
+  return Object.keys(GFX_PRESETS).find(p => Object.entries(GFX_PRESETS[p]).every(([k, v]) => String(V[k]) === String(v))) || "custom";
+}
 
 function fillFields() {
   const opts = (sel, items) => { $(sel).innerHTML = items.map(([v, t]) => `<option value="${v}">${t}</option>`).join(""); };
   opts("#mode", S.modes);
+  const g = S.gpu || {};
+  $("#gpu_info").textContent = g.error ? `Could not read the graphics cards: ${g.error}`
+    : !g.discrete ? "One graphics chip: the game uses it."
+    : `${g.discrete}: set as MW4's graphics card in Windows${g.preferred ? "" : " (not yet: start the game once)"}. ` +
+      "MW4 draws with DirectDraw, which stays on the chip the screen is wired to, so on a laptop it may still run on the built-in one.";
   const mons = S.monitors.map(m => [m.n, `Monitor ${m.n}${m.primary ? " (main)" : ""} - ${m.w} x ${m.h}`]);
   opts("#main_monitor", mons);
   opts("#arrange_mon", mons);
@@ -72,6 +202,7 @@ function labels() {
     ? `The monitor is ${r.w} x ${r.h}, a different shape from the view: ${V.keep_aspect ? "black bars at the sides or top and bottom" : "the view is stretched"}.`
     : `The window (${r.w} x ${r.h}) is a different shape from the view (${gw} x ${gh}): ${V.keep_aspect ? "black bars fill the rest" : "the view is stretched"}. ` +
       `A window of ${r.w} x ${Math.round(r.w * gh / gw)} fits it, or show it full screen.`;
+  $("#gfx_preset").value = gfxPreset();
   const seen = S.pads.length ? `Connected: ${S.pads.map(i => i + 1).join(", ")}` : "No pad connected";
   $("#pad_seen").textContent = seen;
   const lead = {
@@ -83,6 +214,7 @@ function labels() {
   $("#go").textContent = { pod: "Start the pod", console: "Start the console", both: "Start pod and console" }[V.role];
   $$(".only-pod").forEach(e => e.style.display = V.role === "pod" ? "" : "none");
   $$(".only-console").forEach(e => e.style.display = V.role === "pod" ? "none" : "");
+  renderTabs(current);
 }
 function wireFields() {
   for (const id of TEXT) {
@@ -91,6 +223,12 @@ function wireFields() {
   }
   for (const id of CHECK) $("#" + id).addEventListener("change", e => { V[id] = e.target.checked; labels(); renderWindows(); touch(); });
   $("#main_fullscreen").addEventListener("change", e => { V.main_fullscreen = e.target.value === "1"; labels(); touch(); });
+  $("#gfx_preset").addEventListener("change", e => {
+    const p = GFX_PRESETS[e.target.value]; if (!p) return;
+    Object.assign(V, p);
+    for (const [k, v] of Object.entries(p)) { const el = $("#" + k); if (typeof v === "boolean") el.checked = v; else el.value = v; }
+    labels(); touch();
+  });
   $$("input[name=role]").forEach(r => r.addEventListener("change", () => { V.role = r.value; labels(); touch(); }));
 }
 
@@ -344,7 +482,7 @@ function learnStep() {
   }
 }
 async function pollJoy() {
-  if (!S || !$("#page-controls").classList.contains("on")) return;
+  if (!S || !["controls", "cabcontrols"].includes(current)) return;
   try { J = (await api("/api/joy")).joysticks; } catch (e) { return; }
   learnStep();
   renderJoyDevs();
@@ -383,9 +521,17 @@ function renderTeslas() {
 }
 
 // ------------------------------------------------------------ running
+let editionTouched = false;
 async function refreshRun() {
   const r = await api("/api/processes");
   S.pads = r.pads;
+  // The game Start and the test match run: the one last started, until changed here.
+  const sel = $("#launch_edition"), names = r.editions || {};
+  sel.querySelector('option[value="ultimate"]').disabled = !r.ultimate;
+  if (!editionTouched && r.edition) sel.value = r.edition;
+  $("#launch_edition_hint").textContent = !r.ultimate ? "BattleTech: Ultimate is not installed (no game-combined folder beside the game)." : "";
+  $("#procs-game").textContent = r.processes.some(p => p.role !== "MFD bridge")
+    ? "Game: " + (names[r.edition] || r.edition) : "";
   $("#procs").innerHTML = r.processes.length ? r.processes.map(p => `<div class="proc"><span>${p.role}</span><span class="hint">${p.name} - ${p.pid}</span></div>`).join("")
     : '<span class="hint">Nothing running.</span>';
   if (r.message) status(r.message, dirty);
@@ -438,9 +584,10 @@ $("#tesla_fill").addEventListener("click", () => {
   V.teslas = Array.from({ length: 16 }, (_, i) => ({ ip: [...p, last + i].join("."), name: "Pilot" + (i + 1), enabled: true, mark: "" }));
   renderTeslas(); touch();
 });
-$("#go").addEventListener("click", () => start(V.role));
+$("#go").addEventListener("click", () => start(V.role, { edition: $("#launch_edition").value }));
 $("#stop").addEventListener("click", () => start("stop"));
-$("#test").addEventListener("click", () => start("test", { pilot: $("#test_pilot").value }));
+$("#test").addEventListener("click", () => start("test", { pilot: $("#test_pilot").value, edition: $("#launch_edition").value }));
+$("#launch_edition").addEventListener("change", () => { editionTouched = true; });
 $("#logrole").addEventListener("change", refreshRun);
 window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
 
@@ -667,7 +814,8 @@ setInterval(() => { if ($("#page-launch").classList.contains("on")) refreshRun()
 
 wirePilots();
 wireFields();
-load().then(() => show(location.hash.slice(1) || "pc"));
+if ((location.hash.slice(1) || "home") === "home") show("home");     // the home screen at once, before the settings
+load().then(() => show(location.hash.slice(1) || "home"));
 
 // ------------------------------------------------------------ pilots
 let P = null, selected = null;
@@ -832,7 +980,7 @@ function renderSeats() {
     const s = (P.seats || {})[t.ip];
     return `<div class="seat"><div class="dot${s ? "" : " off"}"></div><div class="pod"><b>${esc(t.slot)}</b><div class="hint">${esc(t.ip)}</div></div>
       <select data-pod="${esc(t.ip)}">${opts(s)}</select></div>`;
-  }).join("") || `<div class="empty">No pods in the console's list (Console page).</div>`;
+  }).join("") || `<div class="empty">No pods in the console's list (Cab & screens, Console).</div>`;
   $$("select[data-pod]", $("#seats")).forEach(el => el.addEventListener("change", async () => {
     const r = await api("/api/seat", { pod: el.dataset.pod, id: el.value || null });
     status(r.ok ? (r.profile ? `${r.profile.name} seated in ${podName(el.dataset.pod)}.` : `${podName(el.dataset.pod)} emptied.`) : "Error: " + r.error, !r.ok);

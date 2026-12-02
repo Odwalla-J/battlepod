@@ -8,6 +8,39 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
+  arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder
+  beside `game` (or `launcher.ini [ultimate] folder=`). Home has a tile for
+  it, the Play page a *Game* choice for Start and Test match, the Pods page
+  an *Ultimate* button. Before it starts, Firestorm's `*.ini` are copied in
+  (its `ctcl.ini` pointed at its own `fsrun.exe`) and `profiles`,
+  `mw4files`, `reports` and `stats` become junctions to `game\`, so both
+  editions share one set of settings, pilots, careers and leaderboards. Pods
+  start their own `game-combined` when the console runs Ultimate, or say it
+  is not installed there.
+- **Menus**: the launcher's pages sit under Home, Play, Game settings, Cab &
+  screens and Pilots & scores, each with tabs (`MENUS` in `web/app.js`), for
+  both games - the Firestorm / 3.0 switch is gone.
+- **A health check on Home** (`GET /api/health`): game files, the pod list,
+  screens, MFD boards, controllers and the graphics card, each with a fix
+  where there is one.
+- **Graphics settings** on the Game settings menu (shadows, effects and the
+  rest of `options.ini`'s detail), and `gpu.py`: on a PC with two graphics
+  adapters the launcher sets Windows' per-program choice to the discrete
+  card for `MW4.exe`. DirectDraw ignores it - the game draws on the adapter
+  driving the display - and the health check says so.
+- **A log**: `game\launcher.log` (rotated at 1 MB) holds everything the
+  launcher prints, its tracebacks, and thread dumps when its page server
+  stops answering or it will not exit. `game\launcher.run` names the running
+  launcher; a second start shows its window, or ends it if it no longer
+  answers.
+- **One PC as pod and console with a full-screen pod**: the launcher keeps
+  the console in front during setup and the pod once it has loaded and
+  LAUNCH is clicked (from the pod's `RIO from game: 84` / `83`), and Test
+  match puts the pod in a window beside the console for the run, putting
+  `shim.ini` back afterwards (`shim.ini.test-backup`, also restored at the
+  next start if left behind).
+
 - **Flashing MFD boards from the launcher**: the MFD boards page lists a
   board still on Elecrow's demo as *New board*, and *Flash* puts the MFD
   firmware on it in about 25 s, several boards at once, with no Arduino
@@ -212,6 +245,22 @@ All notable changes to this project are documented here. The format follows
   Ground decals are not drawn from underneath. RENDERING.md, *The HUD*.
 
 ### Fixed
+
+- **The pod crashed at the end of a match, sometimes**: no match records, so
+  no battle report. The virtual board's `SetCommMask` returned TRUE and left
+  the game's pending `WaitCommEvent` stored; Windows completes it (mask 0),
+  which the game's board thread waits for before it ends. The thread ended
+  anyway, and the next byte for the game was written through its dead stack.
+  `SetCommMask` on the board's port now completes the wait.
+- **A one-PC centre: "no valid tesla infos!!!"**: `MW4.exe` and
+  `Launcher.exe` skip a `[teslas]` entry that is the PC's own address (it is
+  "me") and refuse 127.0.0.1, and the launcher used to rewrite the pod to
+  the PC's address. A pod on the console's PC is now listed as `127.0.0.2`,
+  and the list is repaired on start, on save, on pod sync and before each
+  console start.
+- **Screens missing from the launcher's monitor list**: a monitor handle
+  too large for a C `int` made `GetMonitorInfoW` fail inside the
+  enumeration callback, and that monitor was skipped.
 
 - **MFD boards' pictures slipping** (firmware 0.6): a page change - a whole
   frame decoded and copied - could leave part of a board's picture's bottom
