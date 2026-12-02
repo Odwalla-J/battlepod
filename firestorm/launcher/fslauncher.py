@@ -96,6 +96,30 @@ def gfx_set(opts, s):
             opts.set("graphics options", key, str(int(v)))
 
 
+# The Renderer card: shim.ini [d3d11] (the shim's Direct3D 11 main view).
+D3D11_QUALITY = {"ultra": ("2", "4"), "high": ("1", "4"), "fast": ("1", "1")}
+
+
+def d3d11_get(shim):
+    scale, msaa = shim.get("d3d11", "scale", "1"), shim.get("d3d11", "msaa", "4")
+    quality = next((q for q, v in D3D11_QUALITY.items() if v == (scale, msaa)), "high")
+    return {"d3d11_enable": shim.get("d3d11", "enable", "0") == "1", "d3d11_quality": quality,
+            "d3d11_ssao": shim.get("d3d11", "ssao", "1") != "0",
+            "d3d11_bloom": shim.get("d3d11", "bloom", "") not in ("0", "0.0")}
+
+
+def d3d11_set(shim, s):
+    if "d3d11_enable" not in s:
+        return
+    scale, msaa = D3D11_QUALITY.get(s.get("d3d11_quality"), D3D11_QUALITY["high"])
+    shim.set("d3d11", "enable", "1" if s["d3d11_enable"] else "0")
+    shim.set("d3d11", "scale", scale)
+    shim.set("d3d11", "msaa", msaa)
+    shim.set("d3d11", "d3d7_draws", "0")
+    shim.set("d3d11", "ssao", None if s.get("d3d11_ssao", True) else "0")
+    shim.set("d3d11", "bloom", None if s.get("d3d11_bloom", True) else "0")
+
+
 def mode_list(monitors, current):
     """[value, label] for the Resolution list: the game's sizes, then wide ones."""
     sizes = list(MODES) + [m for m in WIDE if m not in MODES]
@@ -982,6 +1006,7 @@ class Launcher:
                                    opts.get("graphics options", "screenheight", "600")),
                 "bitdepth": opts.get("graphics options", "bitdepth", "32"),
                 **gfx_get(opts),
+                **d3d11_get(shim),
                 "main_fullscreen": main("fullscreen", "0") == "1",
                 "main_monitor": int(main("monitor", "1") or 1),
                 "main_x": main("x", "0"), "main_y": main("y", "0"),
@@ -1055,6 +1080,7 @@ class Launcher:
             shim.set(pod, k, v if v else None)
         shim.set("main", "keep_aspect", None if s["keep_aspect"] else "0")
         shim.set("main", "gpu_present", None if s["gpu_present"] else "0")
+        d3d11_set(shim, s)
 
         shim.set("mfd", "layout", "wall" if s["mfd_layout"] == "wall" else None)
         shim.set("mfd", "tint", s["mfd_tint"] if s["mfd_tint"].upper() != "FFFFFF" else None)

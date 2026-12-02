@@ -419,6 +419,39 @@ static int r11_targets(void)
 	return 1;
 }
 
+/* The swap chain on the main view's window. Made for each mission and let go
+ * after it, so that DirectDraw's picture (the menus, Ready) shows there again. */
+static int r11_swapchain(void)
+{
+	IDXGIDevice *xd = NULL;
+	IDXGIAdapter *xa = NULL;
+	IDXGIFactory2 *f2 = NULL;
+	DXGI_SWAP_CHAIN_DESC1 sd;
+	HRESULT hr;
+
+	hr = ID3D11Device_QueryInterface(R.dev, &IID_IDXGIDevice, (void **)&xd);
+	if (SUCCEEDED(hr)) hr = IDXGIDevice_GetAdapter(xd, &xa);
+	if (SUCCEEDED(hr)) hr = IDXGIAdapter_GetParent(xa, &IID_IDXGIFactory2, (void **)&f2);
+	if (SUCCEEDED(hr)) {
+		memset(&sd, 0, sizeof sd);
+		sd.Width = R.w;
+		sd.Height = R.h;
+		sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+		sd.SampleDesc.Count = 1;
+		sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+		sd.BufferCount = 2;
+		sd.Scaling = DXGI_SCALING_STRETCH;
+		sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+		hr = IDXGIFactory2_CreateSwapChainForHwnd(f2, (IUnknown *)R.dev, R.hwnd, &sd, NULL, NULL, &R.sc);
+		if (SUCCEEDED(hr)) IDXGIFactory2_MakeWindowAssociation(f2, R.hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+	}
+	if (f2) IDXGIFactory2_Release(f2);
+	if (xa) IDXGIAdapter_Release(xa);
+	if (xd) IDXGIDevice_Release(xd);
+	if (FAILED(hr)) { r11_fail("the swap chain", hr); return 0; }
+	return 1;
+}
+
 static int r11_init(void)
 {
 	static const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
@@ -426,7 +459,6 @@ static int r11_init(void)
 	IDXGIFactory2 *f2 = NULL;
 	IDXGIAdapter1 *a = NULL;
 	DXGI_ADAPTER_DESC1 ad;
-	DXGI_SWAP_CHAIN_DESC1 sd;
 	D3D11_BUFFER_DESC bd;
 	D3D11_INPUT_ELEMENT_DESC ie[4];
 	D3D11_SAMPLER_DESC smp;
@@ -451,20 +483,7 @@ static int r11_init(void)
 	    name, (unsigned long)(ad.DedicatedVideoMemory >> 20), (unsigned long)R.w, (unsigned long)R.h,
 	    (unsigned long)R.rw, (unsigned long)R.rh, R.msaa, R.aniso);
 
-	hr = IDXGIFactory1_QueryInterface(f1, &IID_IDXGIFactory2, (void **)&f2);
-	if (FAILED(hr)) { r11_fail("IDXGIFactory2", hr); goto out; }
-	memset(&sd, 0, sizeof sd);
-	sd.Width = R.w;
-	sd.Height = R.h;
-	sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-	sd.SampleDesc.Count = 1;
-	sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-	sd.BufferCount = 2;
-	sd.Scaling = DXGI_SCALING_STRETCH;
-	sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-	hr = IDXGIFactory2_CreateSwapChainForHwnd(f2, (IUnknown *)R.dev, R.hwnd, &sd, NULL, NULL, &R.sc);
-	if (FAILED(hr)) { r11_fail("the swap chain", hr); goto out; }
-	IDXGIFactory2_MakeWindowAssociation(f2, R.hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+	if (!r11_swapchain()) goto out;
 
 	if (!r11_targets()) goto out;
 
@@ -589,6 +608,10 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 		R.dev7 = NULL;
 		return;
 	}
+	if (R.dev && !R.sc) {
+		R.hwnd = d->hwnd;
+		if (!r11_swapchain()) return;
+	}
 	if (!R.dev) {
 		R.w = d->w;
 		R.h = d->h;
@@ -617,8 +640,14 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 static void r11_device_gone(void *dev7)
 {
 	if (dev7 && dev7 == R.dev7) {
-		say("d3d11: device %p released", dev7);
+		say("d3d11: device %p released; the window back to DirectDraw", dev7);
 		R.dev7 = NULL;
+		if (R.sc) {
+			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, NULL);
+			ID3D11DeviceContext_Flush(R.ctx);
+			IDXGISwapChain1_Release(R.sc);
+			R.sc = NULL;
+		}
 	}
 }
 

@@ -149,10 +149,11 @@ setInterval(() => { if (!document.hidden && $("#page-home").classList.contains("
 // ------------------------------------------------------------ simple fields
 const TEXT = ["gfx_shadows", "gfx_effects", "plasma_width", "mode", "bitdepth", "main_monitor", "main_x", "main_y", "main_w", "main_h", "mfd_layout", "mfd_tint",
   "wall_cols", "radar_rotate", "pad_index", "pad_deadzone", "ramp_ms", "capture_mouse", "vsync", "max_fps",
-  "print_to_file", "print_folder", "console_addr", "joy_deadzone", "radar_monitor"];
+  "print_to_file", "print_folder", "console_addr", "joy_deadzone", "radar_monitor", "d3d11_quality"];
 const CHECK = ["keep_aspect", "show_surface", "plasma", "plasma_ranks", "pad_enabled", "pad_invert_y", "gpu_present", "frame_stats",
   "start_printer", "joy_enabled", "mfd_windows", "plasma_window",
-  "gfx_culturals", "gfx_antialias", "gfx_detailtexture", "gfx_fancywater", "gfx_lightmaps", "gfx_footsteps", "gfx_movietextures"];
+  "gfx_culturals", "gfx_antialias", "gfx_detailtexture", "gfx_fancywater", "gfx_lightmaps", "gfx_footsteps", "gfx_movietextures",
+  "d3d11_enable", "d3d11_ssao", "d3d11_bloom"];
 // The Detail card's presets: each sets every one of these (options.ini [graphics options]).
 const GFX_PRESETS = {
   max:    { gfx_shadows: "2", gfx_effects: "0",   gfx_culturals: true,  gfx_antialias: true,  gfx_detailtexture: true,  gfx_fancywater: true,  gfx_lightmaps: true, gfx_footsteps: true,  gfx_movietextures: true },
