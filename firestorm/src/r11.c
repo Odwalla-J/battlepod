@@ -1,0 +1,1028 @@
+/* r11.c: the main view drawn by Direct3D 11 ([d3d11] enable=1).
+ *
+ * Included by ddraw.c, after d3dprobe.c, whose device hooks call in here.
+ *
+ * GameOS draws the main view through one IDirect3DDevice7 with pretransformed
+ * vertices only (FVF 0x1C4: x, y, z, rhw, diffuse, specular whose alpha is
+ * the fog, one texture coordinate), two texture stages at most, render and
+ * stage states, and textures it fills itself (d3d7-probe-*.txt has the
+ * census). Every one of those calls is replayed here on a Direct3D 11 device
+ * - on the PC's high-performance adapter, multisampled, at a multiple of the
+ * game's size if asked - and the result is presented in the main view's
+ * window instead of the DirectDraw back buffer. The Direct3D 7 device goes on
+ * drawing too unless [d3d11] d3d7_draws=0, so the game sees nothing change
+ * and a snapshot can compare the two.
+ *
+ * What is not done here falls back by itself: until the first frame is
+ * presented, or if anything fails, the window is drawn as before. */
+
+#define D3DCOLORVALUE_DEFINED		/* d3dtypes.h has it, with the same layout */
+#include <d3d11_1.h>
+#include <dxgi1_6.h>
+#include <d3dcompiler.h>
+
+#define R11_VB_BYTES (8u << 20)
+#define R11_IB_BYTES (2u << 20)
+#define R11_TEXES 4096
+#define R11_LEVELS 13
+
+struct r11_tex {
+	LPDIRECTDRAWSURFACE7 s;			/* the game's texture (its top level) */
+	LPDIRECTDRAWSURFACE7 lv[R11_LEVELS];	/* its levels, s first */
+	int nlv;
+	DWORD w, h, rm, gm, bm, am, bits;
+	int rendered;				/* another device draws into it: read every frame */
+	DWORD gen, upgen;			/* changed / uploaded */
+	DWORD used;				/* frame last used */
+	DWORD upframe;				/* frame last uploaded */
+	ID3D11Texture2D *t;
+	ID3D11ShaderResourceView *srv;
+};
+
+/* The pixel shader's constants: GameOS's state at a draw. */
+struct r11_consts {
+	float vp[4];		/* 2/W, -2/H, the half-pixel offset in game pixels */
+	UINT st0[4];		/* colorop, colorarg1, colorarg2, alphaop */
+	UINT st0b[4];		/* alphaarg1, alphaarg2, a texture bound, - */
+	UINT st1[4];
+	UINT st1b[4];
+	float tfactor[4];
+	float fog[4];		/* fog colour, fog on */
+	UINT misc[4];		/* alpha test on, its function, its reference, flat shading */
+	UINT misc2[4];		/* specular on */
+};
+
+static struct {
+	int want, failed, active;
+	void *dev7;			/* the IDirect3DDevice7 mirrored */
+	struct dev *d;
+	HWND hwnd;
+	ID3D11Device *dev;
+	ID3D11DeviceContext *ctx;
+	ID3D11DeviceContext1 *ctx1;
+	IDXGISwapChain1 *sc;
+	UINT w, h;			/* the game's pixels */
+	UINT rw, rh;			/* ours: w, h times scale */
+	UINT msaa, scale, aniso;
+	ID3D11Texture2D *rt, *ds, *resolved;
+	ID3D11RenderTargetView *rtv;
+	ID3D11DepthStencilView *dsv;
+	ID3D11ShaderResourceView *resolved_srv;
+	ID3D11VertexShader *vs, *vs_blit;
+	ID3D11PixelShader *ps, *ps_blit;
+	ID3D11InputLayout *il;
+	ID3D11Buffer *vb, *ib, *cb;
+	UINT vbpos, ibpos;
+	ID3D11SamplerState *blit_sampler;
+	/* GameOS's state, as last set */
+	DWORD rs[256];
+	DWORD tss[8][32];
+	LPDIRECTDRAWSURFACE7 tex[8];
+	D3DVIEWPORT7 vp;
+	int dirty_cb;
+	struct r11_consts c;
+	/* state objects, made as they are met */
+	struct { DWORD key; ID3D11BlendState *o; } blend[64];
+	struct { DWORD key; ID3D11DepthStencilState *o; } depth[32];
+	struct { DWORD key; ID3D11RasterizerState *o; } raster[16];
+	struct { DWORD key; ID3D11SamplerState *o; } samp[64];
+	int nblend, ndepth, nraster, nsamp;
+	struct r11_tex tx[R11_TEXES];
+	int ntx;
+	DWORD frame, draws, tris, uploads, texfail;
+	DWORD tick;
+	int d3d7_draws;
+	int scene_drawn;		/* something drawn since the last present */
+} R;
+
+/* ------------------------------------------------ shaders */
+
+static const char R11_HLSL[] =
+"cbuffer C : register(b0) {\n"
+"  float4 vp; uint4 st0; uint4 st0b; uint4 st1; uint4 st1b; float4 tfactor; float4 fog; uint4 misc; uint4 misc2;\n"
+"};\n"
+"Texture2D T0 : register(t0); Texture2D T1 : register(t1);\n"
+"SamplerState S0 : register(s0); SamplerState S1 : register(s1);\n"
+"struct VI { float4 p : POSITION; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0; };\n"
+"struct VO { float4 p : SV_Position; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0;\n"
+"  nointerpolation float4 fd : COLOR2; nointerpolation float4 fs : COLOR3; };\n"
+"VO vs_main(VI i) {\n"
+"  VO o;\n"
+"  float rhw = i.p.w > 1e-9 ? i.p.w : 1e-9;\n"
+"  float w = 1.0 / rhw;\n"
+"  float2 n = float2((i.p.x + vp.z) * vp.x - 1.0, (i.p.y + vp.w) * vp.y + 1.0);\n"
+"  o.p = float4(n * w, saturate(i.p.z) * w, w);\n"
+"  o.d = i.d; o.s = i.s; o.t = i.t; o.fd = i.d; o.fs = i.s;\n"
+"  return o;\n"
+"}\n"
+"float4 arg(uint a, float4 tex, float4 dif, float4 spe, float4 cur) {\n"
+"  float4 r;\n"
+"  uint k = a & 15;\n"
+"  if (k == 0) r = dif; else if (k == 1) r = cur; else if (k == 2) r = tex; else if (k == 3) r = tfactor; else r = spe;\n"
+"  if (a & 0x20) r = r.aaaa;\n"
+"  if (a & 0x10) r = 1.0 - r;\n"
+"  return r;\n"
+"}\n"
+"float4 op(uint o, float4 a1, float4 a2, float4 tex, float4 dif, float4 cur) {\n"
+"  if (o == 2) return a1;\n"
+"  if (o == 3) return a2;\n"
+"  if (o == 4) return a1 * a2;\n"
+"  if (o == 5) return saturate(a1 * a2 * 2);\n"
+"  if (o == 6) return saturate(a1 * a2 * 4);\n"
+"  if (o == 7) return saturate(a1 + a2);\n"
+"  if (o == 8) return saturate(a1 + a2 - 0.5);\n"
+"  if (o == 9) return saturate((a1 + a2 - 0.5) * 2);\n"
+"  if (o == 10) return saturate(a1 - a2);\n"
+"  if (o == 11) return saturate(a1 + a2 - a1 * a2);\n"
+"  if (o == 12) return lerp(a2, a1, dif.a);\n"
+"  if (o == 13) return lerp(a2, a1, tex.a);\n"
+"  if (o == 15) return lerp(a2, a1, tfactor.a);\n"
+"  if (o == 16) return saturate(a1 + a2 * (1 - tex.a));\n"
+"  if (o == 17) return lerp(a2, a1, cur.a);\n"
+"  if (o == 24) return saturate(dot(a1.rgb - 0.5, a2.rgb - 0.5) * 4).xxxx;\n"
+"  return cur;\n"
+"}\n"
+"bool cmp(uint f, float a, float r) {\n"
+"  if (f == 1) return false; if (f == 2) return a < r; if (f == 3) return a == r; if (f == 4) return a <= r;\n"
+"  if (f == 5) return a > r; if (f == 6) return a != r; if (f == 7) return a >= r; return true;\n"
+"}\n"
+"float4 ps_main(VO i) : SV_Target {\n"
+"  float4 dif = misc.w ? i.fd : i.d;\n"
+"  float4 spe = misc.w ? i.fs : i.s;\n"
+"  float4 t0 = st0b.z ? T0.Sample(S0, i.t) : float4(1, 1, 1, 1);\n"
+"  float4 cur = dif, c, a;\n"
+"  c = op(st0.x, arg(st0.y, t0, dif, spe, cur), arg(st0.z, t0, dif, spe, cur), t0, dif, cur);\n"
+"  a = op(st0.w, arg(st0b.x, t0, dif, spe, cur), arg(st0b.y, t0, dif, spe, cur), t0, dif, cur);\n"
+"  if (st0.x == 1) c = dif;\n"
+"  if (st0.w == 1) a = dif;\n"
+"  cur = float4(c.rgb, a.a);\n"
+"  if (st0.x != 1 && st1.x != 1) {\n"
+"    float4 t1 = st1b.z ? T1.Sample(S1, i.t) : float4(1, 1, 1, 1);\n"
+"    c = op(st1.x, arg(st1.y, t1, dif, spe, cur), arg(st1.z, t1, dif, spe, cur), t1, dif, cur);\n"
+"    a = st1.w == 1 ? cur : op(st1.w, arg(st1b.x, t1, dif, spe, cur), arg(st1b.y, t1, dif, spe, cur), t1, dif, cur);\n"
+"    cur = float4(c.rgb, a.a);\n"
+"  }\n"
+"  if (misc2.x) cur.rgb = saturate(cur.rgb + spe.rgb);\n"
+"  if (misc.x && !cmp(misc.y, round(cur.a * 255.0), (float)misc.z)) discard;\n"
+"  if (fog.w > 0.5) cur.rgb = lerp(fog.rgb, cur.rgb, saturate(spe.a));\n"
+"  return cur;\n"
+"}\n"
+"struct BO { float4 p : SV_Position; float2 t : TEXCOORD0; };\n"
+"BO vs_blit(uint id : SV_VertexID) {\n"
+"  BO o; float2 t = float2((id << 1) & 2, id & 2);\n"
+"  o.p = float4(t * float2(2, -2) + float2(-1, 1), 0, 1); o.t = t; return o;\n"
+"}\n"
+"Texture2D B : register(t0); SamplerState BS : register(s0);\n"
+"float4 ps_blit(BO i) : SV_Target { return float4(B.Sample(BS, i.t).rgb, 1); }\n";
+
+typedef HRESULT (WINAPI *D3DCompile_t)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
+				       LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
+
+static ID3DBlob *r11_compile(const char *entry, const char *target)
+{
+	static D3DCompile_t compile;
+	ID3DBlob *code = NULL, *err = NULL;
+	HRESULT hr;
+
+	if (!compile) {
+		HMODULE m = LoadLibraryA("d3dcompiler_47.dll");
+		if (m) compile = (D3DCompile_t)GetProcAddress(m, "D3DCompile");
+		if (!compile) { say("d3d11: no d3dcompiler_47.dll"); return NULL; }
+	}
+	hr = compile(R11_HLSL, sizeof R11_HLSL - 1, "r11", NULL, NULL, entry, target,
+		     D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
+	if (FAILED(hr)) {
+		say("d3d11: shader %s does not compile (%08lX): %s", entry, (unsigned long)hr,
+		    err ? (const char *)ID3D10Blob_GetBufferPointer(err) : "?");
+		if (err) ID3D10Blob_Release(err);
+		return NULL;
+	}
+	if (err) ID3D10Blob_Release(err);
+	return code;
+}
+
+/* ------------------------------------------------ the device */
+
+static void r11_fail(const char *what, HRESULT hr)
+{
+	say("d3d11: %s failed (%08lX); the main view goes back to DirectDraw", what, (unsigned long)hr);
+	R.failed = 1;
+	R.active = 0;
+}
+
+static IDXGIAdapter1 *r11_adapter(IDXGIFactory1 *f1)
+{
+	IDXGIFactory6 *f6 = NULL;
+	IDXGIAdapter1 *a = NULL;
+	char want[16];
+
+	cfg_str("d3d11", "gpu", "high", want, sizeof want);
+	if (_stricmp(want, "default") && SUCCEEDED(IDXGIFactory1_QueryInterface(f1, &IID_IDXGIFactory6, (void **)&f6))) {
+		DXGI_GPU_PREFERENCE pref = _stricmp(want, "low") ? DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE : DXGI_GPU_PREFERENCE_MINIMUM_POWER;
+		IDXGIFactory6_EnumAdapterByGpuPreference(f6, 0, pref, &IID_IDXGIAdapter1, (void **)&a);
+		IDXGIFactory6_Release(f6);
+	}
+	if (!a) IDXGIFactory1_EnumAdapters1(f1, 0, &a);
+	return a;
+}
+
+static int r11_targets(void)
+{
+	D3D11_TEXTURE2D_DESC td;
+	D3D11_SHADER_RESOURCE_VIEW_DESC sv;
+	HRESULT hr;
+	UINT q = 0;
+
+	if (R.rtv) { ID3D11RenderTargetView_Release(R.rtv); R.rtv = NULL; }
+	if (R.dsv) { ID3D11DepthStencilView_Release(R.dsv); R.dsv = NULL; }
+	if (R.rt) { ID3D11Texture2D_Release(R.rt); R.rt = NULL; }
+	if (R.ds) { ID3D11Texture2D_Release(R.ds); R.ds = NULL; }
+	if (R.resolved_srv) { ID3D11ShaderResourceView_Release(R.resolved_srv); R.resolved_srv = NULL; }
+	if (R.resolved) { ID3D11Texture2D_Release(R.resolved); R.resolved = NULL; }
+
+	while (R.msaa > 1 && (FAILED(ID3D11Device_CheckMultisampleQualityLevels(R.dev, DXGI_FORMAT_B8G8R8A8_UNORM, R.msaa, &q)) || !q))
+		R.msaa /= 2;
+	memset(&td, 0, sizeof td);
+	td.Width = R.rw;
+	td.Height = R.rh;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	td.SampleDesc.Count = R.msaa;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_RENDER_TARGET;
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.rt);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.rt, NULL, &R.rtv);
+	if (FAILED(hr)) { r11_fail("the render target", hr); return 0; }
+	td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+	td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.ds);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateDepthStencilView(R.dev, (ID3D11Resource *)R.ds, NULL, &R.dsv);
+	if (FAILED(hr)) { r11_fail("the depth buffer", hr); return 0; }
+	/* The picture, single-sampled at our size, for the step down to the window's. */
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	td.SampleDesc.Count = 1;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.resolved);
+	memset(&sv, 0, sizeof sv);
+	sv.Format = td.Format;
+	sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+	sv.Texture2D.MipLevels = 1;
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.resolved, &sv, &R.resolved_srv);
+	if (FAILED(hr)) { r11_fail("the resolve texture", hr); return 0; }
+	return 1;
+}
+
+static int r11_init(void)
+{
+	static const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+	IDXGIFactory1 *f1 = NULL;
+	IDXGIFactory2 *f2 = NULL;
+	IDXGIAdapter1 *a = NULL;
+	DXGI_ADAPTER_DESC1 ad;
+	DXGI_SWAP_CHAIN_DESC1 sd;
+	D3D11_BUFFER_DESC bd;
+	D3D11_INPUT_ELEMENT_DESC ie[4];
+	D3D11_SAMPLER_DESC smp;
+	ID3DBlob *b;
+	HRESULT hr;
+	char name[128];
+
+	hr = CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&f1);
+	if (FAILED(hr)) { r11_fail("CreateDXGIFactory1", hr); return 0; }
+	a = r11_adapter(f1);
+	memset(&ad, 0, sizeof ad);
+	if (a) IDXGIAdapter1_GetDesc1(a, &ad);
+	WideCharToMultiByte(CP_UTF8, 0, ad.Description, -1, name, sizeof name, NULL, NULL);
+	hr = D3D11CreateDevice((IDXGIAdapter *)a, a ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, NULL,
+			       D3D11_CREATE_DEVICE_BGRA_SUPPORT, fl, 2, D3D11_SDK_VERSION, &R.dev, NULL, &R.ctx);
+	if (FAILED(hr))
+		hr = D3D11CreateDevice((IDXGIAdapter *)a, a ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, NULL,
+				       D3D11_CREATE_DEVICE_BGRA_SUPPORT, fl + 1, 1, D3D11_SDK_VERSION, &R.dev, NULL, &R.ctx);
+	if (FAILED(hr)) { r11_fail("D3D11CreateDevice", hr); goto out; }
+	ID3D11DeviceContext_QueryInterface(R.ctx, &IID_ID3D11DeviceContext1, (void **)&R.ctx1);
+	say("d3d11: the main view on %s (%lu MB), %lux%lu drawn at %lux%lu, %ux MSAA, %ux anisotropic",
+	    name, (unsigned long)(ad.DedicatedVideoMemory >> 20), (unsigned long)R.w, (unsigned long)R.h,
+	    (unsigned long)R.rw, (unsigned long)R.rh, R.msaa, R.aniso);
+
+	hr = IDXGIFactory1_QueryInterface(f1, &IID_IDXGIFactory2, (void **)&f2);
+	if (FAILED(hr)) { r11_fail("IDXGIFactory2", hr); goto out; }
+	memset(&sd, 0, sizeof sd);
+	sd.Width = R.w;
+	sd.Height = R.h;
+	sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	sd.SampleDesc.Count = 1;
+	sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+	sd.BufferCount = 2;
+	sd.Scaling = DXGI_SCALING_STRETCH;
+	sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+	hr = IDXGIFactory2_CreateSwapChainForHwnd(f2, (IUnknown *)R.dev, R.hwnd, &sd, NULL, NULL, &R.sc);
+	if (FAILED(hr)) { r11_fail("the swap chain", hr); goto out; }
+	IDXGIFactory2_MakeWindowAssociation(f2, R.hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
+
+	if (!r11_targets()) goto out;
+
+	if (!(b = r11_compile("vs_main", "vs_4_0"))) { r11_fail("the vertex shader", E_FAIL); goto out; }
+	hr = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.vs);
+	memset(ie, 0, sizeof ie);
+	ie[0].SemanticName = "POSITION"; ie[0].Format = DXGI_FORMAT_R32G32B32A32_FLOAT; ie[0].AlignedByteOffset = 0;
+	ie[1].SemanticName = "COLOR"; ie[1].SemanticIndex = 0; ie[1].Format = DXGI_FORMAT_B8G8R8A8_UNORM; ie[1].AlignedByteOffset = 16;
+	ie[2].SemanticName = "COLOR"; ie[2].SemanticIndex = 1; ie[2].Format = DXGI_FORMAT_B8G8R8A8_UNORM; ie[2].AlignedByteOffset = 20;
+	ie[3].SemanticName = "TEXCOORD"; ie[3].Format = DXGI_FORMAT_R32G32_FLOAT; ie[3].AlignedByteOffset = 24;
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateInputLayout(R.dev, ie, 4, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), &R.il);
+	ID3D10Blob_Release(b);
+	if (FAILED(hr)) { r11_fail("the input layout", hr); goto out; }
+	if (!(b = r11_compile("ps_main", "ps_4_0"))) { r11_fail("the pixel shader", E_FAIL); goto out; }
+	hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.ps);
+	ID3D10Blob_Release(b);
+	if (FAILED(hr)) { r11_fail("the pixel shader", hr); goto out; }
+	if (!(b = r11_compile("vs_blit", "vs_4_0"))) { r11_fail("the blit shader", E_FAIL); goto out; }
+	hr = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.vs_blit);
+	ID3D10Blob_Release(b);
+	if (!(b = r11_compile("ps_blit", "ps_4_0"))) { r11_fail("the blit shader", E_FAIL); goto out; }
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.ps_blit);
+	ID3D10Blob_Release(b);
+	if (FAILED(hr)) { r11_fail("the blit shader", hr); goto out; }
+
+	memset(&bd, 0, sizeof bd);
+	bd.Usage = D3D11_USAGE_DYNAMIC;
+	bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	bd.ByteWidth = R11_VB_BYTES;
+	bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.vb);
+	bd.ByteWidth = R11_IB_BYTES;
+	bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.ib);
+	bd.ByteWidth = sizeof(struct r11_consts);
+	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cb);
+	if (FAILED(hr)) { r11_fail("the buffers", hr); goto out; }
+	R.vbpos = R11_VB_BYTES;			/* the first draw starts a fresh buffer */
+	R.ibpos = R11_IB_BYTES;
+
+	memset(&smp, 0, sizeof smp);
+	smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+	smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+	smp.MaxLOD = D3D11_FLOAT32_MAX;
+	hr = ID3D11Device_CreateSamplerState(R.dev, &smp, &R.blit_sampler);
+	if (FAILED(hr)) { r11_fail("the blit sampler", hr); goto out; }
+	R.active = 1;
+out:
+	if (f2) IDXGIFactory2_Release(f2);
+	if (a) IDXGIAdapter1_Release(a);
+	if (f1) IDXGIFactory1_Release(f1);
+	return R.active;
+}
+
+/* A new device of GameOS's: the main view's, if its render target is the
+ * main view's back buffer. */
+static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
+{
+	struct dev *d = NULL;
+	int i;
+
+	static int read;
+	if (!read) {
+		read = 1;
+		R.want = cfg_int("d3d11", "enable", 0);
+		R.d3d7_draws = cfg_int("d3d11", "d3d7_draws", 1);
+	}
+	if (!R.want || R.failed) return;
+	for (i = 0; i < MAX_DEVS; i++)
+		if (g_dev[i].dd && g_dev[i].kind == K_MAIN && (g_dev[i].back == rt || g_dev[i].prim == rt)) d = &g_dev[i];
+	if (!d) return;
+	if (d->w <= 800 && !cfg_int("d3d11", "menus", 0)) {
+		if (R.dev7 == NULL) say("d3d11: main view %lux%lu - the menus stay on DirectDraw", (unsigned long)d->w, (unsigned long)d->h);
+		R.dev7 = NULL;
+		return;
+	}
+	R.dev7 = dev7;
+	R.d = d;
+	memset(R.rs, 0, sizeof R.rs);
+	memset(R.tss, 0, sizeof R.tss);
+	memset(R.tex, 0, sizeof R.tex);
+	/* Direct3D 7's defaults, for the states GameOS never sets */
+	R.rs[D3DRENDERSTATE_ZENABLE] = 1;
+	R.rs[D3DRENDERSTATE_ZWRITEENABLE] = 1;
+	R.rs[D3DRENDERSTATE_ZFUNC] = D3DCMP_LESSEQUAL;
+	R.rs[D3DRENDERSTATE_SRCBLEND] = D3DBLEND_ONE;
+	R.rs[D3DRENDERSTATE_DESTBLEND] = D3DBLEND_ZERO;
+	R.rs[D3DRENDERSTATE_CULLMODE] = D3DCULL_CCW;
+	R.rs[D3DRENDERSTATE_SHADEMODE] = D3DSHADE_GOURAUD;
+	R.rs[D3DRENDERSTATE_ALPHAFUNC] = D3DCMP_ALWAYS;
+	R.rs[D3DRENDERSTATE_FILLMODE] = D3DFILL_SOLID;
+	R.rs[D3DRENDERSTATE_TEXTUREFACTOR] = 0xFFFFFFFF;
+	for (i = 0; i < 8; i++) {
+		R.tss[i][D3DTSS_COLOROP] = i ? D3DTOP_DISABLE : D3DTOP_MODULATE;
+		R.tss[i][D3DTSS_COLORARG1] = D3DTA_TEXTURE;
+		R.tss[i][D3DTSS_COLORARG2] = D3DTA_CURRENT;
+		R.tss[i][D3DTSS_ALPHAOP] = i ? D3DTOP_DISABLE : D3DTOP_SELECTARG1;
+		R.tss[i][D3DTSS_ALPHAARG1] = D3DTA_TEXTURE;
+		R.tss[i][D3DTSS_ALPHAARG2] = D3DTA_CURRENT;
+		R.tss[i][D3DTSS_ADDRESSU] = R.tss[i][D3DTSS_ADDRESSV] = D3DTADDRESS_WRAP;
+		R.tss[i][D3DTSS_MAGFILTER] = D3DTFG_POINT;
+		R.tss[i][D3DTSS_MINFILTER] = D3DTFN_POINT;
+		R.tss[i][D3DTSS_MIPFILTER] = D3DTFP_NONE;
+	}
+	if (R.dev && (R.w != d->w || R.h != d->h)) {
+		say("d3d11: the main view is %lux%lu now; the device was made for %ux%u - staying with it",
+		    (unsigned long)d->w, (unsigned long)d->h, R.w, R.h);
+		R.dev7 = NULL;
+		return;
+	}
+	if (!R.dev) {
+		R.w = d->w;
+		R.h = d->h;
+		R.scale = cfg_int("d3d11", "scale", 1);
+		if (R.scale < 1 || R.scale > 4) R.scale = 1;
+		R.rw = R.w * R.scale;
+		R.rh = R.h * R.scale;
+		R.msaa = cfg_int("d3d11", "msaa", 4);
+		if (R.msaa < 1) R.msaa = 1;
+		R.aniso = cfg_int("d3d11", "anisotropic", 16);
+		R.hwnd = d->hwnd;
+		if (!r11_init()) return;
+	}
+	say("d3d11: mirroring device %p (the main view, %lux%lu)", dev7, (unsigned long)d->w, (unsigned long)d->h);
+}
+
+static int r11_mine(void *dev7)
+{
+	return R.active && dev7 && dev7 == R.dev7;
+}
+
+/* ------------------------------------------------ textures */
+
+static int r11_shift(DWORD m) { int s = 0; if (!m) return 0; while (!(m & 1)) { m >>= 1; s++; } return s; }
+static int r11_bits(DWORD m) { int b = 0; while (m) { b += m & 1; m >>= 1; } return b; }
+
+static struct r11_tex *r11_find(LPDIRECTDRAWSURFACE7 s)
+{
+	int i;
+	for (i = 0; i < R.ntx; i++)
+		if (R.tx[i].s == s) return &R.tx[i];
+	return NULL;
+}
+
+/* A surface the game wrote: whatever texture it is a level of has changed. */
+static void r11_surface_written(void *s)
+{
+	int i, k;
+	if (!R.active) return;
+	for (i = 0; i < R.ntx; i++)
+		for (k = 0; k < R.tx[i].nlv; k++)
+			if (R.tx[i].lv[k] == s) { R.tx[i].gen++; return; }
+}
+
+/* IDirectDrawSurface7 Blt (5), BltFast (7), Unlock (32): a texture written. */
+typedef HRESULT (WINAPI *R11Blt_t)(void *, LPRECT, LPDIRECTDRAWSURFACE7, LPRECT, DWORD, LPDDBLTFX);
+typedef HRESULT (WINAPI *R11BltFast_t)(void *, DWORD, DWORD, LPDIRECTDRAWSURFACE7, LPRECT, DWORD);
+typedef HRESULT (WINAPI *R11Unlock_t)(void *, LPRECT);
+static struct vtpatch g_r11sf[8];
+static int g_nr11sf;
+
+static HRESULT WINAPI r11_Blt(void *s, LPRECT dr, LPDIRECTDRAWSURFACE7 src, LPRECT sr, DWORD f, LPDDBLTFX fx)
+{
+	HRESULT hr = ((R11Blt_t)orig_in(g_r11sf, g_nr11sf, s, 5))(s, dr, src, sr, f, fx);
+	r11_surface_written(s);
+	return hr;
+}
+
+static HRESULT WINAPI r11_BltFast(void *s, DWORD x, DWORD y, LPDIRECTDRAWSURFACE7 src, LPRECT sr, DWORD f)
+{
+	HRESULT hr = ((R11BltFast_t)orig_in(g_r11sf, g_nr11sf, s, 7))(s, x, y, src, sr, f);
+	r11_surface_written(s);
+	return hr;
+}
+
+static HRESULT WINAPI r11_Unlock(void *s, LPRECT r)
+{
+	HRESULT hr = ((R11Unlock_t)orig_in(g_r11sf, g_nr11sf, s, 32))(s, r);
+	r11_surface_written(s);
+	return hr;
+}
+
+static void r11_hook_surface(void *s)
+{
+	static const int slots[] = { 5, 7, 32 };
+	static void *const fns[] = { r11_Blt, r11_BltFast, r11_Unlock };
+	hook_vtable(g_r11sf, &g_nr11sf, s, 3, slots, fns, "IDirectDrawSurface7 (textures)");
+}
+
+static void r11_tex_free(struct r11_tex *t)
+{
+	if (t->srv) ID3D11ShaderResourceView_Release(t->srv);
+	if (t->t) ID3D11Texture2D_Release(t->t);
+	t->srv = NULL;
+	t->t = NULL;
+}
+
+/* Read one level of a texture into 0xAARRGGBB. */
+static int r11_read_level(LPDIRECTDRAWSURFACE7 s, uint32_t *out, DWORD w, DWORD h, struct r11_tex *t)
+{
+	DDSURFACEDESC2 sd;
+	DWORD x, y;
+	int rs = r11_shift(t->rm), gs = r11_shift(t->gm), bs = r11_shift(t->bm), as = r11_shift(t->am);
+	int rb = r11_bits(t->rm), gb = r11_bits(t->gm), bb = r11_bits(t->bm), ab = r11_bits(t->am);
+
+	memset(&sd, 0, sizeof sd);
+	sd.dwSize = sizeof sd;
+	if (FAILED(IDirectDrawSurface7_Lock(s, NULL, &sd, DDLOCK_WAIT | DDLOCK_READONLY | DDLOCK_NOSYSLOCK, NULL))) return 0;
+	for (y = 0; y < h && y < sd.dwHeight; y++) {
+		const uint8_t *row = (const uint8_t *)sd.lpSurface + y * sd.lPitch;
+		uint32_t *o = out + y * w;
+		for (x = 0; x < w && x < sd.dwWidth; x++) {
+			DWORD p = t->bits == 32 ? ((const uint32_t *)row)[x] : t->bits == 16 ? ((const uint16_t *)row)[x] : row[x];
+			DWORD r = rb ? ((p & t->rm) >> rs) * 255 / ((1u << rb) - 1) : 0;
+			DWORD g = gb ? ((p & t->gm) >> gs) * 255 / ((1u << gb) - 1) : 0;
+			DWORD b = bb ? ((p & t->bm) >> bs) * 255 / ((1u << bb) - 1) : 0;
+			DWORD a = ab ? ((p & t->am) >> as) * 255 / ((1u << ab) - 1) : 255;
+			o[x] = a << 24 | r << 16 | g << 8 | b;
+		}
+	}
+	if (g_nr11sf) ((R11Unlock_t)orig_in(g_r11sf, g_nr11sf, s, 32))(s, NULL);
+	else IDirectDrawSurface7_Unlock(s, NULL);
+	return 1;
+}
+
+static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
+{
+	struct r11_tex *t = r11_find(s);
+	DDSURFACEDESC2 sd;
+	D3D11_TEXTURE2D_DESC td;
+	D3D11_SUBRESOURCE_DATA init[R11_LEVELS];
+	uint32_t *px[R11_LEVELS];
+	DDSCAPS2 caps;
+	HRESULT hr;
+	int k, ok = 1;
+
+	memset(&sd, 0, sizeof sd);
+	sd.dwSize = sizeof sd;
+	if (FAILED(IDirectDrawSurface7_GetSurfaceDesc(s, &sd))) return NULL;
+	if (t && (t->w != sd.dwWidth || t->h != sd.dwHeight || t->rm != sd.ddpfPixelFormat.dwRBitMask ||
+		  t->am != sd.ddpfPixelFormat.dwRGBAlphaBitMask)) {
+		r11_tex_free(t);		/* another texture at a freed one's address */
+		t->nlv = 0;
+	}
+	if (!t) {
+		if (R.ntx == R11_TEXES) {		/* full: forget the longest unused */
+			int i, old = 0;
+			for (i = 1; i < R.ntx; i++)
+				if (R.tx[i].used < R.tx[old].used) old = i;
+			r11_tex_free(&R.tx[old]);
+			t = &R.tx[old];
+		} else t = &R.tx[R.ntx++];
+		memset(t, 0, sizeof *t);
+		t->s = s;
+		t->gen = 1;
+	}
+	t->used = R.frame;
+	if (t->srv && t->gen == t->upgen && (!t->rendered || t->upframe == R.frame)) return t;
+	if (!t->nlv) {
+		LPDIRECTDRAWSURFACE7 cur = s, next;
+		t->w = sd.dwWidth;
+		t->h = sd.dwHeight;
+		t->bits = sd.ddpfPixelFormat.dwRGBBitCount;
+		t->rm = sd.ddpfPixelFormat.dwRBitMask;
+		t->gm = sd.ddpfPixelFormat.dwGBitMask;
+		t->bm = sd.ddpfPixelFormat.dwBBitMask;
+		t->am = (sd.ddpfPixelFormat.dwFlags & DDPF_ALPHAPIXELS) ? sd.ddpfPixelFormat.dwRGBAlphaBitMask : 0;
+		t->rendered = (sd.ddsCaps.dwCaps & DDSCAPS_3DDEVICE) != 0;
+		t->lv[t->nlv++] = s;
+		r11_hook_surface(s);
+		memset(&caps, 0, sizeof caps);
+		caps.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_MIPMAP;
+		while (t->nlv < R11_LEVELS && SUCCEEDED(IDirectDrawSurface7_GetAttachedSurface(cur, &caps, &next)) && next) {
+			t->lv[t->nlv++] = next;
+			IDirectDrawSurface7_Release(next);	/* the chain holds it; we only name it */
+			cur = next;
+		}
+		if (sd.ddpfPixelFormat.dwFlags & DDPF_FOURCC) {
+			if (R.texfail++ < 10) say("d3d11: texture %p is %.4s - not read", (void *)s, (char *)&sd.ddpfPixelFormat.dwFourCC);
+			return NULL;
+		}
+	}
+	for (k = 0; k < t->nlv; k++) {
+		DWORD w = t->w >> k ? t->w >> k : 1, h = t->h >> k ? t->h >> k : 1;
+		px[k] = malloc((size_t)w * h * 4);
+		if (!px[k] || !r11_read_level(t->lv[k], px[k], w, h, t)) { ok = 0; if (px[k]) free(px[k]); t->nlv = k; break; }
+		init[k].pSysMem = px[k];
+		init[k].SysMemPitch = w * 4;
+		init[k].SysMemSlicePitch = 0;
+	}
+	if (ok && t->nlv) {
+		r11_tex_free(t);
+		memset(&td, 0, sizeof td);
+		td.Width = t->w;
+		td.Height = t->h;
+		td.MipLevels = t->nlv;
+		td.ArraySize = 1;
+		td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+		td.SampleDesc.Count = 1;
+		td.Usage = D3D11_USAGE_DEFAULT;
+		td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+		hr = ID3D11Device_CreateTexture2D(R.dev, &td, init, &t->t);
+		if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)t->t, NULL, &t->srv);
+		if (FAILED(hr) && R.texfail++ < 10) say("d3d11: texture %lux%lu not made (%08lX)", (unsigned long)t->w, (unsigned long)t->h, (unsigned long)hr);
+		t->upgen = t->gen;
+		t->upframe = R.frame;
+		R.uploads++;
+	} else if (R.texfail++ < 10) say("d3d11: texture %p could not be read", (void *)s);
+	for (k = 0; k < t->nlv; k++) free(px[k]);
+	return t->srv ? t : NULL;
+}
+
+/* ------------------------------------------------ state objects */
+
+static ID3D11BlendState *r11_blend(void)
+{
+	DWORD on = R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] != 0, src = R.rs[D3DRENDERSTATE_SRCBLEND], dst = R.rs[D3DRENDERSTATE_DESTBLEND];
+	DWORD key = on << 16 | src << 8 | dst;
+	D3D11_BLEND_DESC bd;
+	int i;
+
+	if (!on) key = 0;
+	for (i = 0; i < R.nblend; i++)
+		if (R.blend[i].key == key) return R.blend[i].o;
+	if (R.nblend == 64) return R.blend[0].o;
+	memset(&bd, 0, sizeof bd);
+	bd.RenderTarget[0].BlendEnable = on;
+	if (src == D3DBLEND_BOTHSRCALPHA) { src = D3DBLEND_SRCALPHA; dst = D3DBLEND_INVSRCALPHA; }
+	if (src == D3DBLEND_BOTHINVSRCALPHA) { src = D3DBLEND_INVSRCALPHA; dst = D3DBLEND_SRCALPHA; }
+	if (src < 1 || src > 11) src = D3DBLEND_ONE;
+	if (dst < 1 || dst > 11) dst = D3DBLEND_ZERO;
+	bd.RenderTarget[0].SrcBlend = (D3D11_BLEND)src;		/* D3DBLEND and D3D11_BLEND share 1..11 */
+	bd.RenderTarget[0].DestBlend = (D3D11_BLEND)dst;
+	bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+	bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+	bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
+	bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+	bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+	R.blend[R.nblend].key = key;
+	if (FAILED(ID3D11Device_CreateBlendState(R.dev, &bd, &R.blend[R.nblend].o))) return NULL;
+	return R.blend[R.nblend++].o;
+}
+
+static ID3D11DepthStencilState *r11_depth(void)
+{
+	DWORD on = R.rs[D3DRENDERSTATE_ZENABLE] != 0, wr = R.rs[D3DRENDERSTATE_ZWRITEENABLE] != 0, fn = R.rs[D3DRENDERSTATE_ZFUNC];
+	DWORD key = on << 16 | wr << 8 | fn;
+	D3D11_DEPTH_STENCIL_DESC dd;
+	int i;
+
+	for (i = 0; i < R.ndepth; i++)
+		if (R.depth[i].key == key) return R.depth[i].o;
+	if (R.ndepth == 32) return R.depth[0].o;
+	memset(&dd, 0, sizeof dd);
+	dd.DepthEnable = on;
+	dd.DepthWriteMask = wr ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
+	dd.DepthFunc = fn >= 1 && fn <= 8 ? (D3D11_COMPARISON_FUNC)fn : D3D11_COMPARISON_LESS_EQUAL;
+	R.depth[R.ndepth].key = key;
+	if (FAILED(ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.depth[R.ndepth].o))) return NULL;
+	return R.depth[R.ndepth++].o;
+}
+
+static ID3D11RasterizerState *r11_raster(void)
+{
+	DWORD cull = R.rs[D3DRENDERSTATE_CULLMODE], fill = R.rs[D3DRENDERSTATE_FILLMODE];
+	DWORD key = cull << 8 | fill;
+	D3D11_RASTERIZER_DESC rd;
+	int i;
+
+	for (i = 0; i < R.nraster; i++)
+		if (R.raster[i].key == key) return R.raster[i].o;
+	if (R.nraster == 16) return R.raster[0].o;
+	memset(&rd, 0, sizeof rd);
+	rd.FillMode = fill == D3DFILL_WIREFRAME ? D3D11_FILL_WIREFRAME : D3D11_FILL_SOLID;
+	/* Direct3D 7 culls the triangles wound as the mode says, on screen;
+	 * Direct3D 11 with clockwise fronts culls the back (counter-clockwise). */
+	rd.CullMode = cull == D3DCULL_CCW ? D3D11_CULL_BACK : cull == D3DCULL_CW ? D3D11_CULL_FRONT : D3D11_CULL_NONE;
+	rd.DepthClipEnable = FALSE;		/* pretransformed: Direct3D 7 did not clip them by z */
+	rd.ScissorEnable = TRUE;
+	rd.MultisampleEnable = R.msaa > 1;
+	rd.AntialiasedLineEnable = FALSE;
+	R.raster[R.nraster].key = key;
+	if (FAILED(ID3D11Device_CreateRasterizerState(R.dev, &rd, &R.raster[R.nraster].o))) return NULL;
+	return R.raster[R.nraster++].o;
+}
+
+static ID3D11SamplerState *r11_sampler(int st)
+{
+	DWORD mag = R.tss[st][D3DTSS_MAGFILTER], min = R.tss[st][D3DTSS_MINFILTER], mip = R.tss[st][D3DTSS_MIPFILTER];
+	DWORD au = R.tss[st][D3DTSS_ADDRESSU], av = R.tss[st][D3DTSS_ADDRESSV];
+	DWORD key = mag << 24 | min << 16 | mip << 12 | au << 4 | av;
+	D3D11_SAMPLER_DESC sd;
+	int i, lin;
+
+	for (i = 0; i < R.nsamp; i++)
+		if (R.samp[i].key == key) return R.samp[i].o;
+	if (R.nsamp == 64) return R.samp[0].o;
+	memset(&sd, 0, sizeof sd);
+	lin = min != D3DTFN_POINT || mag != D3DTFG_POINT;
+	if (lin && R.aniso > 1) {
+		sd.Filter = D3D11_FILTER_ANISOTROPIC;
+		sd.MaxAnisotropy = R.aniso;
+	} else if (lin)
+		sd.Filter = mip == D3DTFP_LINEAR ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+	else
+		sd.Filter = mip == D3DTFP_LINEAR ? D3D11_FILTER_MIN_MAG_POINT_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT;
+	sd.AddressU = au >= 1 && au <= 4 ? (D3D11_TEXTURE_ADDRESS_MODE)au : D3D11_TEXTURE_ADDRESS_WRAP;
+	sd.AddressV = av >= 1 && av <= 4 ? (D3D11_TEXTURE_ADDRESS_MODE)av : D3D11_TEXTURE_ADDRESS_WRAP;
+	sd.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+	sd.MaxLOD = mip == D3DTFP_NONE ? 0 : D3D11_FLOAT32_MAX;
+	sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+	R.samp[R.nsamp].key = key;
+	if (FAILED(ID3D11Device_CreateSamplerState(R.dev, &sd, &R.samp[R.nsamp].o))) return NULL;
+	return R.samp[R.nsamp++].o;
+}
+
+/* ------------------------------------------------ GameOS's calls */
+
+static void r11_set_render_state(void *dev7, DWORD s, DWORD v)
+{
+	if (!r11_mine(dev7) || s >= 256) return;
+	R.rs[s] = v;
+}
+
+static void r11_set_tss(void *dev7, DWORD st, DWORD t, DWORD v)
+{
+	if (!r11_mine(dev7) || st >= 8 || t >= 32) return;
+	R.tss[st][t] = v;
+	if (t == D3DTSS_ADDRESS) R.tss[st][D3DTSS_ADDRESSU] = R.tss[st][D3DTSS_ADDRESSV] = v;
+}
+
+static void r11_set_texture(void *dev7, DWORD st, LPDIRECTDRAWSURFACE7 s)
+{
+	if (!r11_mine(dev7) || st >= 8) return;
+	R.tex[st] = s;
+}
+
+static void r11_set_viewport(void *dev7, LPD3DVIEWPORT7 vp)
+{
+	if (!r11_mine(dev7) || !vp) return;
+	R.vp = *vp;
+}
+
+static void r11_bind_targets(void)
+{
+	D3D11_VIEWPORT v;
+	v.TopLeftX = 0;
+	v.TopLeftY = 0;
+	v.Width = (float)R.rw;
+	v.Height = (float)R.rh;
+	v.MinDepth = 0;
+	v.MaxDepth = 1;
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.rtv, R.dsv);
+	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+}
+
+static void r11_clear(void *dev7, DWORD n, LPD3DRECT rects, DWORD flags, D3DCOLOR color, D3DVALUE z, DWORD stencil)
+{
+	float c[4];
+	if (!r11_mine(dev7)) return;
+	c[0] = ((color >> 16) & 255) / 255.0f;
+	c[1] = ((color >> 8) & 255) / 255.0f;
+	c[2] = (color & 255) / 255.0f;
+	c[3] = (color >> 24) / 255.0f;
+	r11_bind_targets();
+	if (n && rects && R.ctx1 && (flags & D3DCLEAR_TARGET)) {
+		D3D11_RECT r[16];
+		DWORD i, k = n < 16 ? n : 16;
+		for (i = 0; i < k; i++) {
+			r[i].left = rects[i].x1 * R.scale; r[i].top = rects[i].y1 * R.scale;
+			r[i].right = rects[i].x2 * R.scale; r[i].bottom = rects[i].y2 * R.scale;
+		}
+		ID3D11DeviceContext1_ClearView(R.ctx1, (ID3D11View *)R.rtv, c, r, k);
+	} else if (flags & D3DCLEAR_TARGET)
+		ID3D11DeviceContext_ClearRenderTargetView(R.ctx, R.rtv, c);
+	if (flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL))	/* a part of it: all of it (GameOS clears it whole) */
+		ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.dsv,
+			((flags & D3DCLEAR_ZBUFFER) ? D3D11_CLEAR_DEPTH : 0) | ((flags & D3DCLEAR_STENCIL) ? D3D11_CLEAR_STENCIL : 0),
+			z, (UINT8)stencil);
+}
+
+static void r11_stage_consts(int st, UINT *a, UINT *b)
+{
+	a[0] = R.tss[st][D3DTSS_COLOROP];
+	a[1] = R.tss[st][D3DTSS_COLORARG1];
+	a[2] = R.tss[st][D3DTSS_COLORARG2];
+	a[3] = R.tss[st][D3DTSS_ALPHAOP];
+	b[0] = R.tss[st][D3DTSS_ALPHAARG1];
+	b[1] = R.tss[st][D3DTSS_ALPHAARG2];
+	b[2] = 0;
+	b[3] = 0;
+}
+
+/* Bind everything a draw needs; 0 if it cannot be drawn. */
+static int r11_prepare(void)
+{
+	D3D11_MAPPED_SUBRESOURCE m;
+	ID3D11ShaderResourceView *srv[2] = { NULL, NULL };
+	ID3D11SamplerState *smp[2] = { NULL, NULL };
+	struct r11_consts *c = &R.c;
+	DWORD fc = R.rs[D3DRENDERSTATE_FOGCOLOR];
+	D3D11_RECT sc;
+	int st;
+
+	memset(c, 0, sizeof *c);
+	c->vp[0] = 2.0f / R.w;
+	c->vp[1] = -2.0f / R.h;
+	c->vp[2] = 0.5f;			/* Direct3D 7 samples pixels at their corners */
+	c->vp[3] = 0.5f;
+	r11_stage_consts(0, c->st0, c->st0b);
+	r11_stage_consts(1, c->st1, c->st1b);
+	for (st = 0; st < 2; st++) {
+		struct r11_tex *t;
+		if (st == 1 && (R.tss[0][D3DTSS_COLOROP] == D3DTOP_DISABLE || R.tss[1][D3DTSS_COLOROP] == D3DTOP_DISABLE)) break;
+		if (R.tex[st] && (t = r11_texture(R.tex[st]))) {
+			srv[st] = t->srv;
+			smp[st] = r11_sampler(st);
+			(st ? c->st1b : c->st0b)[2] = 1;
+		}
+	}
+	c->tfactor[0] = ((R.rs[D3DRENDERSTATE_TEXTUREFACTOR] >> 16) & 255) / 255.0f;
+	c->tfactor[1] = ((R.rs[D3DRENDERSTATE_TEXTUREFACTOR] >> 8) & 255) / 255.0f;
+	c->tfactor[2] = (R.rs[D3DRENDERSTATE_TEXTUREFACTOR] & 255) / 255.0f;
+	c->tfactor[3] = (R.rs[D3DRENDERSTATE_TEXTUREFACTOR] >> 24) / 255.0f;
+	c->fog[0] = ((fc >> 16) & 255) / 255.0f;
+	c->fog[1] = ((fc >> 8) & 255) / 255.0f;
+	c->fog[2] = (fc & 255) / 255.0f;
+	c->fog[3] = R.rs[D3DRENDERSTATE_FOGENABLE] ? 1.0f : 0.0f;
+	c->misc[0] = R.rs[D3DRENDERSTATE_ALPHATESTENABLE] != 0;
+	c->misc[1] = R.rs[D3DRENDERSTATE_ALPHAFUNC];
+	c->misc[2] = R.rs[D3DRENDERSTATE_ALPHAREF] & 255;
+	c->misc[3] = R.rs[D3DRENDERSTATE_SHADEMODE] == D3DSHADE_FLAT;
+	c->misc2[0] = R.rs[D3DRENDERSTATE_SPECULARENABLE] != 0;
+	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
+	memcpy(m.pData, c, sizeof *c);
+	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cb, 0);
+
+	r11_bind_targets();
+	sc.left = R.vp.dwWidth ? R.vp.dwX * R.scale : 0;
+	sc.top = R.vp.dwHeight ? R.vp.dwY * R.scale : 0;
+	sc.right = R.vp.dwWidth ? (R.vp.dwX + R.vp.dwWidth) * R.scale : R.rw;
+	sc.bottom = R.vp.dwHeight ? (R.vp.dwY + R.vp.dwHeight) * R.scale : R.rh;
+	ID3D11DeviceContext_RSSetScissorRects(R.ctx, 1, &sc);
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, R.ps, NULL, 0);
+	ID3D11DeviceContext_VSSetConstantBuffers(R.ctx, 0, 1, &R.cb);
+	ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 0, 1, &R.cb);
+	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 2, srv);
+	if (smp[0] || smp[1]) {
+		if (!smp[0]) smp[0] = smp[1];
+		if (!smp[1]) smp[1] = smp[0];
+		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 2, smp);
+	}
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, r11_blend(), NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, r11_depth(), 0);
+	ID3D11DeviceContext_RSSetState(R.ctx, r11_raster());
+	return 1;
+}
+
+/* Copy n vertices into the ring; their first index in it, or -1. */
+static int r11_put_vertices(const void *v, DWORD n)
+{
+	D3D11_MAPPED_SUBRESOURCE m;
+	UINT bytes = n * 32, stride = 32, off = 0;
+	D3D11_MAP how = D3D11_MAP_WRITE_NO_OVERWRITE;
+	int first;
+
+	if (bytes > R11_VB_BYTES) return -1;
+	if (R.vbpos + bytes > R11_VB_BYTES) { R.vbpos = 0; how = D3D11_MAP_WRITE_DISCARD; }
+	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.vb, 0, how, 0, &m))) return -1;
+	memcpy((char *)m.pData + R.vbpos, v, bytes);
+	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.vb, 0);
+	first = R.vbpos / 32;
+	R.vbpos += bytes;
+	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.vb, &stride, &off);
+	return first;
+}
+
+static int r11_put_indices(const WORD *ix, DWORD n)
+{
+	D3D11_MAPPED_SUBRESOURCE m;
+	UINT bytes = n * 2;
+	D3D11_MAP how = D3D11_MAP_WRITE_NO_OVERWRITE;
+	int first;
+
+	bytes = (bytes + 3) & ~3u;
+	if (bytes > R11_IB_BYTES) return -1;
+	if (R.ibpos + bytes > R11_IB_BYTES) { R.ibpos = 0; how = D3D11_MAP_WRITE_DISCARD; }
+	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.ib, 0, how, 0, &m))) return -1;
+	memcpy((char *)m.pData + R.ibpos, ix, n * 2);
+	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.ib, 0);
+	first = R.ibpos / 2;
+	R.ibpos += bytes;
+	ID3D11DeviceContext_IASetIndexBuffer(R.ctx, R.ib, DXGI_FORMAT_R16_UINT, 0);
+	return first;
+}
+
+/* Fans become lists. */
+static WORD *r11_fan(const WORD *ix, DWORD n, DWORD *out_n)
+{
+	static WORD buf[65536 * 3];
+	DWORD i, k = 0;
+	if (n < 3) { *out_n = 0; return buf; }
+	for (i = 1; i + 1 < n && k + 3 <= sizeof buf / sizeof buf[0]; i++) {
+		buf[k++] = ix ? ix[0] : 0;
+		buf[k++] = ix ? ix[i] : (WORD)i;
+		buf[k++] = ix ? ix[i + 1] : (WORD)(i + 1);
+	}
+	*out_n = k;
+	return buf;
+}
+
+static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
+{
+	D3D11_PRIMITIVE_TOPOLOGY topo;
+	int base, first;
+
+	if (!r11_mine(dev7) || !v || !nv) return;
+	if (fvf != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1)) {
+		static int told;
+		if (told++ < 5) say("d3d11: a draw with FVF %04lX - not drawn", (unsigned long)fvf);
+		return;
+	}
+	switch (t) {
+	case D3DPT_POINTLIST: topo = D3D11_PRIMITIVE_TOPOLOGY_POINTLIST; break;
+	case D3DPT_LINELIST: topo = D3D11_PRIMITIVE_TOPOLOGY_LINELIST; break;
+	case D3DPT_LINESTRIP: topo = D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP; break;
+	case D3DPT_TRIANGLELIST: topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST; break;
+	case D3DPT_TRIANGLESTRIP: topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP; break;
+	case D3DPT_TRIANGLEFAN: topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST; break;
+	default: return;
+	}
+	if (!r11_prepare()) return;
+	if ((base = r11_put_vertices(v, nv)) < 0) return;
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, topo);
+	if (t == D3DPT_TRIANGLEFAN) {
+		DWORD k;
+		WORD *f = r11_fan(ix, ix ? ni : nv, &k);
+		if (!k || (first = r11_put_indices(f, k)) < 0) return;
+		ID3D11DeviceContext_DrawIndexed(R.ctx, k, first, base);
+		R.tris += k / 3;
+	} else if (ix) {
+		if ((first = r11_put_indices(ix, ni)) < 0) return;
+		ID3D11DeviceContext_DrawIndexed(R.ctx, ni, first, base);
+		R.tris += ni / 3;
+	} else {
+		ID3D11DeviceContext_Draw(R.ctx, nv, base);
+		R.tris += nv / 3;
+	}
+	R.draws++;
+	R.scene_drawn = 1;
+}
+
+/* The frame is done: our picture into the window. 1 if presented. */
+static int r11_present(struct dev *d)
+{
+	HRESULT hr;
+	ID3D11Texture2D *bb = NULL;
+	ID3D11RenderTargetView *bbv = NULL;
+	D3D11_VIEWPORT v;
+	ID3D11ShaderResourceView *none = NULL;
+
+	if (!R.active || !R.dev7 || d != R.d || !R.scene_drawn) return 0;
+	R.scene_drawn = 0;
+	if (R.msaa > 1)
+		ID3D11DeviceContext_ResolveSubresource(R.ctx, (ID3D11Resource *)R.resolved, 0, (ID3D11Resource *)R.rt, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+	else
+		ID3D11DeviceContext_CopyResource(R.ctx, (ID3D11Resource *)R.resolved, (ID3D11Resource *)R.rt);
+	hr = IDXGISwapChain1_GetBuffer(R.sc, 0, &IID_ID3D11Texture2D, (void **)&bb);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)bb, NULL, &bbv);
+	if (FAILED(hr)) { if (bb) ID3D11Texture2D_Release(bb); r11_fail("the swap chain's buffer", hr); return 0; }
+	/* down to the window's size (a filtered step when drawn larger) */
+	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.w; v.Height = (float)R.h; v.MinDepth = 0; v.MaxDepth = 1;
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &bbv, NULL);
+	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, NULL, 0);
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_blit, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_blit, NULL, 0);
+	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.resolved_srv);
+	ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.blit_sampler);
+	ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &none);
+	ID3D11RenderTargetView_Release(bbv);
+	ID3D11Texture2D_Release(bb);
+	hr = IDXGISwapChain1_Present(R.sc, 0, 0);
+	if (FAILED(hr)) { r11_fail("Present", hr); return 0; }
+	if (++R.frame == 1) say("d3d11: first frame presented");
+	if (GetTickCount() - R.tick > 10000) {
+		R.tick = GetTickCount();
+		say("d3d11: frame %lu: %lu draws, %lu triangles a frame; %d textures, %lu uploads so far",
+		    (unsigned long)R.frame, (unsigned long)(R.draws / (R.frame ? R.frame : 1)),
+		    (unsigned long)(R.tris / (R.frame ? R.frame : 1)), R.ntx, (unsigned long)R.uploads);
+	}
+	return 1;
+}
+
+/* Whether the Direct3D 7 device should draw too. */
+static int r11_d3d7_draws(void *dev7)
+{
+	return !r11_mine(dev7) || R.d3d7_draws;
+}

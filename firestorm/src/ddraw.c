@@ -27,6 +27,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <ddraw.h>
+#include <d3d.h>
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -1259,6 +1260,9 @@ static int ready_present(struct dev *d)
 	return 1;
 }
 
+static void probe_frame(void);
+static int r11_present(struct dev *d);
+
 static void present(struct dev *d)
 {
 	LARGE_INTEGER t;
@@ -1267,9 +1271,17 @@ static void present(struct dev *d)
 	HRESULT hr;
 	DWORD x, y;
 
+	if (d->kind == K_MAIN) probe_frame();
 	if (!src || !d->w) return;
 	if (ready_present(d)) return;
 	ms_since(&t);
+	if (d->kind == K_MAIN && r11_present(d)) {
+		if (++d->frames == 1)
+			say("%s%d: first frame, %lux%lu (Direct3D 11)", KIND[d->kind], d->serial, d->w, d->h);
+		g_t_draw[0] += ms_since(&t);
+		frame_cap();
+		return;
+	}
 	if (d->kind == K_MAIN && !snap_due(d, d->frames + 1) && gpu_present(d, src)) {
 		if (++d->frames == 1)
 			say("%s%d: first frame, %lux%lu", KIND[d->kind], d->serial, d->w, d->h);
@@ -1788,15 +1800,26 @@ static HRESULT WINAPI h_GetDeviceIdentifier(void *dd, LPDDDEVICEIDENTIFIER2 id, 
 	return hr;
 }
 
+/* IDirectDraw7::QueryInterface: the game's Direct3D comes from here; it is
+ * handed to the Direct3D layer (d3dprobe.c) before the game sees it. */
+static void d3d_seen(void *d3d);
+typedef HRESULT (WINAPI *DDQI_t)(void *, REFIID, void **);
+static HRESULT WINAPI h_DDQueryInterface(void *dd, REFIID iid, void **out)
+{
+	HRESULT hr = ((DDQI_t)DD_ORIG(dd, 0))(dd, iid, out);
+	if (SUCCEEDED(hr) && out && *out && IsEqualIID(iid, &IID_IDirect3D7)) d3d_seen(*out);
+	return hr;
+}
+
 static void hook_dd7(void *obj)
 {
-	static const int slots[] = { DD_CreateSurface, DD_EnumDisplayModes, DD_FlipToGDISurface,
+	static const int slots[] = { 0, DD_CreateSurface, DD_EnumDisplayModes, DD_FlipToGDISurface,
 				     DD_GetDisplayMode, DD_RestoreDisplayMode, DD_SetCooperativeLevel,
 				     DD_SetDisplayMode, DD_TestCooperativeLevel, DD_GetDeviceIdentifier };
-	static void *const fns[] = { h_CreateSurface, h_EnumDisplayModes, h_FlipToGDISurface,
+	static void *const fns[] = { h_DDQueryInterface, h_CreateSurface, h_EnumDisplayModes, h_FlipToGDISurface,
 				     h_GetDisplayMode, h_RestoreDisplayMode, h_SetCooperativeLevel,
 				     h_SetDisplayMode, h_TestCooperativeLevel, h_GetDeviceIdentifier };
-	hook_vtable(g_ddvt, &g_nddvt, obj, 9, slots, fns, "IDirectDraw7");
+	hook_vtable(g_ddvt, &g_nddvt, obj, 10, slots, fns, "IDirectDraw7");
 }
 
 /* ------------------------------------------------ the exports we provide */
@@ -2882,6 +2905,8 @@ static void text_hooks(void)
 #define GOS_DRAW_QUADS 0x45C500
 #define GOS_DRAW_LINES 0x45C490
 #define GOS_DEVICE 0x796B0C			/* the IDirect3DDevice7 GameOS draws with */
+#include "r11.c"
+#include "d3dprobe.c"
 typedef void (__fastcall *HudQuad_t)(void *q, void *edx, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5);
 typedef void (__stdcall *DrawQuads_t)(float *v, int n);
 static HudQuad_t o_HudQuad, o_HudQuadDraw;
