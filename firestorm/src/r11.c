@@ -94,6 +94,25 @@ static struct {
 	DWORD *sun_obj;			/* the light, once found */
 	char *sun_scan;			/* the scan's place in memory; NULL when done */
 	int sun_scanning;
+	/* the shadow map: the frame's opaque draws, again, from the sun */
+	int sun_map;			/* [d3d11] sun_method = map */
+	UINT smap_size;
+	float smap_range;
+	ID3D11Texture2D *smap;
+	ID3D11DepthStencilView *smap_dsv;
+	ID3D11ShaderResourceView *smap_srv;
+	ID3D11VertexShader *vs_shadow;
+	ID3D11PixelShader *ps_shadow;
+	ID3D11Buffer *cbs;
+	ID3D11RasterizerState *rs_shadow;
+	ID3D11DepthStencilState *ds_shadow;
+	ID3D11SamplerState *smp_cmp;
+	ID3D11ShaderResourceView *cur_srv0;
+	ID3D11SamplerState *cur_smp0;
+	struct { D3D11_PRIMITIVE_TOPOLOGY topo; int base, first; UINT count; int indexed;
+		 ID3D11ShaderResourceView *srv; ID3D11SamplerState *smp; float atest, aref; } sh[4096];
+	int nsh;
+	int wrapped;			/* the ring buffers started again during this frame */
 	/* GameOS's state, as last set */
 	DWORD rs[256];
 	DWORD tss[8][32];
@@ -210,8 +229,22 @@ static const char R11_HLSL[] =
 "  float4 ao_p;\n"	/* radius (metres), strength, on, sharpen */
 "  float4 ao_p2;\n"	/* the frame number, -, -, - */
 "  float4 sun;\n"	/* towards the sun, in view space; how dark its shadow (0 = none) */
-"  float4 sun_p;\n"	/* the longest shadow (m), an occluder's thickness (m), -, - */
+"  float4 sun_p;\n"	/* the longest shadow (m), an occluder's thickness (m), a shadow map (1), its texel */
+"  float4 lrow0, lrow1, lrow2;\n"	/* view space to the shadow map's (x, y in -1..1, z in 0..1) */
 "};\n"
+"Texture2D<float> SM : register(t6); SamplerComparisonState SC : register(s1);\n"
+/* Sun shadow from the shadow map: the pixel in the map's space, 3x3 taps. */
+"float sun_map(float3 P, float3 N) {\n"
+"  float3 Q = P + N * (0.004 * P.z + 0.05);\n"
+"  float4 q = float4(Q, 1);\n"
+"  float3 l = float3(dot(lrow0, q), dot(lrow1, q), dot(lrow2, q));\n"
+"  float2 uv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5);\n"
+"  if (any(uv <= 0) || any(uv >= 1) || l.z >= 1) return 1;\n"
+"  float s = 0;\n"
+"  [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++)\n"
+"    s += SM.SampleCmpLevelZero(SC, uv + float2(x, y) * sun_p.w, l.z - 0.0015);\n"
+"  return lerp(1 - sun.w, 1, s / 9);\n"
+"}\n"
 "Texture2DMS<float> DM : register(t4);\n"
 "float ps_dres(BO i) : SV_Target { return DM.Load(int2(i.p.xy), 0); }\n"
 "Texture2D<float> DS : register(t2);\n"
@@ -224,6 +257,7 @@ static const char R11_HLSL[] =
 "  if (sun.w <= 0 || P.z < 3) return 1;\n"
 "  float nl = dot(N, sun.xyz);\n"
 "  if (nl <= 0.05) return 1;\n"
+"  if (sun_p.z > 0.5) return sun_map(P, N);\n"
 "  const int S = 24;\n"
 "  float len = sun_p.x;\n"
 "  [loop] for (int s = 0; s < S; s++) {\n"
@@ -309,7 +343,28 @@ static const char R11_HLSL[] =
 "  return float4(c, 1);\n"
 "}\n"
 "float4 ps_blur_h(BO i) : SV_Target { return blur(i.t, float2(out_size.z * 4, 0)); }\n"
-"float4 ps_blur_v(BO i) : SV_Target { return blur(i.t, float2(0, out_size.w * 4)); }\n";
+"float4 ps_blur_v(BO i) : SV_Target { return blur(i.t, float2(0, out_size.w * 4)); }\n"
+/* The shadow map: the frame's opaque triangles again, turned back from the
+ * screen into view space (x = ndc.x / fx * w ...) and on into the sun's. */
+"cbuffer SH : register(b2) {\n"
+"  float4 sh_vp;\n"	/* 2/W, -2/H, fx, fy */
+"  float4 sh_r0, sh_r1, sh_r2;\n"	/* view to the map */
+"  float4 sh_at;\n"	/* alpha test on, its reference (0..1), -, - */
+"};\n"
+"struct SO { float4 p : SV_Position; float2 t : TEXCOORD0; };\n"
+"SO vs_shadow(VI i) {\n"
+"  SO o;\n"
+"  float rhw = i.p.w > 1e-9 ? i.p.w : 1e-9;\n"
+"  float w = 1.0 / rhw;\n"
+"  float2 n = float2((i.p.x + 0.5) * sh_vp.x - 1.0, (i.p.y + 0.5) * sh_vp.y + 1.0);\n"
+"  float4 v = float4(n.x / sh_vp.z * w, n.y / sh_vp.w * w, w, 1);\n"
+"  o.p = float4(dot(sh_r0, v), dot(sh_r1, v), dot(sh_r2, v), 1);\n"
+"  if (i.p.w > 0.9999 || w < 3) o.p = float4(0, 0, -1, 1);\n"	/* the 2D and the cockpit: none */
+"  o.t = i.t;\n"
+"  return o;\n"
+"}\n"
+"Texture2D ST : register(t0); SamplerState SS : register(s0);\n"
+"void ps_shadow(SO i) { if (sh_at.x > 0.5 && ST.Sample(SS, i.t).a <= sh_at.y) discard; }\n";
 
 typedef HRESULT (WINAPI *D3DCompile_t)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
 				       LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
@@ -561,11 +616,66 @@ static int r11_init(void)
 	bd.ByteWidth = sizeof(struct r11_consts);
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cb);
-	bd.ByteWidth = 96;
+	bd.ByteWidth = 144;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cbp);
+	bd.ByteWidth = 80;
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cbs);
 	if (FAILED(hr)) { r11_fail("the buffers", hr); goto out; }
 	R.vbpos = R11_VB_BYTES;			/* the first draw starts a fresh buffer */
 	R.ibpos = R11_IB_BYTES;
+
+	if (R.sun_map) {			/* the shadow map's pieces; without them, the screen-space shadow */
+		D3D11_TEXTURE2D_DESC td;
+		D3D11_DEPTH_STENCIL_VIEW_DESC dv;
+		D3D11_SHADER_RESOURCE_VIEW_DESC sv;
+		D3D11_RASTERIZER_DESC rd;
+		D3D11_DEPTH_STENCIL_DESC dd;
+		D3D11_SAMPLER_DESC cs;
+		ID3DBlob *bv = r11_compile("vs_shadow", "vs_5_0"), *bp = r11_compile("ps_shadow", "ps_5_0");
+		HRESULT h2 = bv && bp ? S_OK : E_FAIL;
+		if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(bv), ID3D10Blob_GetBufferSize(bv), NULL, &R.vs_shadow);
+		if (SUCCEEDED(h2)) h2 = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bp), ID3D10Blob_GetBufferSize(bp), NULL, &R.ps_shadow);
+		if (bv) ID3D10Blob_Release(bv);
+		if (bp) ID3D10Blob_Release(bp);
+		memset(&td, 0, sizeof td);
+		td.Width = td.Height = R.smap_size;
+		td.MipLevels = 1;
+		td.ArraySize = 1;
+		td.Format = DXGI_FORMAT_R32_TYPELESS;
+		td.SampleDesc.Count = 1;
+		td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+		if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.smap);
+		memset(&dv, 0, sizeof dv);
+		dv.Format = DXGI_FORMAT_D32_FLOAT;
+		dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+		if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateDepthStencilView(R.dev, (ID3D11Resource *)R.smap, &dv, &R.smap_dsv);
+		memset(&sv, 0, sizeof sv);
+		sv.Format = DXGI_FORMAT_R32_FLOAT;
+		sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+		sv.Texture2D.MipLevels = 1;
+		if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.smap, &sv, &R.smap_srv);
+		memset(&rd, 0, sizeof rd);
+		rd.FillMode = D3D11_FILL_SOLID;
+		rd.CullMode = D3D11_CULL_NONE;
+		rd.DepthBias = 200;
+		rd.SlopeScaledDepthBias = 2.0f;
+		rd.DepthClipEnable = TRUE;
+		if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateRasterizerState(R.dev, &rd, &R.rs_shadow);
+		memset(&dd, 0, sizeof dd);
+		dd.DepthEnable = TRUE;
+		dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+		dd.DepthFunc = D3D11_COMPARISON_LESS;
+		if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.ds_shadow);
+		memset(&cs, 0, sizeof cs);
+		cs.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+		cs.AddressU = cs.AddressV = cs.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
+		cs.BorderColor[0] = cs.BorderColor[1] = cs.BorderColor[2] = cs.BorderColor[3] = 1.0f;
+		cs.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+		cs.MaxLOD = D3D11_FLOAT32_MAX;
+		if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateSamplerState(R.dev, &cs, &R.smp_cmp);
+		if (FAILED(h2)) { say("d3d11: no shadow map (%08lX) - the screen-space sun shadow instead", (unsigned long)h2); R.sun_map = 0; }
+		else say("d3d11: sun shadows from a %ux%u map over %.0f m", R.smap_size, R.smap_size, R.smap_range);
+	}
 
 	memset(&smp, 0, sizeof smp);
 	smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
@@ -665,6 +775,11 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			cfg_str("d3d11", "sun_thickness", "8", v, sizeof v); R.sun_thick = (float)atof(v);
 			R.sun_flip = cfg_int("d3d11", "sun_flip_x", 0) ? -1.0f : 1.0f;
 			R.sun_flipz = cfg_int("d3d11", "sun_flip_z", 1) ? -1.0f : 1.0f;	/* the camera looks along its own -Z */
+			cfg_str("d3d11", "sun_method", "screen", v, sizeof v); R.sun_map = !_stricmp(v, "map");
+			R.smap_size = cfg_int("d3d11", "sun_map_size", 2048);
+			if (R.smap_size < 512 || R.smap_size > 8192) R.smap_size = 2048;
+			cfg_str("d3d11", "sun_map_range", "120", v, sizeof v); R.smap_range = (float)atof(v);
+			if (R.smap_range < 20) R.smap_range = 120;
 		}
 		R.hwnd = d->hwnd;
 		if (!r11_init()) return;
@@ -1148,6 +1263,8 @@ static int r11_prepare(void)
 	ID3D11DeviceContext_OMSetBlendState(R.ctx, r11_blend(), NULL, 0xFFFFFFFF);
 	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, r11_depth(), 0);
 	ID3D11DeviceContext_RSSetState(R.ctx, r11_raster());
+	R.cur_srv0 = srv[0];
+	R.cur_smp0 = smp[0];
 	return 1;
 }
 
@@ -1160,7 +1277,7 @@ static int r11_put_vertices(const void *v, DWORD n)
 	int first;
 
 	if (bytes > R11_VB_BYTES) return -1;
-	if (R.vbpos + bytes > R11_VB_BYTES) { R.vbpos = 0; how = D3D11_MAP_WRITE_DISCARD; }
+	if (R.vbpos + bytes > R11_VB_BYTES) { R.vbpos = 0; how = D3D11_MAP_WRITE_DISCARD; R.wrapped = 1; }
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.vb, 0, how, 0, &m))) return -1;
 	memcpy((char *)m.pData + R.vbpos, v, bytes);
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.vb, 0);
@@ -1179,7 +1296,7 @@ static int r11_put_indices(const WORD *ix, DWORD n)
 
 	bytes = (bytes + 3) & ~3u;
 	if (bytes > R11_IB_BYTES) return -1;
-	if (R.ibpos + bytes > R11_IB_BYTES) { R.ibpos = 0; how = D3D11_MAP_WRITE_DISCARD; }
+	if (R.ibpos + bytes > R11_IB_BYTES) { R.ibpos = 0; how = D3D11_MAP_WRITE_DISCARD; R.wrapped = 1; }
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.ib, 0, how, 0, &m))) return -1;
 	memcpy((char *)m.pData + R.ibpos, ix, n * 2);
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.ib, 0);
@@ -1207,7 +1324,8 @@ static WORD *r11_fan(const WORD *ix, DWORD n, DWORD *out_n)
 static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
 	D3D11_PRIMITIVE_TOPOLOGY topo;
-	int base, first;
+	int base, first = 0;
+	DWORD sh_fan_n = 0;
 
 	if (!r11_mine(dev7) || !v || !nv) return;
 	if (fvf != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1)) {
@@ -1231,6 +1349,7 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 		DWORD k;
 		WORD *f = r11_fan(ix, ix ? ni : nv, &k);
 		if (!k || (first = r11_put_indices(f, k)) < 0) return;
+		sh_fan_n = k;
 		ID3D11DeviceContext_DrawIndexed(R.ctx, k, first, base);
 		R.tris += k / 3;
 	} else if (ix) {
@@ -1243,6 +1362,19 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	}
 	R.draws++;
 	R.scene_drawn = 1;
+	if (R.sun_map && R.nsh < (int)(sizeof R.sh / sizeof R.sh[0]) && R.rs[D3DRENDERSTATE_ZENABLE] &&
+	    R.rs[D3DRENDERSTATE_ZWRITEENABLE] && t >= D3DPT_TRIANGLELIST) {
+		R.sh[R.nsh].topo = topo;
+		R.sh[R.nsh].base = base;
+		R.sh[R.nsh].indexed = t == D3DPT_TRIANGLEFAN || ix;
+		R.sh[R.nsh].first = R.sh[R.nsh].indexed ? first : 0;
+		R.sh[R.nsh].count = t == D3DPT_TRIANGLEFAN ? sh_fan_n : ix ? ni : nv;
+		R.sh[R.nsh].srv = R.cur_srv0;
+		R.sh[R.nsh].smp = R.cur_smp0;
+		R.sh[R.nsh].atest = R.rs[D3DRENDERSTATE_ALPHATESTENABLE] && R.cur_srv0 ? 1.0f : 0.0f;
+		R.sh[R.nsh].aref = (R.rs[D3DRENDERSTATE_ALPHAREF] & 255) / 255.0f;
+		R.nsh++;
+	}
 }
 
 /* MLR's sun: the MLRInfiniteLight (vtable 0x6F853C in this MW4.exe), found by
@@ -1316,6 +1448,87 @@ static int r11_sun_view(float *out)
 	return 1;
 }
 
+/* The frame's opaque triangles drawn again, from the sun, into the shadow
+ * map: an orthographic view along the sun's light covering the view frustum
+ * out to sun_map_range. Sets cp[22..35] (map on, texel, the view-to-map rows). */
+static void r11_shadow_pass(float *cp)
+{
+	float L[3] = { cp[16], cp[17], cp[18] }, d[3], up[3] = { 0, 1, 0 }, ax[3], ay[3];
+	float tx = 1.0f / cp[0], ty = 1.0f / cp[1], mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
+	float hx, hy, cx, cy, zr, zmin, rows[12], sc[20];
+	D3D11_MAPPED_SUBRESOURCE m;
+	D3D11_VIEWPORT v;
+	UINT stride = 32, off = 0;
+	ID3D11ShaderResourceView *lastsrv = (ID3D11ShaderResourceView *)1;
+	float lastat = -1;
+	int i, k;
+
+	d[0] = -L[0]; d[1] = -L[1]; d[2] = -L[2];
+	if (fabsf(d[1]) > 0.99f) { up[0] = 1; up[1] = 0; }
+	ax[0] = up[1] * d[2] - up[2] * d[1]; ax[1] = up[2] * d[0] - up[0] * d[2]; ax[2] = up[0] * d[1] - up[1] * d[0];
+	hx = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+	for (k = 0; k < 3; k++) ax[k] /= hx;
+	ay[0] = d[1] * ax[2] - d[2] * ax[1]; ay[1] = d[2] * ax[0] - d[0] * ax[2]; ay[2] = d[0] * ax[1] - d[1] * ax[0];
+	for (i = 0; i < 8; i++) {			/* the frustum's corners, 1 m to the range */
+		float z = (i & 4) ? R.smap_range : 1.0f, P[3], q[3];
+		P[0] = ((i & 1) ? tx : -tx) * z; P[1] = ((i & 2) ? ty : -ty) * z; P[2] = z;
+		q[0] = P[0] * ax[0] + P[1] * ax[1] + P[2] * ax[2];
+		q[1] = P[0] * ay[0] + P[1] * ay[1] + P[2] * ay[2];
+		q[2] = P[0] * d[0] + P[1] * d[1] + P[2] * d[2];
+		for (k = 0; k < 3; k++) { if (q[k] < mn[k]) mn[k] = q[k]; if (q[k] > mx[k]) mx[k] = q[k]; }
+	}
+	hx = (mx[0] - mn[0]) * 0.5f; cx = (mx[0] + mn[0]) * 0.5f;
+	hy = (mx[1] - mn[1]) * 0.5f; cy = (mx[1] + mn[1]) * 0.5f;
+	zmin = mn[2] - 150.0f;				/* casters on the sun's side of the frustum */
+	zr = mx[2] - zmin;
+	for (k = 0; k < 3; k++) { rows[k] = ax[k] / hx; rows[4 + k] = ay[k] / hy; rows[8 + k] = d[k] / zr; }
+	rows[3] = -cx / hx; rows[7] = -cy / hy; rows[11] = -zmin / zr;
+
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, R.smap_dsv);
+	ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.smap_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = v.Height = (float)R.smap_size; v.MinDepth = 0; v.MaxDepth = 1;
+	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+	ID3D11DeviceContext_RSSetState(R.ctx, R.rs_shadow);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_shadow, 0);
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il);
+	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.vb, &stride, &off);
+	ID3D11DeviceContext_IASetIndexBuffer(R.ctx, R.ib, DXGI_FORMAT_R16_UINT, 0);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_shadow, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_shadow, NULL, 0);
+	ID3D11DeviceContext_VSSetConstantBuffers(R.ctx, 2, 1, &R.cbs);
+	ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 2, 1, &R.cbs);
+	sc[0] = 2.0f / R.w; sc[1] = -2.0f / R.h; sc[2] = cp[0]; sc[3] = cp[1];
+	memcpy(sc + 4, rows, sizeof rows);
+	for (i = 0; i < R.nsh; i++) {
+		float at = R.sh[i].atest;
+		if (at != lastat) {
+			sc[16] = at; sc[17] = R.sh[i].aref; sc[18] = sc[19] = 0;
+			if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbs, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) break;
+			memcpy(m.pData, sc, sizeof sc);
+			ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cbs, 0);
+			lastat = at;
+		}
+		if (at > 0.5f && R.sh[i].srv != lastsrv) {
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.sh[i].srv);
+			if (R.sh[i].smp) ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.sh[i].smp);
+			lastsrv = R.sh[i].srv;
+		}
+		ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, R.sh[i].topo);
+		if (R.sh[i].indexed) ID3D11DeviceContext_DrawIndexed(R.ctx, R.sh[i].count, R.sh[i].first, R.sh[i].base);
+		else ID3D11DeviceContext_Draw(R.ctx, R.sh[i].count, R.sh[i].base);
+	}
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, NULL);
+	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, NULL, 0);
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_blit, NULL, 0);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	cp[22] = 1.0f;
+	cp[23] = 1.0f / R.smap_size;
+	memcpy(cp + 24, rows, sizeof rows);
+}
+
 /* The frame is done: our picture into the window. 1 if presented. */
 static int r11_present(struct dev *d)
 {
@@ -1335,10 +1548,10 @@ static int r11_present(struct dev *d)
 	if (FAILED(hr)) { if (bb) ID3D11Texture2D_Release(bb); r11_fail("the swap chain's buffer", hr); return 0; }
 	/* The occlusion and the composite, at the window's size. */
 	{
-		ID3D11ShaderResourceView *depth = R.msaa > 1 ? R.dres_srv : R.rt2_srv, *nul[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
+		ID3D11ShaderResourceView *depth = R.msaa > 1 ? R.dres_srv : R.rt2_srv, *nul[7] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 		D3D11_MAPPED_SUBRESOURCE m;
 		float fov = g_cam_fov > 0.1f && g_cam_fov < 3.0f ? g_cam_fov : 1.3f, fx = 1.0f / tanf(fov * 0.5f);
-		float cp[24];
+		float cp[36];
 		int sun = 0;
 
 		ID3D11DeviceContext_RSSetState(R.ctx, NULL);
@@ -1363,6 +1576,7 @@ static int r11_present(struct dev *d)
 			cp[19] = R.sun_strength;
 			cp[20] = R.sun_len;
 			cp[21] = R.sun_thick;
+			if (R.sun_map && R.nsh && !R.wrapped) r11_shadow_pass(cp);
 		}
 		if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbp, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
 			memcpy(m.pData, cp, sizeof cp);
@@ -1385,6 +1599,10 @@ static int r11_present(struct dev *d)
 			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.ao_rtv, NULL);
 			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_ao, NULL, 0);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
+			if (cp[22] > 0.5f) {
+				ID3D11DeviceContext_PSSetShaderResources(R.ctx, 6, 1, &R.smap_srv);
+				ID3D11DeviceContext_PSSetSamplers(R.ctx, 1, 1, &R.smp_cmp);
+			}
 			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
 		}
 		if (R.bloom > 0) {			/* bright part, blurred across, then down */
@@ -1416,8 +1634,13 @@ static int r11_present(struct dev *d)
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 3, 1, &R.ao_srv);
 		}
 		ID3D11DeviceContext_Draw(R.ctx, 3, 0);
-		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 6, nul);
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 7, nul);
 	}
+	/* the next frame: its draws, and the rings from a fresh start so a frame's draws stay */
+	R.nsh = 0;
+	R.wrapped = 0;
+	if (R.vbpos > R11_VB_BYTES / 2) R.vbpos = R11_VB_BYTES;
+	if (R.ibpos > R11_IB_BYTES / 2) R.ibpos = R11_IB_BYTES;
 	ID3D11RenderTargetView_Release(bbv);
 	if (R.snap_post) {
 		R.snap_post = 0;
