@@ -82,6 +82,12 @@ static struct {
 	ID3D11Buffer *cbp;
 	int ssao;
 	float ao_radius, ao_strength, sharpen;
+	/* bloom: two quarter-size pictures, the bright part and its blur */
+	ID3D11Texture2D *bla, *blb;
+	ID3D11RenderTargetView *bla_rtv, *blb_rtv;
+	ID3D11ShaderResourceView *bla_srv, *blb_srv;
+	ID3D11PixelShader *ps_bright, *ps_blur_h, *ps_blur_v;
+	float bloom, bloom_thr;
 	/* GameOS's state, as last set */
 	DWORD rs[256];
 	DWORD tss[8][32];
@@ -235,6 +241,7 @@ static const char R11_HLSL[] =
 "  return saturate(1 - ao_p.y * 2.0 * sum / K);\n"
 "}\n"
 "Texture2D AO : register(t3); SamplerState LS : register(s0);\n"
+"Texture2D BL : register(t5);\n"
 "float4 ps_post(BO i) : SV_Target {\n"
 "  float3 c = B.Sample(LS, i.t).rgb;\n"
 "  if (ao_p.w > 0) {\n"	/* sharpen: the picture minus its blur, a little */
@@ -255,8 +262,25 @@ static const char R11_HLSL[] =
 "    if (ao_p2.y > 0) return float4(ao, ao, ao, 1);\n"
 "    c *= ao;\n"
 "  }\n"
+"  if (ao_p2.z > 0) c += BL.Sample(LS, i.t).rgb * ao_p2.z;\n"	/* bloom */
 "  return float4(c, 1);\n"
-"}\n";
+"}\n"
+/* Bloom: the bright part at a quarter of the window, blurred twice. */
+"float4 ps_bright(BO i) : SV_Target {\n"
+"  float2 o = out_size.zw;\n"	/* the window's pixel: four taps cover 4x4 of them */
+"  float3 c = (B.Sample(LS, i.t + o * float2(-1, -1)).rgb + B.Sample(LS, i.t + o * float2(1, -1)).rgb\n"
+"            + B.Sample(LS, i.t + o * float2(-1, 1)).rgb + B.Sample(LS, i.t + o * float2(1, 1)).rgb) * 0.25;\n"
+"  float l = dot(c, float3(0.299, 0.587, 0.114));\n"
+"  return float4(c * saturate((l - ao_p2.w) / max(1 - ao_p2.w, 0.01)), 1);\n"
+"}\n"
+"float4 blur(float2 uv, float2 d) {\n"
+"  float3 c = BL.Sample(LS, uv).rgb * 0.2270270;\n"
+"  c += (BL.Sample(LS, uv + d * 1.3846154).rgb + BL.Sample(LS, uv - d * 1.3846154).rgb) * 0.3162162;\n"
+"  c += (BL.Sample(LS, uv + d * 3.2307692).rgb + BL.Sample(LS, uv - d * 3.2307692).rgb) * 0.0702703;\n"
+"  return float4(c, 1);\n"
+"}\n"
+"float4 ps_blur_h(BO i) : SV_Target { return blur(i.t, float2(out_size.z * 4, 0)); }\n"
+"float4 ps_blur_v(BO i) : SV_Target { return blur(i.t, float2(0, out_size.w * 4)); }\n";
 
 typedef HRESULT (WINAPI *D3DCompile_t)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
 				       LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
@@ -326,6 +350,9 @@ static int r11_targets(void)
 	R11_REL(R.rtv2, ID3D11RenderTargetView) R11_REL(R.dres_rtv, ID3D11RenderTargetView) R11_REL(R.ao_rtv, ID3D11RenderTargetView)
 	R11_REL(R.rt2_srv, ID3D11ShaderResourceView) R11_REL(R.dres_srv, ID3D11ShaderResourceView) R11_REL(R.ao_srv, ID3D11ShaderResourceView)
 	R11_REL(R.rt2, ID3D11Texture2D) R11_REL(R.dres, ID3D11Texture2D) R11_REL(R.aot, ID3D11Texture2D)
+	R11_REL(R.bla_rtv, ID3D11RenderTargetView) R11_REL(R.blb_rtv, ID3D11RenderTargetView)
+	R11_REL(R.bla_srv, ID3D11ShaderResourceView) R11_REL(R.blb_srv, ID3D11ShaderResourceView)
+	R11_REL(R.bla, ID3D11Texture2D) R11_REL(R.blb, ID3D11Texture2D)
 
 	while (R.msaa > 1 && (FAILED(ID3D11Device_CheckMultisampleQualityLevels(R.dev, DXGI_FORMAT_B8G8R8A8_UNORM, R.msaa, &q)) || !q))
 		R.msaa /= 2;
@@ -379,6 +406,16 @@ static int r11_targets(void)
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.aot, NULL, &R.ao_rtv);
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.aot, NULL, &R.ao_srv);
 	if (FAILED(hr)) { r11_fail("the occlusion target", hr); return 0; }
+	td.Width = R.w / 4 ? R.w / 4 : 1;
+	td.Height = R.h / 4 ? R.h / 4 : 1;
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.bla);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.blb);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.bla, NULL, &R.bla_rtv);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.blb, NULL, &R.blb_rtv);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.bla, NULL, &R.bla_srv);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.blb, NULL, &R.blb_srv);
+	if (FAILED(hr)) { r11_fail("the bloom targets", hr); return 0; }
 	return 1;
 }
 
@@ -453,10 +490,10 @@ static int r11_init(void)
 	ID3D10Blob_Release(b);
 	if (FAILED(hr)) { r11_fail("the blit shader", hr); goto out; }
 	{
-		static const char *const names[3] = { "ps_ao", "ps_post", "ps_dres" };
-		ID3D11PixelShader **outs[3] = { &R.ps_ao, &R.ps_post, &R.ps_dres };
+		static const char *const names[6] = { "ps_ao", "ps_post", "ps_dres", "ps_bright", "ps_blur_h", "ps_blur_v" };
+		ID3D11PixelShader **outs[6] = { &R.ps_ao, &R.ps_post, &R.ps_dres, &R.ps_bright, &R.ps_blur_h, &R.ps_blur_v };
 		int k;
-		for (k = 0; k < 3; k++) {
+		for (k = 0; k < 6; k++) {
 			if (!(b = r11_compile(names[k], "ps_5_0"))) { r11_fail("a post shader", E_FAIL); goto out; }
 			hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, outs[k]);
 			ID3D10Blob_Release(b);
@@ -568,6 +605,8 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			cfg_str("d3d11", "ssao_radius", "3.0", v, sizeof v); R.ao_radius = (float)atof(v);
 			cfg_str("d3d11", "ssao_strength", "1.5", v, sizeof v); R.ao_strength = (float)atof(v);
 			cfg_str("d3d11", "sharpen", "0", v, sizeof v); R.sharpen = (float)atof(v);
+			cfg_str("d3d11", "bloom", "0.12", v, sizeof v); R.bloom = (float)atof(v);
+			cfg_str("d3d11", "bloom_threshold", "0.85", v, sizeof v); R.bloom_thr = (float)atof(v);
 		}
 		R.hwnd = d->hwnd;
 		if (!r11_init()) return;
@@ -1159,7 +1198,7 @@ static int r11_present(struct dev *d)
 	if (FAILED(hr)) { if (bb) ID3D11Texture2D_Release(bb); r11_fail("the swap chain's buffer", hr); return 0; }
 	/* The occlusion and the composite, at the window's size. */
 	{
-		ID3D11ShaderResourceView *depth = R.msaa > 1 ? R.dres_srv : R.rt2_srv, *nul[5] = { NULL, NULL, NULL, NULL, NULL };
+		ID3D11ShaderResourceView *depth = R.msaa > 1 ? R.dres_srv : R.rt2_srv, *nul[6] = { NULL, NULL, NULL, NULL, NULL, NULL };
 		D3D11_MAPPED_SUBRESOURCE m;
 		float fov = g_cam_fov > 0.1f && g_cam_fov < 3.0f ? g_cam_fov : 1.3f, fx = 1.0f / tanf(fov * 0.5f);
 		float cp[16];
@@ -1177,6 +1216,8 @@ static int r11_present(struct dev *d)
 		cp[8] = R.ao_radius; cp[9] = R.ao_strength; cp[10] = R.ssao ? 1.0f : 0.0f; cp[11] = R.sharpen;
 		cp[12] = (float)(R.frame & 255);
 		cp[13] = (float)cfg_int("d3d11", "ssao_debug", 0);
+		cp[14] = R.bloom;
+		cp[15] = R.bloom_thr;
 		if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbp, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
 			memcpy(m.pData, cp, sizeof cp);
 			ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cbp, 0);
@@ -1200,15 +1241,36 @@ static int r11_present(struct dev *d)
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
 			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
 		}
+		if (R.bloom > 0) {			/* bright part, blurred across, then down */
+			D3D11_VIEWPORT q = v;
+			q.Width = (float)(R.w / 4); q.Height = (float)(R.h / 4);
+			ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &q);
+			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.bla_rtv, NULL);
+			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_bright, NULL, 0);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.resolved_srv);
+			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.blb_rtv, NULL);
+			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_blur_h, NULL, 0);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 5, 1, &R.bla_srv);
+			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 5, 1, nul);
+			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.bla_rtv, NULL);
+			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_blur_v, NULL, 0);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 5, 1, &R.blb_srv);
+			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 5, 1, nul);
+			ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+		}
 		ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &bbv, NULL);
 		ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_post, NULL, 0);
+		if (R.bloom > 0) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 5, 1, &R.bla_srv);
 		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.resolved_srv);
 		if (R.ssao) {
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 3, 1, &R.ao_srv);
 		}
 		ID3D11DeviceContext_Draw(R.ctx, 3, 0);
-		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 5, nul);
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 6, nul);
 	}
 	ID3D11RenderTargetView_Release(bbv);
 	if (R.snap_post) {

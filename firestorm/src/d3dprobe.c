@@ -267,6 +267,14 @@ static HRESULT WINAPI pr_Clear(void *dev, DWORD n, LPD3DRECT r, DWORD fl, D3DCOL
 	PR_ENTER(10);
 	if (p) pr_add(p->clears, &p->nclears, 16, fl, c, n);
 	PR_LEAVE;
+	if (p && p->frames > 600 && p->frames < 604) {	/* who clears, in a mission: the stack's code addresses */
+		DWORD *sp = (DWORD *)__builtin_frame_address(0), k;
+		char line[256];
+		int len = 0;
+		for (k = 1; k < 200 && len < 230; k++)
+			if (sp[k] >= 0x401000 && sp[k] < 0x6E4000) len += snprintf(line + len, sizeof line - len, " %08lX", (unsigned long)sp[k]);
+		say("probe: Clear %lX from%s", (unsigned long)fl, line);
+	}
 	r11_clear(dev, n, r, fl, c, z, s);
 	{ HRESULT hr_ = ((PrClear_t)PR_ORIG(10))(dev, n, r, fl, c, z, s); pr_after(dev); return hr_; }
 }
