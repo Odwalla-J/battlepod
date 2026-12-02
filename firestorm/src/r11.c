@@ -74,6 +74,14 @@ static struct {
 	ID3D11Buffer *vb, *ib, *cb;
 	UINT vbpos, ibpos;
 	ID3D11SamplerState *blit_sampler;
+	/* ambient occlusion: each pixel's view distance, its copy, the occlusion */
+	ID3D11Texture2D *rt2, *dres, *aot;
+	ID3D11RenderTargetView *rtv2, *dres_rtv, *ao_rtv;
+	ID3D11ShaderResourceView *rt2_srv, *dres_srv, *ao_srv;
+	ID3D11PixelShader *ps_ao, *ps_post, *ps_dres;
+	ID3D11Buffer *cbp;
+	int ssao;
+	float ao_radius, ao_strength, sharpen;
 	/* GameOS's state, as last set */
 	DWORD rs[256];
 	DWORD tss[8][32];
@@ -93,7 +101,10 @@ static struct {
 	DWORD tick;
 	int d3d7_draws;
 	int scene_drawn;		/* something drawn since the last present */
+	int snap_post;			/* save the next presented picture too */
 } R;
+
+static void r11_save(ID3D11Texture2D *src, struct dev *d, const char *what);
 
 /* ------------------------------------------------ shaders */
 
@@ -105,7 +116,8 @@ static const char R11_HLSL[] =
 "SamplerState S0 : register(s0); SamplerState S1 : register(s1);\n"
 "struct VI { float4 p : POSITION; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0; };\n"
 "struct VO { float4 p : SV_Position; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0;\n"
-"  nointerpolation float4 fd : COLOR2; nointerpolation float4 fs : COLOR3; };\n"
+"  nointerpolation float4 fd : COLOR2; nointerpolation float4 fs : COLOR3; float vw : TEXCOORD1; };\n"
+"struct PO { float4 c : SV_Target0; float4 vw : SV_Target1; };\n"
 "VO vs_main(VI i) {\n"
 "  VO o;\n"
 "  float rhw = i.p.w > 1e-9 ? i.p.w : 1e-9;\n"
@@ -113,6 +125,7 @@ static const char R11_HLSL[] =
 "  float2 n = float2((i.p.x + vp.z) * vp.x - 1.0, (i.p.y + vp.w) * vp.y + 1.0);\n"
 "  o.p = float4(n * w, saturate(i.p.z) * w, w);\n"
 "  o.d = i.d; o.s = i.s; o.t = i.t; o.fd = i.d; o.fs = i.s;\n"
+"  o.vw = i.p.w > 0.9999 ? 0.0 : w;\n"	/* rhw 1: the HUD and the rest of the 2D */
 "  return o;\n"
 "}\n"
 "float4 arg(uint a, float4 tex, float4 dif, float4 spe, float4 cur) {\n"
@@ -146,7 +159,8 @@ static const char R11_HLSL[] =
 "  if (f == 1) return false; if (f == 2) return a < r; if (f == 3) return a == r; if (f == 4) return a <= r;\n"
 "  if (f == 5) return a > r; if (f == 6) return a != r; if (f == 7) return a >= r; return true;\n"
 "}\n"
-"float4 ps_main(VO i) : SV_Target {\n"
+"PO ps_main(VO i) {\n"
+"  PO o;\n"
 "  float4 dif = misc.w ? i.fd : i.d;\n"
 "  float4 spe = misc.w ? i.fs : i.s;\n"
 "  float4 t0 = st0b.z ? T0.Sample(S0, i.t) : float4(1, 1, 1, 1);\n"
@@ -165,7 +179,8 @@ static const char R11_HLSL[] =
 "  if (misc2.x) cur.rgb = saturate(cur.rgb + spe.rgb);\n"
 "  if (misc.x && !cmp(misc.y, round(cur.a * 255.0), (float)misc.z)) discard;\n"
 "  if (fog.w > 0.5) cur.rgb = lerp(fog.rgb, cur.rgb, saturate(spe.a));\n"
-"  return cur;\n"
+"  o.c = cur; o.vw = float4(i.vw, 0, 0, cur.a);\n"	/* blended by its alpha when the colour is */
+"  return o;\n"
 "}\n"
 "struct BO { float4 p : SV_Position; float2 t : TEXCOORD0; };\n"
 "BO vs_blit(uint id : SV_VertexID) {\n"
@@ -173,7 +188,75 @@ static const char R11_HLSL[] =
 "  o.p = float4(t * float2(2, -2) + float2(-1, 1), 0, 1); o.t = t; return o;\n"
 "}\n"
 "Texture2D B : register(t0); SamplerState BS : register(s0);\n"
-"float4 ps_blit(BO i) : SV_Target { return float4(B.Sample(BS, i.t).rgb, 1); }\n";
+"float4 ps_blit(BO i) : SV_Target { return float4(B.Sample(BS, i.t).rgb, 1); }\n"
+/* Ambient occlusion and the composite, at the window's size. The view
+ * distance of each pixel (0: nothing of the world there) gives its place:
+ * x = ndc.x / fx * w, y = ndc.y / fy * w, z = w. */
+"cbuffer P : register(b1) {\n"
+"  float4 cam;\n"	/* fx, fy, our size / the window's (x, y) */
+"  float4 out_size;\n"	/* the window's w, h, 1/w, 1/h */
+"  float4 ao_p;\n"	/* radius (metres), strength, on, sharpen */
+"  float4 ao_p2;\n"	/* the frame number, -, -, - */
+"};\n"
+"Texture2DMS<float> DM : register(t4);\n"
+"float ps_dres(BO i) : SV_Target { return DM.Load(int2(i.p.xy), 0); }\n"
+"Texture2D<float> DS : register(t2);\n"
+"float depth1(float2 uv) { int2 c = int2(uv * out_size.xy * cam.zw); return DS.Load(int3(c, 0)); }\n"
+"float3 view_at(float2 uv, float w) { float2 n = float2(uv.x * 2 - 1, 1 - uv.y * 2); return float3(n.x / cam.x * w, n.y / cam.y * w, w); }\n"
+"float ps_ao(BO i) : SV_Target {\n"
+"  if (ao_p.z < 0.5) return 1;\n"
+"  float w = depth1(i.t);\n"
+"  if (w <= 0) return 1;\n"
+"  float3 P = view_at(i.t, w);\n"
+"  float2 px = out_size.zw;\n"
+"  float wr = depth1(i.t + float2(px.x, 0)), wl = depth1(i.t - float2(px.x, 0));\n"
+"  float wd = depth1(i.t + float2(0, px.y)), wu = depth1(i.t - float2(0, px.y));\n"
+"  float3 dx = abs(wr - w) < abs(wl - w) ? view_at(i.t + float2(px.x, 0), wr) - P : P - view_at(i.t - float2(px.x, 0), wl);\n"
+"  float3 dy = abs(wd - w) < abs(wu - w) ? view_at(i.t + float2(0, px.y), wd) - P : P - view_at(i.t - float2(0, px.y), wu);\n"
+"  float3 N = normalize(cross(dx, dy));\n"
+"  if (N.z > 0) N = -N;\n"
+"  float R = ao_p.x;\n"
+"  float rpx = R * cam.x * 0.5 * out_size.x / w;\n"
+"  if (rpx < 2) return 1;\n"
+"  rpx = min(rpx, 80);\n"
+"  float noise = frac(52.9829189 * frac(dot(i.p.xy, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
+"  float sum = 0; const int K = 12;\n"
+"  [unroll] for (int k = 0; k < K; k++) {\n"
+"    float a = (k + noise) * 2.39996323;\n"
+"    float r = sqrt((k + 0.5) / K) * rpx;\n"
+"    float2 uv = i.t + float2(cos(a), sin(a)) * r * px;\n"
+"    float ws = depth1(uv);\n"
+"    if (ws <= 0) continue;\n"
+"    float3 v = view_at(uv, ws) - P;\n"
+"    float vv = dot(v, v);\n"
+"    if (vv > 4 * R * R) continue;\n"
+"    sum += max(0, dot(v, N) - 0.01 * w) / (vv + 0.01);\n"
+"  }\n"
+"  return saturate(1 - ao_p.y * 2.0 * sum / K);\n"
+"}\n"
+"Texture2D AO : register(t3); SamplerState LS : register(s0);\n"
+"float4 ps_post(BO i) : SV_Target {\n"
+"  float3 c = B.Sample(LS, i.t).rgb;\n"
+"  if (ao_p.w > 0) {\n"	/* sharpen: the picture minus its blur, a little */
+"    float2 o = out_size.zw;\n"
+"    float3 n = B.Sample(LS, i.t + float2(o.x, 0)).rgb + B.Sample(LS, i.t - float2(o.x, 0)).rgb\n"
+"             + B.Sample(LS, i.t + float2(0, o.y)).rgb + B.Sample(LS, i.t - float2(0, o.y)).rgb;\n"
+"    c = saturate(c + (c - n * 0.25) * ao_p.w);\n"
+"  }\n"
+"  if (ao_p.z > 0.5) {\n"	/* the occlusion, blurred across pixels at about the same distance */
+"    float w = depth1(i.t), s = 0, n = 0;\n"
+"    [unroll] for (int y = -2; y <= 2; y++) [unroll] for (int x = -2; x <= 2; x++) {\n"
+"      float2 uv = i.t + float2(x, y) * out_size.zw;\n"
+"      float ww = depth1(uv);\n"
+"      float k = (w <= 0 || ww <= 0) ? (w <= 0 && ww <= 0 ? 1 : 0) : exp(-abs(ww - w) / (0.05 * w + 0.01));\n"
+"      s += AO.Load(int3(int2(uv * out_size.xy), 0)) * k; n += k;\n"
+"    }\n"
+"    float ao = n > 0 ? s / n : 1;\n"
+"    if (ao_p2.y > 0) return float4(ao, ao, ao, 1);\n"
+"    c *= ao;\n"
+"  }\n"
+"  return float4(c, 1);\n"
+"}\n";
 
 typedef HRESULT (WINAPI *D3DCompile_t)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
 				       LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
@@ -239,6 +322,10 @@ static int r11_targets(void)
 	if (R.ds) { ID3D11Texture2D_Release(R.ds); R.ds = NULL; }
 	if (R.resolved_srv) { ID3D11ShaderResourceView_Release(R.resolved_srv); R.resolved_srv = NULL; }
 	if (R.resolved) { ID3D11Texture2D_Release(R.resolved); R.resolved = NULL; }
+#define R11_REL(x, T) if (x) { T##_Release(x); x = NULL; }
+	R11_REL(R.rtv2, ID3D11RenderTargetView) R11_REL(R.dres_rtv, ID3D11RenderTargetView) R11_REL(R.ao_rtv, ID3D11RenderTargetView)
+	R11_REL(R.rt2_srv, ID3D11ShaderResourceView) R11_REL(R.dres_srv, ID3D11ShaderResourceView) R11_REL(R.ao_srv, ID3D11ShaderResourceView)
+	R11_REL(R.rt2, ID3D11Texture2D) R11_REL(R.dres, ID3D11Texture2D) R11_REL(R.aot, ID3D11Texture2D)
 
 	while (R.msaa > 1 && (FAILED(ID3D11Device_CheckMultisampleQualityLevels(R.dev, DXGI_FORMAT_B8G8R8A8_UNORM, R.msaa, &q)) || !q))
 		R.msaa /= 2;
@@ -270,6 +357,28 @@ static int r11_targets(void)
 	sv.Texture2D.MipLevels = 1;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.resolved, &sv, &R.resolved_srv);
 	if (FAILED(hr)) { r11_fail("the resolve texture", hr); return 0; }
+	/* view distance: beside the colour (its samples), then a copy of sample 0 */
+	td.Format = DXGI_FORMAT_R32_FLOAT;
+	td.SampleDesc.Count = R.msaa;
+	td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.rt2);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.rt2, NULL, &R.rtv2);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.rt2, NULL, &R.rt2_srv);
+	if (SUCCEEDED(hr) && R.msaa > 1) {
+		td.SampleDesc.Count = 1;
+		hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.dres);
+		if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.dres, NULL, &R.dres_rtv);
+		if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.dres, NULL, &R.dres_srv);
+	}
+	if (FAILED(hr)) { r11_fail("the distance target", hr); return 0; }
+	td.Width = R.w;
+	td.Height = R.h;
+	td.Format = DXGI_FORMAT_R8_UNORM;
+	td.SampleDesc.Count = 1;
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.aot);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.aot, NULL, &R.ao_rtv);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.aot, NULL, &R.ao_srv);
+	if (FAILED(hr)) { r11_fail("the occlusion target", hr); return 0; }
 	return 1;
 }
 
@@ -322,7 +431,7 @@ static int r11_init(void)
 
 	if (!r11_targets()) goto out;
 
-	if (!(b = r11_compile("vs_main", "vs_4_0"))) { r11_fail("the vertex shader", E_FAIL); goto out; }
+	if (!(b = r11_compile("vs_main", "vs_5_0"))) { r11_fail("the vertex shader", E_FAIL); goto out; }
 	hr = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.vs);
 	memset(ie, 0, sizeof ie);
 	ie[0].SemanticName = "POSITION"; ie[0].Format = DXGI_FORMAT_R32G32B32A32_FLOAT; ie[0].AlignedByteOffset = 0;
@@ -332,17 +441,28 @@ static int r11_init(void)
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateInputLayout(R.dev, ie, 4, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), &R.il);
 	ID3D10Blob_Release(b);
 	if (FAILED(hr)) { r11_fail("the input layout", hr); goto out; }
-	if (!(b = r11_compile("ps_main", "ps_4_0"))) { r11_fail("the pixel shader", E_FAIL); goto out; }
+	if (!(b = r11_compile("ps_main", "ps_5_0"))) { r11_fail("the pixel shader", E_FAIL); goto out; }
 	hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.ps);
 	ID3D10Blob_Release(b);
 	if (FAILED(hr)) { r11_fail("the pixel shader", hr); goto out; }
-	if (!(b = r11_compile("vs_blit", "vs_4_0"))) { r11_fail("the blit shader", E_FAIL); goto out; }
+	if (!(b = r11_compile("vs_blit", "vs_5_0"))) { r11_fail("the blit shader", E_FAIL); goto out; }
 	hr = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.vs_blit);
 	ID3D10Blob_Release(b);
-	if (!(b = r11_compile("ps_blit", "ps_4_0"))) { r11_fail("the blit shader", E_FAIL); goto out; }
+	if (!(b = r11_compile("ps_blit", "ps_5_0"))) { r11_fail("the blit shader", E_FAIL); goto out; }
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.ps_blit);
 	ID3D10Blob_Release(b);
 	if (FAILED(hr)) { r11_fail("the blit shader", hr); goto out; }
+	{
+		static const char *const names[3] = { "ps_ao", "ps_post", "ps_dres" };
+		ID3D11PixelShader **outs[3] = { &R.ps_ao, &R.ps_post, &R.ps_dres };
+		int k;
+		for (k = 0; k < 3; k++) {
+			if (!(b = r11_compile(names[k], "ps_5_0"))) { r11_fail("a post shader", E_FAIL); goto out; }
+			hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, outs[k]);
+			ID3D10Blob_Release(b);
+			if (FAILED(hr)) { r11_fail("a post shader", hr); goto out; }
+		}
+	}
 
 	memset(&bd, 0, sizeof bd);
 	bd.Usage = D3D11_USAGE_DYNAMIC;
@@ -356,6 +476,8 @@ static int r11_init(void)
 	bd.ByteWidth = sizeof(struct r11_consts);
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cb);
+	bd.ByteWidth = 64;
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cbp);
 	if (FAILED(hr)) { r11_fail("the buffers", hr); goto out; }
 	R.vbpos = R11_VB_BYTES;			/* the first draw starts a fresh buffer */
 	R.ibpos = R11_IB_BYTES;
@@ -440,6 +562,13 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 		R.msaa = cfg_int("d3d11", "msaa", 4);
 		if (R.msaa < 1) R.msaa = 1;
 		R.aniso = cfg_int("d3d11", "anisotropic", 16);
+		{
+			char v[32];
+			R.ssao = cfg_int("d3d11", "ssao", 1);
+			cfg_str("d3d11", "ssao_radius", "3.0", v, sizeof v); R.ao_radius = (float)atof(v);
+			cfg_str("d3d11", "ssao_strength", "1.5", v, sizeof v); R.ao_strength = (float)atof(v);
+			cfg_str("d3d11", "sharpen", "0", v, sizeof v); R.sharpen = (float)atof(v);
+		}
 		R.hwnd = d->hwnd;
 		if (!r11_init()) return;
 	}
@@ -645,11 +774,13 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 static ID3D11BlendState *r11_blend(void)
 {
 	DWORD on = R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] != 0, src = R.rs[D3DRENDERSTATE_SRCBLEND], dst = R.rs[D3DRENDERSTATE_DESTBLEND];
+	DWORD zw = R.rs[D3DRENDERSTATE_ZENABLE] && R.rs[D3DRENDERSTATE_ZWRITEENABLE];
 	DWORD key = on << 16 | src << 8 | dst;
 	D3D11_BLEND_DESC bd;
 	int i;
 
 	if (!on) key = 0;
+	key |= zw << 20;
 	for (i = 0; i < R.nblend; i++)
 		if (R.blend[i].key == key) return R.blend[i].o;
 	if (R.nblend == 64) return R.blend[0].o;
@@ -666,6 +797,15 @@ static ID3D11BlendState *r11_blend(void)
 	bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ZERO;
 	bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 	bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+	bd.IndependentBlendEnable = TRUE;
+	/* the distance: written where the depth is, blended by the pixel's
+	 * alpha when the colour is blended - GameOS draws much of its solid
+	 * geometry with blending on */
+	bd.RenderTarget[1].BlendEnable = on;
+	bd.RenderTarget[1].SrcBlend = bd.RenderTarget[1].SrcBlendAlpha = on ? D3D11_BLEND_SRC_ALPHA : D3D11_BLEND_ONE;
+	bd.RenderTarget[1].DestBlend = bd.RenderTarget[1].DestBlendAlpha = on ? D3D11_BLEND_INV_SRC_ALPHA : D3D11_BLEND_ZERO;
+	bd.RenderTarget[1].BlendOp = bd.RenderTarget[1].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+	bd.RenderTarget[1].RenderTargetWriteMask = zw ? D3D11_COLOR_WRITE_ENABLE_RED : 0;
 	R.blend[R.nblend].key = key;
 	if (FAILED(ID3D11Device_CreateBlendState(R.dev, &bd, &R.blend[R.nblend].o))) return NULL;
 	return R.blend[R.nblend++].o;
@@ -780,7 +920,8 @@ static void r11_bind_targets(void)
 	v.Height = (float)R.rh;
 	v.MinDepth = 0;
 	v.MaxDepth = 1;
-	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.rtv, R.dsv);
+	ID3D11RenderTargetView *rtv[2] = { R.rtv, R.rtv2 };
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 2, rtv, R.dsv);
 	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
 }
 
@@ -800,9 +941,14 @@ static void r11_clear(void *dev7, DWORD n, LPD3DRECT rects, DWORD flags, D3DCOLO
 			r[i].left = rects[i].x1 * R.scale; r[i].top = rects[i].y1 * R.scale;
 			r[i].right = rects[i].x2 * R.scale; r[i].bottom = rects[i].y2 * R.scale;
 		}
+		float zero[4] = { 0, 0, 0, 0 };
 		ID3D11DeviceContext1_ClearView(R.ctx1, (ID3D11View *)R.rtv, c, r, k);
-	} else if (flags & D3DCLEAR_TARGET)
+		ID3D11DeviceContext1_ClearView(R.ctx1, (ID3D11View *)R.rtv2, zero, r, k);
+	} else if (flags & D3DCLEAR_TARGET) {
+		float zero[4] = { 0, 0, 0, 0 };
 		ID3D11DeviceContext_ClearRenderTargetView(R.ctx, R.rtv, c);
+		ID3D11DeviceContext_ClearRenderTargetView(R.ctx, R.rtv2, zero);
+	}
 	if (flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL))	/* a part of it: all of it (GameOS clears it whole) */
 		ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.dsv,
 			((flags & D3DCLEAR_ZBUFFER) ? D3D11_CLEAR_DEPTH : 0) | ((flags & D3DCLEAR_STENCIL) ? D3D11_CLEAR_STENCIL : 0),
@@ -989,7 +1135,6 @@ static int r11_present(struct dev *d)
 	ID3D11Texture2D *bb = NULL;
 	ID3D11RenderTargetView *bbv = NULL;
 	D3D11_VIEWPORT v;
-	ID3D11ShaderResourceView *none = NULL;
 
 	if (!R.active || !R.dev7 || d != R.d || !R.scene_drawn) return 0;
 	R.scene_drawn = 0;
@@ -1000,22 +1145,64 @@ static int r11_present(struct dev *d)
 	hr = IDXGISwapChain1_GetBuffer(R.sc, 0, &IID_ID3D11Texture2D, (void **)&bb);
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)bb, NULL, &bbv);
 	if (FAILED(hr)) { if (bb) ID3D11Texture2D_Release(bb); r11_fail("the swap chain's buffer", hr); return 0; }
-	/* down to the window's size (a filtered step when drawn larger) */
-	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.w; v.Height = (float)R.h; v.MinDepth = 0; v.MaxDepth = 1;
-	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &bbv, NULL);
-	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
-	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
-	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
-	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, NULL, 0);
-	ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
-	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_blit, NULL, 0);
-	ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_blit, NULL, 0);
-	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.resolved_srv);
-	ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.blit_sampler);
-	ID3D11DeviceContext_Draw(R.ctx, 3, 0);
-	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &none);
+	/* The occlusion and the composite, at the window's size. */
+	{
+		ID3D11ShaderResourceView *depth = R.msaa > 1 ? R.dres_srv : R.rt2_srv, *nul[5] = { NULL, NULL, NULL, NULL, NULL };
+		D3D11_MAPPED_SUBRESOURCE m;
+		float fov = g_cam_fov > 0.1f && g_cam_fov < 3.0f ? g_cam_fov : 1.3f, fx = 1.0f / tanf(fov * 0.5f);
+		float cp[16];
+
+		ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+		ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+		ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, NULL, 0);
+		ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
+		ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_blit, NULL, 0);
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 5, nul);
+		memset(cp, 0, sizeof cp);
+		cp[0] = fx; cp[1] = fx * R.w / R.h; cp[2] = (float)R.scale; cp[3] = (float)R.scale;
+		cp[4] = (float)R.w; cp[5] = (float)R.h; cp[6] = 1.0f / R.w; cp[7] = 1.0f / R.h;
+		cp[8] = R.ao_radius; cp[9] = R.ao_strength; cp[10] = R.ssao ? 1.0f : 0.0f; cp[11] = R.sharpen;
+		cp[12] = (float)(R.frame & 255);
+		cp[13] = (float)cfg_int("d3d11", "ssao_debug", 0);
+		if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbp, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+			memcpy(m.pData, cp, sizeof cp);
+			ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cbp, 0);
+		}
+		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 1, 1, &R.cbp);
+		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.blit_sampler);
+		if (R.ssao && R.msaa > 1) {		/* sample 0 of each pixel: its distance */
+			v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.rw; v.Height = (float)R.rh; v.MinDepth = 0; v.MaxDepth = 1;
+			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.dres_rtv, NULL);
+			ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_dres, NULL, 0);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 4, 1, &R.rt2_srv);
+			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 4, 1, nul);
+		}
+		v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.w; v.Height = (float)R.h; v.MinDepth = 0; v.MaxDepth = 1;
+		ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+		if (R.ssao) {
+			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.ao_rtv, NULL);
+			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_ao, NULL, 0);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
+			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+		}
+		ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &bbv, NULL);
+		ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_post, NULL, 0);
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.resolved_srv);
+		if (R.ssao) {
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 3, 1, &R.ao_srv);
+		}
+		ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 5, nul);
+	}
 	ID3D11RenderTargetView_Release(bbv);
+	if (R.snap_post) {
+		R.snap_post = 0;
+		r11_save(bb, d, "post");
+	}
 	ID3D11Texture2D_Release(bb);
 	hr = IDXGISwapChain1_Present(R.sc, 0, 0);
 	if (FAILED(hr)) { r11_fail("Present", hr); return 0; }
@@ -1029,8 +1216,8 @@ static int r11_present(struct dev *d)
 	return 1;
 }
 
-/* A snapshot: this frame as we drew it, at our size, beside the shim's. */
-static void r11_snapshot(struct dev *d)
+/* A texture of ours into a BMP beside the shim's snapshots. */
+static void r11_save(ID3D11Texture2D *src, struct dev *d, const char *what)
 {
 	D3D11_TEXTURE2D_DESC td;
 	D3D11_MAPPED_SUBRESOURCE m;
@@ -1039,22 +1226,18 @@ static void r11_snapshot(struct dev *d)
 	char path[MAX_PATH];
 	UINT y;
 
-	if (!R.active || !R.dev7 || d != R.d || !R.scene_drawn) return;
-	if (R.msaa > 1)
-		ID3D11DeviceContext_ResolveSubresource(R.ctx, (ID3D11Resource *)R.resolved, 0, (ID3D11Resource *)R.rt, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
-	else
-		ID3D11DeviceContext_CopyResource(R.ctx, (ID3D11Resource *)R.resolved, (ID3D11Resource *)R.rt);
-	ID3D11Texture2D_GetDesc(R.resolved, &td);
+	ID3D11Texture2D_GetDesc(src, &td);
 	td.Usage = D3D11_USAGE_STAGING;
 	td.BindFlags = 0;
 	td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+	td.MiscFlags = 0;
 	if (FAILED(ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &st))) return;
-	ID3D11DeviceContext_CopyResource(R.ctx, (ID3D11Resource *)st, (ID3D11Resource *)R.resolved);
+	ID3D11DeviceContext_CopyResource(R.ctx, (ID3D11Resource *)st, (ID3D11Resource *)src);
 	if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
 		rgb = malloc((size_t)td.Width * td.Height * 4);
 		if (rgb) {
 			for (y = 0; y < td.Height; y++) memcpy(rgb + y * td.Width, (char *)m.pData + y * m.RowPitch, td.Width * 4);
-			snprintf(path, sizeof path, "%ssnap-%s%s%d-%05u-d3d11.bmp", g_dir, g_tag, KIND[d->kind], d->serial, d->frames + 1);
+			snprintf(path, sizeof path, "%ssnap-%s%s%d-%05u-%s.bmp", g_dir, g_tag, KIND[d->kind], d->serial, d->frames + 1, what);
 			write_bmp(path, rgb, td.Width, td.Height);
 			say("snapshot %s", path);
 			free(rgb);
@@ -1062,6 +1245,19 @@ static void r11_snapshot(struct dev *d)
 		ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)st, 0);
 	}
 	ID3D11Texture2D_Release(st);
+}
+
+/* A snapshot: this frame as we drew it (before the occlusion), at our size,
+ * beside the shim's; the next frame presented is saved whole. */
+static void r11_snapshot(struct dev *d)
+{
+	if (!R.active || !R.dev7 || d != R.d || !R.scene_drawn) return;
+	if (R.msaa > 1)
+		ID3D11DeviceContext_ResolveSubresource(R.ctx, (ID3D11Resource *)R.resolved, 0, (ID3D11Resource *)R.rt, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
+	else
+		ID3D11DeviceContext_CopyResource(R.ctx, (ID3D11Resource *)R.resolved, (ID3D11Resource *)R.rt);
+	r11_save(R.resolved, d, "d3d11");
+	R.snap_post = 1;
 }
 
 /* Whether the Direct3D 7 device should draw too. */
