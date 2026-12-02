@@ -186,6 +186,7 @@ static int g_ngos_tex;
 static struct { DWORD handle; void *gos; } g_mlr_tex[MLR_NTEX];
 static int g_nmlr_tex;
 static char *g_mlr_tscan;		/* the scan's place; NULL: not scanning */
+static const DWORD *g_mlr_pool;		/* MLRTexturePool (vtable 0x6F8994): +0x1C capacity, +0x20 count, its textures inline from +0x28 (entry handle >> 3) */
 static DWORD g_mlr_tscan_at;
 
 static LPDIRECTDRAWSURFACE7 __fastcall mlr_GosTexSurface(void *tex, void *edx)
@@ -213,6 +214,28 @@ static void mlr_tex_install(void)
 	else say("mlr: GameOS's texture lookup is not where this build has it");
 }
 
+/* All MLRTextures, from their pool's array. */
+static void mlr_pool_refresh(void)
+{
+	const DWORD *arr;
+	DWORD cap, i;
+	if (!mlr_readable(g_mlr_pool, 0x30) || g_mlr_pool[0] != 0x6F8994) { g_mlr_pool = NULL; return; }
+	cap = g_mlr_pool[7];
+	arr = g_mlr_pool + 10;			/* inline: entry handle >> 3 */
+	if (cap > 0x4000 || !mlr_readable(arr, cap * 4)) return;
+	for (i = 0; i < cap; i++) {
+		const DWORD *q = (const DWORD *)arr[i], *img;
+		int k;
+		if (!q || !mlr_readable(q, 0x30) || q[0] != MLR_TEXTURE_VT) continue;
+		img = (const DWORD *)q[11];
+		if ((q[7] & 7) != 1 || !mlr_readable(img, 0x20) || img[0] != 0x6F8B7C) continue;
+		for (k = 0; k < g_nmlr_tex && g_mlr_tex[k].handle != q[7]; k++) ;
+		if (k == g_nmlr_tex) { if (g_nmlr_tex == MLR_NTEX) continue; g_nmlr_tex++; }
+		g_mlr_tex[k].handle = q[7];
+		g_mlr_tex[k].gos = (void *)img[7];
+	}
+}
+
 /* A slice of the MLRTexture scan (8 MB, stopping inside a region if need
  * be); call once a frame. */
 static void mlr_tex_scan(void)
@@ -220,6 +243,8 @@ static void mlr_tex_scan(void)
 	MEMORY_BASIC_INFORMATION mi;
 	size_t budget = 8u << 20;
 	static int told;
+	static DWORD said;
+	if (g_mlr_tscan && GetTickCount() - said > 2000) { said = GetTickCount(); say("mlr: texture scan at %p", (void *)g_mlr_tscan); }
 	while (g_mlr_tscan && budget && (ULONG_PTR)g_mlr_tscan < 0x7FFF0000 && VirtualQuery(g_mlr_tscan, &mi, sizeof mi) == sizeof mi) {
 		char *end = (char *)mi.BaseAddress + mi.RegionSize;
 		if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
@@ -232,6 +257,23 @@ static void mlr_tex_scan(void)
 					int k, ok = (q[7] & 7) == 1 && mlr_readable(img, 0x20) && img[0] == 0x6F8B7C;
 					if (told < 6) { told++; say("mlr: MLRTexture at %p: handle %lX, image %p (%s)", (void *)q, (unsigned long)q[7], (void *)img, ok ? "taken" : "not"); }
 					if (!ok) continue;
+					if (mlr_readable((const void *)q[12], 0x30) && *(const DWORD *)q[12] == 0x6F8994) {
+						g_mlr_pool = (const DWORD *)q[12];
+						mlr_pool_refresh();
+						say("mlr: MLR's texture pool at %p: %d textures", (void *)g_mlr_pool, g_nmlr_tex);
+						{
+							const DWORD *pp = g_mlr_pool, *ar = (const DWORD *)pp[10];
+							char line[400];
+							int len = 0, j;
+							for (j = 0; j < 14; j++) len += snprintf(line + len, sizeof line - len, " %08lX", (unsigned long)pp[j]);
+							say("mlr: pool:%s", line);
+							len = 0;
+							if (mlr_readable(ar, 64)) for (j = 0; j < 16; j++) len += snprintf(line + len, sizeof line - len, " %08lX", (unsigned long)ar[j]);
+							say("mlr: pool[10] %p:%s", (void *)ar, line);
+						}
+						g_mlr_tscan = NULL;
+						return;
+					}
 					for (k = 0; k < g_nmlr_tex && g_mlr_tex[k].handle != q[7]; k++) ;
 					if (k == g_nmlr_tex) { if (g_nmlr_tex == MLR_NTEX) continue; g_nmlr_tex++; }
 					g_mlr_tex[k].handle = q[7];
@@ -262,7 +304,10 @@ static LPDIRECTDRAWSURFACE7 mlr_prim_surface(void *prim)
 	for (k = 0; k < g_nmlr_tex; k++)
 		if (g_mlr_tex[k].handle == h) { gos = g_mlr_tex[k].gos; break; }
 	if (!gos) {
-		if (!g_mlr_tscan && GetTickCount() - g_mlr_tscan_at > 30000) {	/* a new texture: look again, now and then */
+		if (g_mlr_pool && GetTickCount() - g_mlr_tscan_at > 1000) {	/* a new texture: its pool again */
+			g_mlr_tscan_at = GetTickCount();
+			mlr_pool_refresh();
+		} else if (!g_mlr_pool && !g_mlr_tscan && GetTickCount() - g_mlr_tscan_at > 60000) {
 			g_mlr_tscan_at = GetTickCount();
 			g_mlr_tscan = (char *)0x10000;
 		}

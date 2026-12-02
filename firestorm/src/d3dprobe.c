@@ -148,6 +148,19 @@ static HRESULT WINAPI pr_DrawIndexedPrimitive(void *dev, D3DPRIMITIVETYPE t, DWO
 	pr_add(g_prcallers, &g_nprcallers, PR_KEYS, (DWORD)__builtin_return_address(0), 26, 1);
 	if (p) { pr_add(p->draws, &p->ndraws, PR_KEYS, 26u << 24 | (DWORD)t << 16 | (fvf & 0xFFFF), fvf, ni); pr_vertices(p, fvf, v, n); }
 	PR_LEAVE;
+	if (p && p->frames > 600 && p->frames < 602) {	/* research: who draws, in a mission (the saved-EBP chain) */
+		static int told;
+		DWORD *fp = (DWORD *)__builtin_frame_address(0), k;
+		char line[256];
+		int len = 0;
+		for (k = 0; k < 12 && fp && len < 230; k++) {
+			DWORD *next = (DWORD *)fp[0];
+			len += snprintf(line + len, sizeof line - len, " %08lX", (unsigned long)fp[1]);
+			if (next <= fp || next > fp + 0x10000) break;
+			fp = next;
+		}
+		if (told++ < 400) say("probe: DIP %lu from%s", (unsigned long)ni, line);
+	}
 	r11_draw(dev, t, fvf, v, n, ix, ni);
 	if (!r11_d3d7_draws(dev)) return D3D_OK;
 	{ HRESULT hr_ = ((PrDIP_t)PR_ORIG(26))(dev, t, fvf, v, n, ix, ni, fl); pr_after(dev); return hr_; }
