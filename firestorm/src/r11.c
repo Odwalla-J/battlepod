@@ -1249,6 +1249,7 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
  * scanning the game's memory a slice a frame; its lightToWorld is at +0x18 (after the vtable, a word, the intensity and the colour)
  * (a column-major LinearMatrix4D), the light shining along its Z axis. */
 #define SUN_VTABLE 0x6F853C
+#define SHADOW_LIGHT_VTABLE 0x6F6CE4	/* MLRShadowLight: a mech's shadow, from the same sun (maps without an infinite light) */
 
 static int r11_readable(const void *p, size_t n)
 {
@@ -1263,7 +1264,7 @@ static int r11_sun_ok(const DWORD *o)
 	const float *m = (const float *)o + 6;
 	if (!r11_readable(o, 72)) return 0;
 	float zx = m[2], zy = m[6], zz = m[10], l = zx * zx + zy * zy + zz * zz;
-	return o[0] == SUN_VTABLE && l > 0.98f && l < 1.02f;
+	return (o[0] == SUN_VTABLE || o[0] == SHADOW_LIGHT_VTABLE) && l > 0.98f && l < 1.02f;
 }
 
 static void r11_sun_scan(void)
@@ -1272,17 +1273,19 @@ static void r11_sun_scan(void)
 	size_t done = 0;
 
 	if (!R.sun_on || (R.sun_obj && r11_sun_ok(R.sun_obj))) return;
+	if (R.sun_obj) { R.sun_obj = NULL; R.sun_scanning = 0; }	/* gone (a mech's shadow light, the mech dead): look again */
 	if (!R.sun_scanning) { R.sun_scanning = 1; R.sun_scan = (char *)0x10000; R.sun_obj = NULL; }
 	if (!R.sun_scan) return;
 	while (done < (24u << 20) && (ULONG_PTR)R.sun_scan < 0x7FFF0000 && VirtualQuery(R.sun_scan, &mi, sizeof mi) == sizeof mi) {
 		if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
 			DWORD *q = (DWORD *)mi.BaseAddress, *e = (DWORD *)((char *)mi.BaseAddress + mi.RegionSize);
 			for (; q + 16 <= e; q++)
-				if (*q == SUN_VTABLE && r11_sun_ok(q)) {
+				if ((*q == SUN_VTABLE || *q == SHADOW_LIGHT_VTABLE) && r11_sun_ok(q)) {
 					const float *m = (const float *)q + 6;
 					R.sun_obj = q;
 					R.sun_scan = NULL;
-					say("d3d11: the sun at %p, shining along %.3f %.3f %.3f", (void *)q, m[2], m[6], m[10]);
+					say("d3d11: the sun (%s) at %p, shining along %.3f %.3f %.3f",
+					    *q == SUN_VTABLE ? "MLR's infinite light" : "a shadow light", (void *)q, m[2], m[6], m[10]);
 					return;
 				}
 			done += mi.RegionSize;
@@ -1470,6 +1473,13 @@ static int r11_present(struct dev *d)
 	}
 	if (GetTickCount() - R.tick > 10000) {
 		R.tick = GetTickCount();
+		{
+			MEMORYSTATUSEX ms;
+			ms.dwLength = sizeof ms;
+			if (GlobalMemoryStatusEx(&ms))
+				say("d3d11: the game's address space: %lu MB used of %lu MB",
+				    (unsigned long)((ms.ullTotalVirtual - ms.ullAvailVirtual) >> 20), (unsigned long)(ms.ullTotalVirtual >> 20));
+		}
 		say("d3d11: frame %lu: %lu draws, %lu triangles a frame; %d textures, %lu uploads so far",
 		    (unsigned long)R.frame, (unsigned long)(R.draws / (R.frame ? R.frame : 1)),
 		    (unsigned long)(R.tris / (R.frame ? R.frame : 1)), R.ntx, (unsigned long)R.uploads);
@@ -1508,17 +1518,27 @@ static void r11_save(ID3D11Texture2D *src, struct dev *d, const char *what)
 	ID3D11Texture2D_Release(st);
 }
 
-/* A snapshot: this frame as we drew it (before the occlusion), at our size,
- * beside the shim's; the next frame presented is saved whole. */
-static void r11_snapshot(struct dev *d)
+/* A snapshot. With Direct3D 7 drawing too ([d3d11] d3d7_draws = 1): this
+ * frame as we drew it (before the occlusion), beside the shim's of Direct3D
+ * 7's picture, and 1 - the shim then reads that back. Otherwise only the
+ * picture as presented is saved, from the next frame, and 0: the frame is
+ * presented as usual (reading back Direct3D 7's empty picture and drawing it
+ * into the window over the swap chain is no use, and costs memory). */
+static int r11_snapshot(struct dev *d)
 {
-	if (!R.active || !R.dev7 || d != R.d || !R.scene_drawn) return;
+	if (!R.active || !R.dev7 || d != R.d || !R.scene_drawn) return 0;
+	if (!R.d3d7_draws) {
+		d->snapped = g_snapreq;
+		R.snap_post = 1;
+		return 0;
+	}
 	if (R.msaa > 1)
 		ID3D11DeviceContext_ResolveSubresource(R.ctx, (ID3D11Resource *)R.resolved, 0, (ID3D11Resource *)R.rt, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
 	else
 		ID3D11DeviceContext_CopyResource(R.ctx, (ID3D11Resource *)R.resolved, (ID3D11Resource *)R.rt);
 	r11_save(R.resolved, d, "d3d11");
 	R.snap_post = 1;
+	return 1;
 }
 
 /* Whether the Direct3D 7 device should draw too. */
