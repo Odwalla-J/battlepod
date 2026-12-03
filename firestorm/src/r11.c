@@ -133,6 +133,7 @@ static struct {
 	int mlr_replace;		/* [d3d11] mlr_replace: MLR's opaque draws made by us, in world space */
 	int mlr_lights;			/* [d3d11] mlr_lights: MLR's own light colours (else a fixed 0.6 + 0.5 N.L) */
 	int mlr_upto;			/* the shapes drawn so far this frame */
+	int mlr_in_runs, mlr_in_tris, mlr_in_notex;	/* drawn into the scene this frame */
 	ID3D11PixelShader *ps_mlr_in;
 	ID3D11Buffer *cbf;		/* its fog: colour; a, b (fog = a + b * distance), on */
 	double fs[5];			/* the fog's fit this frame: n, sum z, sum f, sum zz, sum zf */
@@ -949,6 +950,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			if (cfg_int("d3d11", "mlr_shadows", 0)) mlr_install();
 			R.mlr_debug = cfg_int("d3d11", "mlr_debug", 0) && g_mlr_on;
 			R.mlr_shadows = cfg_int("d3d11", "mlr_shadows", 0) && g_mlr_on;
+			g_mlr_keep_on = R.mlr_shadows && cfg_int("d3d11", "mlr_keep", 1);
 			R.mlr_gbuffer = cfg_int("d3d11", "mlr_gbuffer", 0);
 			R.mlr_hide = cfg_int("d3d11", "mlr_hide", 0);
 			R.mlr_replace = cfg_int("d3d11", "mlr_replace", 0);
@@ -1661,23 +1663,10 @@ static int r11_sun_view(float *out)
 /* The shadow map from MLR's meshes: every triangle of every shape drawn this
  * frame, shape -> world -> camera (view) -> the map, on the CPU; drawn
  * depth-only. The shadow pass's state is set. 1 if drawn. */
-static int r11_mlr_shadow(const float *rows)
+static UINT r11_mlr_shadow_shape(void *shape, const float *M, const float *c, const float *rows, float *out, UINT n, UINT max)
 {
-	const float *c;
-	D3D11_MAPPED_SUBRESOURCE m;
-	float *out;
-	UINT n = 0, max = 600000, stride = 16, off = 0;
-	int i, k, t;
-	static DWORD told;
-
-	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return 0;
-	c = (const float *)g_cam_obj + 32;
-	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
-	out = m.pData;
-	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++) {
-		const float *M = g_mlr_shapes[i].m;
-		void **prims;
-		int np = mlr_shape_prims(g_mlr_shapes[i].shape, &prims);
+	void **prims;
+	int np = mlr_shape_prims(shape, &prims), k, t;
 		for (k = 0; k < np && n + 3 <= max; k++) {
 			const float *pv;
 			const BYTE *ix;
@@ -1707,10 +1696,39 @@ static int r11_mlr_shadow(const float *rows)
 				n += 3;
 			}
 		}
+	return n;
+}
+
+static int r11_mlr_shadow(const float *rows)
+{
+	const float *c;
+	D3D11_MAPPED_SUBRESOURCE m;
+	float *out;
+	UINT n = 0, max = 600000, stride = 16, off = 0;
+	int i, j, kept = 0;
+	static DWORD told;
+
+	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return 0;
+	c = (const float *)g_cam_obj + 32;
+	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
+	out = m.pData;
+	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++)
+		n = r11_mlr_shadow_shape(g_mlr_shapes[i].shape, g_mlr_shapes[i].m, c, rows, out, n, max);
+	for (i = 0; g_mlr_keep_on && i < g_mlr_nkeep && n + 3 <= max; i++) {	/* out of view lately: casters still */
+		const float *M = g_mlr_keep[i].m;
+		float dx = M[3] - c[3], dy = M[7] - c[7], dz = M[11] - c[11];
+		if (dx * dx + dy * dy + dz * dz > (R.smap_range + 200.0f) * (R.smap_range + 200.0f)) continue;
+		for (j = 0; j < g_mlr_nshapes && g_mlr_shapes[j].shape != g_mlr_keep[i].shape; j++) ;
+		if (j < g_mlr_nshapes || !mlr_keep_ok(g_mlr_keep[i].shape)) continue;
+		n = r11_mlr_shadow_shape(g_mlr_keep[i].shape, M, c, rows, out, n, max);
+		kept++;
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlr_vb, 0);
 	R.mlr_tris = n / 3;
-	if (GetTickCount() - told > 10000) { told = GetTickCount(); say("mlr: the shadow map from %d shapes, %u triangles", g_mlr_nshapes, n / 3); }
+	if (GetTickCount() - told > 10000) {
+		told = GetTickCount();
+		say("mlr: the shadow map from %d shapes and %d kept ones (of %d), %u triangles", g_mlr_nshapes, kept, g_mlr_nkeep, n / 3);
+	}
 	if (!n) return 0;
 	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
 	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.mlr_vb, &stride, &off);
@@ -1937,7 +1955,8 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		}
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0);
-	if (GetTickCount() - told > 10000) {
+	if (gbuffer == 2) { R.mlr_in_runs += nrun; R.mlr_in_tris += n / 3; R.mlr_in_notex += notex; }
+	else if (GetTickCount() - told > 10000) {
 		told = GetTickCount();
 		say("mlr: %s: %d runs, %u triangles; %d primitives without a texture; %d MLR textures, %d GameOS ones",
 		    gbuffer == 2 ? "in the scene" : gbuffer ? "the G-buffer" : "drawn by us", nrun, n / 3, notex, g_nmlr_tex, g_ngos_tex);
@@ -2249,10 +2268,14 @@ static int r11_present(struct dev *d)
 			say("mlr: draws this frame: MLR's opaque %d (%d tris), blended %d (%d), no z-write %d (%d); others %d (%d)%s",
 			    R.mlr_n[0], R.mlr_t[0], R.mlr_n[1], R.mlr_t[1], R.mlr_n[2], R.mlr_t[2], R.mlr_n[3], R.mlr_t[3],
 			    R.mlr_hide ? " - MLR's left out" : "");
+			if (R.mlr_replace == 1)
+				say("mlr: drawn by us in the scene: %d runs, %d triangles; %d primitives without a texture; %d MLR textures, %d GameOS ones",
+				    R.mlr_in_runs, R.mlr_in_tris, R.mlr_in_notex, g_nmlr_tex, g_ngos_tex);
 		}
 		memset(R.mlr_n, 0, sizeof R.mlr_n);
 		memset(R.mlr_t, 0, sizeof R.mlr_t);
 		R.mlr_upto = 0;
+		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = 0;
 		if (R.fs[0] > 20) {
 			double den = R.fs[0] * R.fs[3] - R.fs[1] * R.fs[1];
 			if (den > 1e-6) {

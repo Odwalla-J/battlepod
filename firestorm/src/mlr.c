@@ -140,7 +140,68 @@ static int mlr_shape_prims(void *shape, void ***prims)
 	return n;
 }
 
-static void mlr_frame_done(void) { g_mlr_nshapes = 0; g_mlr_nok = 0; }
+/* Shapes seen lately: the game culls what is out of view before DrawShape,
+ * and the shadow map wants it still (a building behind the camera shades
+ * the ground ahead). Each with its matrix and the frame it was last seen;
+ * kept 1.5 s. A kept shape is used only while its primitives still have
+ * vtables met in live shapes (memory freed and reused fails that). */
+#define MLR_KEEP 1024
+#define MLR_KEEP_FRAMES 90
+static struct { void *shape; float m[12]; DWORD frame; } g_mlr_keep[MLR_KEEP];
+static int g_mlr_nkeep, g_mlr_keep_on;
+static DWORD g_mlr_frameno;
+static DWORD g_mlr_pvt[16];			/* primitive vtables met */
+static int g_mlr_npvt;
+
+static int mlr_shape_prims(void *shape, void ***prims);
+
+static int mlr_pvt_known(DWORD vt)
+{
+	int k;
+	for (k = 0; k < g_mlr_npvt; k++) if (g_mlr_pvt[k] == vt) return 1;
+	return 0;
+}
+
+static void mlr_keep_frame(void)
+{
+	int i, k;
+	g_mlr_frameno++;
+	for (i = 0; i < g_mlr_nshapes; i++) {
+		void **prims;
+		int np = mlr_shape_prims(g_mlr_shapes[i].shape, &prims);
+		for (k = 0; k < np && g_mlr_npvt < 16; k++) {
+			DWORD vt;
+			if (!mlr_readable(prims[k], 4)) continue;
+			vt = *(const DWORD *)prims[k];
+			if (!mlr_pvt_known(vt)) g_mlr_pvt[g_mlr_npvt++] = vt;
+		}
+		for (k = 0; k < g_mlr_nkeep && g_mlr_keep[k].shape != g_mlr_shapes[i].shape; k++) ;
+		if (k == g_mlr_nkeep) { if (g_mlr_nkeep == MLR_KEEP) continue; g_mlr_nkeep++; }
+		g_mlr_keep[k].shape = g_mlr_shapes[i].shape;
+		memcpy(g_mlr_keep[k].m, g_mlr_shapes[i].m, 48);
+		g_mlr_keep[k].frame = g_mlr_frameno;
+	}
+	for (k = 0; k < g_mlr_nkeep; )
+		if (g_mlr_frameno - g_mlr_keep[k].frame > MLR_KEEP_FRAMES) g_mlr_keep[k] = g_mlr_keep[--g_mlr_nkeep];
+		else k++;
+}
+
+/* A kept shape still sound: all its primitives of classes met live. */
+static int mlr_keep_ok(void *shape)
+{
+	void **prims;
+	int np = mlr_shape_prims(shape, &prims), k;
+	if (np <= 0) return 0;
+	for (k = 0; k < np; k++) if (!mlr_readable(prims[k], 4) || !mlr_pvt_known(*(const DWORD *)prims[k])) return 0;
+	return 1;
+}
+
+static void mlr_frame_done(void)
+{
+	if (g_mlr_keep_on) mlr_keep_frame();
+	g_mlr_nshapes = 0;
+	g_mlr_nok = 0;
+}
 
 /* Research: the first shape of a frame, raw, once. */
 static void mlr_dump_once(void)
