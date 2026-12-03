@@ -3727,6 +3727,9 @@ static int our_window_has_focus(void)
  *   snap                             snapshots of every display
  *   key XX / keydown XX / keyup XX   a key, by DirectInput scan code (hex)
  *   type TEXT                        type into the game
+ *   where                            the camera's place and heading, and the
+ *                                    nearest water seen ("where X Y Z yaw D
+ *                                    water SEEN WX WY WZ"; a test can drive)
  *   hello                            send me what the game tells the board,
  *                                    starting with every lamp as it stands
  *
@@ -3810,6 +3813,13 @@ static void ctl_poll(void)
 		else if (!strncmp(buf, "enter", 5)) fake_enter();
 		else if (sscanf(buf, "vkey %x", &id) == 1) fake_vkey(id);
 		else if (!strncmp(buf, "pointer off", 11)) fake_done();
+		else if (!strncmp(buf, "where", 5)) {	/* the camera: place, heading (degrees, 0 = +z, 90 = +x); the nearest water seen */
+			const float *c = r11_view();
+			if (!c) rio_tell("where none");
+			else rio_tell("where %.1f %.1f %.1f yaw %.1f water %d %.1f %.1f %.1f", c[3], c[7], c[11],
+				      atan2f(c[2], c[10]) * 57.29578f, R.wnear_at && GetTickCount() - R.wnear_at < 5000,
+				      R.wnear[0], R.wnear[1], R.wnear[2]);
+		}
 		else if (!strncmp(buf, "hello", 5)) {
 			int i;
 			rio_tell("rio ready");

@@ -16,7 +16,7 @@ static struct {
 	ID3D11ShaderResourceView *map_srv;
 	ID3D11DepthStencilView *mdsv;
 	ID3D11VertexShader *vs_map, *vs;
-	ID3D11PixelShader *ps_map, *ps;
+	ID3D11PixelShader *ps_map, *ps, *ps_water;
 	ID3D11Buffer *cb;
 	ID3D11RasterizerState *rs;
 	float mx, mz, half;		/* the map as drawn: its centre (world x, z) and half its size (m) */
@@ -56,6 +56,10 @@ static void r11_grass_init(void)
 	if (SUCCEEDED(h)) h = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b[2]), ID3D10Blob_GetBufferSize(b[2]), NULL, &GR.vs);
 	if (SUCCEEDED(h)) h = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b[3]), ID3D10Blob_GetBufferSize(b[3]), NULL, &GR.ps);
 	for (k = 0; k < 4; k++) if (b[k]) ID3D10Blob_Release(b[k]);
+	if (SUCCEEDED(h) && (b[0] = r11_compile("ps_gwater", "ps_5_0"))) {	/* the water, into the map: no blades */
+		if (FAILED(ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b[0]), ID3D10Blob_GetBufferSize(b[0]), NULL, &GR.ps_water))) GR.ps_water = NULL;
+		ID3D10Blob_Release(b[0]);
+	}
 
 	memset(&td, 0, sizeof td);
 	td.Width = td.Height = GRASS_MAP;
@@ -100,7 +104,7 @@ static void r11_grass_map(void)
 	D3D11_VIEWPORT vp;
 	float *out, mx, mz, H = GR.half, step = 2 * GR.half / GRASS_MAP;
 	float clear[4] = { 0, 0, 0, -1e9f };
-	UINT n = 0, max = 300000, stride = 36, off = 0;
+	UINT n = 0, max = 300000, stride = 36, off = 0, wfirst;
 	int i, k, t, nrun = 0;
 	static struct r11_run run[1024];
 	static DWORD told;
@@ -148,7 +152,7 @@ static void r11_grass_map(void)
 					wz = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11];
 					if (wx < lx) lx = wx; if (wx > hx) hx = wx; if (wz < lz) lz = wz; if (wz > hz) hz = wz;
 					q[e][0] = (wx - mx) / H; q[e][1] = (wz - mz) / H;
-					q[e][2] = 0.5f - wy / 8000.0f; q[e][3] = 1;	/* the highest ground wins */
+					q[e][2] = (c[7] - 1.0f - wy) / 8000.0f; q[e][3] = 1;	/* the highest ground below the camera wins (not a canopy or overhang over it) */
 					q[e][4] = (P[0] - tf[0]) * tu; q[e][5] = (P[2] - tf[1]) * tv;
 					q[e][6] = wy; q[e][7] = 0; q[e][8] = 0;	/* its height, through the "normal" */
 				}
@@ -163,6 +167,18 @@ static void r11_grass_map(void)
 			}
 		}
 	}
+	wfirst = n;
+	for (i = 0; i < g_nwtri && n + 3 <= max; i++) {	/* the frame's water: above the ground there, no blades */
+		int e;
+		for (e = 0; e < 3; e++) {
+			float *o = out + (n + e) * 9;
+			o[0] = (g_wtri[i][e][0] - mx) / H; o[1] = (g_wtri[i][e][2] - mz) / H;
+			o[2] = (c[7] - 1.0f - g_wtri[i][e][1]) / 8000.0f; o[3] = 1;
+			o[4] = o[5] = 0; o[6] = g_wtri[i][e][1]; o[7] = o[8] = 0;
+		}
+		n += 3;
+	}
+	g_nwtri = 0;
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0);
 	if (!n) return;
 
@@ -185,6 +201,10 @@ static void r11_grass_map(void)
 		ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
 	}
 	{ ID3D11ShaderResourceView *nul = NULL; ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &nul); }
+	if (n > wfirst && GR.ps_water) {
+		ID3D11DeviceContext_PSSetShader(R.ctx, GR.ps_water, NULL, 0);
+		ID3D11DeviceContext_Draw(R.ctx, n - wfirst, wfirst);
+	}
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, NULL);	/* the map is read next frame */
 	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
 	GR.mx = mx; GR.mz = mz;
