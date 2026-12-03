@@ -128,7 +128,15 @@ static struct {
 	ID3D11DepthStencilView *mlr_dsv;
 	ID3D11SamplerState *smp_wrap;
 	ID3D11DepthStencilState *ds_less;
-	int mlr_gbuffer;		/* [d3d11] mlr_gbuffer: exact normals and distances for the passes */
+	int mlr_gbuffer;
+	int mlr_hide;			/* [d3d11] mlr_hide (research): MLR's own draws left out */
+	int mlr_replace;		/* [d3d11] mlr_replace: MLR's opaque draws made by us, in world space */
+	int mlr_upto;			/* the shapes drawn so far this frame */
+	ID3D11PixelShader *ps_mlr_in;
+	ID3D11Buffer *cbf;		/* its fog: colour; a, b (fog = a + b * distance), on */
+	double fs[5];			/* the fog's fit this frame: n, sum z, sum f, sum zz, sum zf */
+	float fog_a, fog_b;
+	int mlr_n[4], mlr_t[4];		/* MLR's draws this frame: [0] opaque, [1] blended, [2] no z-write, [3] not MLR's */		/* [d3d11] mlr_gbuffer: exact normals and distances for the passes */
 	ID3D11Texture2D *gb;
 	ID3D11RenderTargetView *gb_rtv;
 	ID3D11ShaderResourceView *gb_srv;
@@ -420,6 +428,17 @@ static const char R11_HLSL[] =
 "  clip(c.a - 0.3);\n"
 "  float l = 0.6 + 0.5 * saturate(dot(normalize(i.n), sun.xyz));\n"
 "  return float4(c.rgb * l, 1);\n"
+"}\n"
+/* MLR's opaque meshes into the scene itself ([d3d11] mlr_replace): both targets, fogged as the game's. */
+"cbuffer MF : register(b3) { float4 mf_fog; float4 mf_fp; };\n"
+"PO ps_mlr_in(MO i) {\n"
+"  PO o;\n"
+"  float4 c = MT.Sample(MS, i.t);\n"
+"  clip(c.a - 0.3);\n"
+"  float3 col = c.rgb * (0.6 + 0.5 * saturate(dot(normalize(i.n), sun.xyz)));\n"
+"  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
+"  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
+"  return o;\n"
 "}\n"
 /* The G-buffer: the view-space normal and distance, alpha-cut like the colour. */
 "float4 ps_gbuf(MO i) : SV_Target { clip(MT.Sample(MS, i.t).a - 0.3); return float4(normalize(i.n), i.vz); }\n";
@@ -805,7 +824,19 @@ static int r11_init(void)
 			if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.gb, NULL, &R.gb_rtv);
 			if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.gb, NULL, &R.gb_srv);
 		}
-		if (FAILED(h4)) { say("d3d11: no MLR drawing (%08lX)", (unsigned long)h4); R.mlr_draw = R.mlr_gbuffer = 0; }
+		if (SUCCEEDED(h4) && R.mlr_replace) {
+			D3D11_BUFFER_DESC fb;
+			ID3DBlob *bi = r11_compile("ps_mlr_in", "ps_5_0");
+			h4 = bi ? ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bi), ID3D10Blob_GetBufferSize(bi), NULL, &R.ps_mlr_in) : E_FAIL;
+			if (bi) ID3D10Blob_Release(bi);
+			memset(&fb, 0, sizeof fb);
+			fb.ByteWidth = 32;
+			fb.Usage = D3D11_USAGE_DYNAMIC;
+			fb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+			fb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+			if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateBuffer(R.dev, &fb, NULL, &R.cbf);
+		}
+		if (FAILED(h4)) { say("d3d11: no MLR drawing (%08lX)", (unsigned long)h4); R.mlr_draw = R.mlr_gbuffer = R.mlr_replace = 0; }
 		else { g_mlr_tscan = (char *)0x10000; g_mlr_tscan_at = GetTickCount(); }	/* find MLR's textures */
 	}
 
@@ -917,8 +948,13 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.mlr_debug = cfg_int("d3d11", "mlr_debug", 0) && g_mlr_on;
 			R.mlr_shadows = cfg_int("d3d11", "mlr_shadows", 0) && g_mlr_on;
 			R.mlr_gbuffer = cfg_int("d3d11", "mlr_gbuffer", 0);
+			R.mlr_hide = cfg_int("d3d11", "mlr_hide", 0);
+			R.mlr_replace = cfg_int("d3d11", "mlr_replace", 0);
+			if (R.mlr_replace) { mlr_install(); mlr_tex_install(); R.mlr_draw = g_mlr_on; }
+			if (R.mlr_hide || R.mlr_replace || cfg_int("d3d11", "mlr_sort", 0)) mlr_sort_install();
+			R.mlr_replace = R.mlr_replace && g_mlr_on && g_mlr_sd[0];
 			if (cfg_int("d3d11", "mlr_draw", 0) || R.mlr_gbuffer) { mlr_install(); mlr_tex_install(); }
-			R.mlr_draw = (cfg_int("d3d11", "mlr_draw", 0) || R.mlr_gbuffer) && g_mlr_on;
+			R.mlr_draw = (cfg_int("d3d11", "mlr_draw", 0) || R.mlr_gbuffer || R.mlr_replace) && g_mlr_on;
 			R.mlr_gbuffer = R.mlr_gbuffer && g_mlr_on;
 		}
 		R.hwnd = d->hwnd;
@@ -1461,6 +1497,8 @@ static WORD *r11_fan(const WORD *ix, DWORD n, DWORD *out_n)
 	return buf;
 }
 
+static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer);
+
 static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
 	D3D11_PRIMITIVE_TOPOLOGY topo;
@@ -1481,6 +1519,26 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	case D3DPT_TRIANGLESTRIP: topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP; break;
 	case D3DPT_TRIANGLEFAN: topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST; break;
 	default: return;
+	}
+	if (g_mlr_sd[0]) {
+		int kind = !g_mlr_drawing ? 3 : !R.rs[D3DRENDERSTATE_ZWRITEENABLE] ? 2 : R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] ? 1 : 0;
+		R.mlr_n[kind]++;
+		R.mlr_t[kind] += (ix ? ni : nv) / 3;
+		if (R.mlr_hide && kind < 3) return;
+		if (R.mlr_replace == 1 && kind == 0 && fvf == 0x1C4) {
+			const float *q = v;
+			DWORD j;
+			for (j = 0; j < nv && q[j * 8 + 3] < 0.25f; j++) ;	/* rhw: all beyond 4 m (not the cockpit) */
+			if (j == nv) {
+				for (j = 0; j < nv; j += 2) {		/* the fog: f = a + b * distance, fitted */
+					double z = 1.0 / (q[j * 8 + 3] > 1e-6f ? q[j * 8 + 3] : 1e-6f), f = (((const DWORD *)q)[j * 8 + 5] >> 24) / 255.0;
+					if (f <= 0.02 || f >= 0.98) continue;
+					R.fs[0] += 1; R.fs[1] += z; R.fs[2] += f; R.fs[3] += z * z; R.fs[4] += z * f;
+				}
+				if (g_mlr_nshapes > R.mlr_upto) r11_mlr_draw(NULL, 2);
+				return;
+			}
+		}
 	}
 	if (!r11_prepare()) return;
 	if ((base = r11_put_vertices(v, nv)) < 0) return;
@@ -1750,17 +1808,27 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	int i, k, t, nrun = 0, notex = 0;
 	static DWORD told;
 
+	int from = gbuffer == 2 ? R.mlr_upto : 0;
+	float zm = 5000.0f / 4999.5f, za = -0.5f * 5000.0f / 4999.5f;
+
 	mlr_tex_scan();
 	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return;
 	c = (const float *)g_cam_obj + 32;
+	if (gbuffer == 2) R.mlr_upto = g_mlr_nshapes;
+	if (g_mlr_clipper && mlr_readable(g_mlr_clipper, 0xB4)) {	/* MLR's own projection (0..1 clip space) */
+		const float *P = (const float *)((const BYTE *)g_mlr_clipper + 0x74);
+		if (P[14] == 1.0f && P[1] == 0.0f && P[0] > 0.1f && P[5] > 0.1f) { fx = 2 * P[0]; fy = 2 * P[5]; zm = P[10]; za = P[11]; }
+	}
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
 	out = m.pData;
-	for (i = 0; i < g_mlr_nshapes && n + 3 <= max && nrun < 4096; i++) {
-		const float *M = g_mlr_shapes[i].m;
+	for (i = from; i < g_mlr_nshapes && n + 3 <= max && nrun < 4096; i++) {
+		const float *M = g_mlr_shapes[i].m, *cc = g_mlr_shapes[i].clipper;
 		void **prims;
 		int np;
 		float dx = M[3] - c[3], dy = M[7] - c[7], dz = M[11] - c[11];
 		if (dx * dx + dy * dy + dz * dz < 4.0f) continue;	/* at the camera: the sky dome, the cockpit */
+		if (!cc || !mlr_readable(cc, 0x74) || fabsf(cc[20] - c[3]) > 0.5f || fabsf(cc[24] - c[7]) > 0.5f || fabsf(cc[28] - c[11]) > 0.5f)
+			continue;					/* another view's (its camera at clipper +0x44) */
 		np = mlr_shape_prims(g_mlr_shapes[i].shape, &prims);
 		for (k = 0; k < np && n + 3 <= max && nrun < 4096; k++) {
 			const float *pv, *uv;
@@ -1768,10 +1836,34 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			int nv, ni, nuv, first = n;
 			LPDIRECTDRAWSURFACE7 surf;
 			struct r11_tex *tex;
+			const float *tf = NULL;		/* a terrain patch's frame: min x, min z; its uv factors */
+			float tu = 0, tv = 0;
 			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
 			uv = *(const float **)((const BYTE *)prims[k] + 0x1C);
 			nuv = *(const int *)((const BYTE *)prims[k] + 0x20);
-			if (nuv < nv || !mlr_readable(uv, (size_t)nv * 8)) continue;
+			if (*(const DWORD *)prims[k] == MLR_TERRAIN2_VT && mlr_readable(prims[k], 0x188)) {
+				/* MLR_Terrain2 makes its uv from x and z: per depth a texture (+0xA8),
+				 * a frame (+0xC8: min x, min z, max x, max z) and factors (+0x148, +0x168);
+				 * the depth drawn is the one whose texture is in its state. */
+				const BYTE *tp = prims[k];
+				DWORD h = *(const DWORD *)(tp + 0x24) & 0xFFFF;
+				int d;
+				for (d = 0; d < 8 && (*(const DWORD *)(tp + 0xA8 + 4 * d) & 0xFFFF) != h; d++) ;
+				if (d == 8) {
+					static DWORD said;
+					if (GetTickCount() - said > 5000) {
+						const DWORD *tx = (const DWORD *)(tp + 0xA8);
+						said = GetTickCount();
+						say("mlr: a terrain patch drawn with %04lX, not one of its textures %lX %lX %lX %lX %lX %lX %lX %lX (state %08lX, 2nd %08lX)", (unsigned long)h,
+						    (unsigned long)tx[0], (unsigned long)tx[1], (unsigned long)tx[2], (unsigned long)tx[3], (unsigned long)tx[4],
+						    (unsigned long)tx[5], (unsigned long)tx[6], (unsigned long)tx[7], (unsigned long)*(const DWORD *)(tp + 0x24), (unsigned long)*(const DWORD *)(tp + 0x58));
+					}
+					continue;
+				}
+				tf = (const float *)(tp + 0xC8 + 16 * d);
+				tu = *(const float *)(tp + 0x148 + 4 * d);
+				tv = *(const float *)(tp + 0x168 + 4 * d);
+			} else if (nuv < nv || !mlr_readable(uv, (size_t)nv * 8)) continue;
 			if (!(surf = mlr_prim_surface(prims[k])) || !(tex = r11_texture(surf))) { notex++; continue; }
 			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
 				float q[3][9], vv[3][3], e1[3], e2[3], nn[3], l;
@@ -1787,10 +1879,11 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 					vv[e][0] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
 					vv[e][1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
 					vv[e][2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
-					if (vv[e][2] < 0.5f) break;
+					/* behind the camera too: the GPU clips the triangle (a big ground one must not go) */
 					q[e][0] = vv[e][0] * fx; q[e][1] = vv[e][1] * fy;
-					q[e][2] = (vv[e][2] - 0.5f) * 5000.0f / 4999.5f; q[e][3] = vv[e][2];
-					q[e][4] = uv[ix[t + e] * 2]; q[e][5] = uv[ix[t + e] * 2 + 1];
+					q[e][2] = zm * vv[e][2] + za; q[e][3] = vv[e][2];
+					if (tf) { q[e][4] = (P[0] - tf[0]) * tu; q[e][5] = (P[2] - tf[1]) * tv; }
+					else { q[e][4] = uv[ix[t + e] * 2]; q[e][5] = uv[ix[t + e] * 2 + 1]; }
 				}
 				if (e < 3) continue;
 				for (e = 0; e < 3; e++) { e1[e] = vv[1][e] - vv[0][e]; e2[e] = vv[2][e] - vv[0][e]; }
@@ -1809,7 +1902,39 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	if (GetTickCount() - told > 10000) {
 		told = GetTickCount();
 		say("mlr: %s: %d runs, %u triangles; %d primitives without a texture; %d MLR textures, %d GameOS ones",
-		    gbuffer ? "the G-buffer" : "drawn by us", nrun, n / 3, notex, g_nmlr_tex, g_ngos_tex);
+		    gbuffer == 2 ? "in the scene" : gbuffer ? "the G-buffer" : "drawn by us", nrun, n / 3, notex, g_nmlr_tex, g_ngos_tex);
+	}
+	if (gbuffer == 2) {				/* into the scene's targets, with the game's depth */
+		ID3D11Buffer *cbs[2] = { R.cbp, NULL };
+		D3D11_MAPPED_SUBRESOURCE fm;
+		if (!n) return;
+		if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbf, 0, D3D11_MAP_WRITE_DISCARD, 0, &fm))) {
+			DWORD fc = R.rs[D3DRENDERSTATE_FOGCOLOR];
+			float f[8] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
+				       R.fog_a, R.fog_b, R.fog_b < 0 ? 1.0f : 0.0f, 0 };
+			memcpy(fm.pData, f, sizeof f);
+			ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cbf, 0);
+		}
+		cbs[1] = R.cbf;
+		r11_bind_targets();
+		ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+		ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+		ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
+		ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_mlr);
+		ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.mlrd_vb, &stride, &off);
+		ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_mlr, NULL, 0);
+		ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_mlr_in, NULL, 0);
+		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 1, 1, &cbs[0]);
+		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 3, 1, &cbs[1]);
+		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.smp_wrap);
+		for (i = 0; i < nrun; i++) {
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
+			ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
+		}
+		R.scene_drawn = 1;
+		R.fresh = 0;
+		return;					/* the game's next draw sets its own state again */
 	}
 	ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.mlr_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
 	if (gbuffer) {
@@ -1822,6 +1947,21 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &bbv, R.mlr_dsv);
 	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
 	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+	if (R.mlr_replace == 2 && !gbuffer) {		/* compare: ours on the left half only */
+		static ID3D11RasterizerState *half;
+		D3D11_RECT sc = { 0, 0, R.w / 2, R.h };
+		if (!half) {
+			D3D11_RASTERIZER_DESC rd;
+			memset(&rd, 0, sizeof rd);
+			rd.FillMode = D3D11_FILL_SOLID;
+			rd.CullMode = D3D11_CULL_BACK;
+			rd.DepthClipEnable = TRUE;
+			rd.ScissorEnable = TRUE;
+			ID3D11Device_CreateRasterizerState(R.dev, &rd, &half);
+		}
+		ID3D11DeviceContext_RSSetState(R.ctx, half);
+		ID3D11DeviceContext_RSSetScissorRects(R.ctx, 1, &sc);
+	}
 	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
 	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
 	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_mlr);
@@ -2039,9 +2179,49 @@ static int r11_present(struct dev *d)
 	if (R.ibpos > R11_IB_BYTES / 2) R.ibpos = R11_IB_BYTES;
 	R.fresh = 1;			/* a start from the top here is not a wrap within a frame */
 	ID3D11RenderTargetView_Release(bbv);
-	if (R.mlr_draw && !R.mlr_gbuffer) r11_mlr_draw(bbv, 0);
+	if (R.mlr_draw && ((!R.mlr_gbuffer && !R.mlr_replace) || R.mlr_replace == 2)) r11_mlr_draw(bbv, 0);
 	if (R.mlr_debug) { mlr_dump_once(); mlr_dump_detail(); r11_mlr_debug(bbv); }
 	mlr_frame_done();
+	mlr_tex_sweep();
+	if (g_mlr_clipper && R.mlr_hide) {	/* research: the clipper, for its camera-to-clip matrix */
+		static int dumped;
+		if (++dumped == 600 && mlr_readable(g_mlr_clipper, 0x300)) {
+			const float *f = g_mlr_clipper;
+			const DWORD *d = g_mlr_clipper;
+			int j;
+			say("mlr: the clipper at %p, vtable %08lX", g_mlr_clipper, (unsigned long)d[0]);
+			for (j = 0; j < 0x300 / 4; j += 8)
+				say("mlr: clipper +%03X: %g %g %g %g %g %g %g %g", j * 4, f[j], f[j + 1], f[j + 2], f[j + 3], f[j + 4], f[j + 5], f[j + 6], f[j + 7]);
+		}
+	}
+	if (g_mlr_sd[0]) {
+		static DWORD told;
+		if (GetTickCount() - told > 10000) {
+			told = GetTickCount();
+			say("mlr: draws this frame: MLR's opaque %d (%d tris), blended %d (%d), no z-write %d (%d); others %d (%d)%s",
+			    R.mlr_n[0], R.mlr_t[0], R.mlr_n[1], R.mlr_t[1], R.mlr_n[2], R.mlr_t[2], R.mlr_n[3], R.mlr_t[3],
+			    R.mlr_hide ? " - MLR's left out" : "");
+		}
+		memset(R.mlr_n, 0, sizeof R.mlr_n);
+		memset(R.mlr_t, 0, sizeof R.mlr_t);
+		R.mlr_upto = 0;
+		if (R.fs[0] > 20) {
+			double den = R.fs[0] * R.fs[3] - R.fs[1] * R.fs[1];
+			if (den > 1e-6) {
+				double b = (R.fs[0] * R.fs[4] - R.fs[1] * R.fs[2]) / den, a = (R.fs[2] - b * R.fs[1]) / R.fs[0];
+				if (b < 0) { R.fog_a = (float)a; R.fog_b = (float)b; }
+			}
+		}
+		{
+			static DWORD fogtold;
+			if (R.mlr_replace && GetTickCount() - fogtold > 10000) {
+				fogtold = GetTickCount();
+				say("mlr: the fog: %.0f samples, f = %.3f %+.5f * distance (clear at %.0f m, full at %.0f m)", R.fs[0], R.fog_a, R.fog_b,
+				    R.fog_b < 0 ? (1 - R.fog_a) / R.fog_b : 0, R.fog_b < 0 ? -R.fog_a / R.fog_b : 0);
+			}
+		}
+		memset(R.fs, 0, sizeof R.fs);
+	}
 	if (R.snap_post) {
 		R.snap_post = 0;
 		r11_save(bb, d, "post");

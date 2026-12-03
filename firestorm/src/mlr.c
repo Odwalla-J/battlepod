@@ -12,12 +12,13 @@
  *            texture coordinates at +0x1C, indices at +0x48 - 8-bit, in
  *            triangle lists (MechCommander 2's were 16-bit).
  * The camera is the one the shim's SetPerspective hook sees (its
- * cameraToWorld at +0x80, the same layout; it looks along its -Z). */
+ * cameraToWorld at +0x80, the same layout; it looks along its +Z). */
 
 #define MLR_DRAWSHAPE 0x4CEC90
 #define MLR_SHAPES 2048
+#define MLR_TERRAIN2_VT 0x6F7544	/* MLR_Terrain2: the ground's patches */
 
-struct mlr_shape { void *shape; float m[12]; };
+struct mlr_shape { void *shape; float m[12]; void *clipper; };
 static struct mlr_shape g_mlr_shapes[MLR_SHAPES];
 static int g_mlr_nshapes, g_mlr_on;
 static BYTE *g_mlr_tramp;			/* DrawShape's first 6 bytes, then a jump back */
@@ -47,11 +48,15 @@ static int mlr_readable(const void *p, size_t n)
 
 typedef void (__fastcall *DrawShape_t)(void *clipper, void *edx, DWORD *info);
 
+static void *g_mlr_clipper;		/* the main view's MLRClipper */
+
 static void __fastcall mlr_DrawShape(void *clipper, void *edx, DWORD *info)
 {
+	g_mlr_clipper = clipper;
 	if (g_mlr_nshapes < MLR_SHAPES && info && info[0] && info[8]) {
 		g_mlr_shapes[g_mlr_nshapes].shape = (void *)info[0];
 		memcpy(g_mlr_shapes[g_mlr_nshapes].m, (const void *)info[8], 48);
+		g_mlr_shapes[g_mlr_nshapes].clipper = clipper;
 		g_mlr_nshapes++;
 	}
 	((DrawShape_t)g_mlr_tramp)(clipper, 0, info);
@@ -78,6 +83,29 @@ static void mlr_install(void)
 	FlushInstructionCache(GetCurrentProcess(), f, 6);
 	g_mlr_on = 1;
 	say("mlr: MLRClipper::DrawShape hooked - the frame's shapes in world space");
+}
+
+/* MLR's sorted draws (SortData, vtable 0x764748: slot 0 triangles, 1 indexed,
+ * 2 points, 3 quads, 4 lines - each a call of GameOS's): wrapped so that the
+ * renderer knows which Direct3D draws are MLR's. */
+#define MLR_SORTDATA_VT 0x764748
+typedef void (__thiscall *mlr_sd_fn)(void *);
+static mlr_sd_fn g_mlr_sd[5];
+static int g_mlr_drawing;		/* inside one of MLR's sorted draws */
+#define MLR_SD(k) static void __fastcall mlr_sd##k(void *self, void *edx) { (void)edx; g_mlr_drawing = 1; g_mlr_sd[k](self); g_mlr_drawing = 0; }
+MLR_SD(0) MLR_SD(1) MLR_SD(2) MLR_SD(3) MLR_SD(4)
+
+static void mlr_sort_install(void)
+{
+	static void *mine[5] = { mlr_sd0, mlr_sd1, mlr_sd2, mlr_sd3, mlr_sd4 };
+	DWORD *vt = (DWORD *)MLR_SORTDATA_VT, old;
+	int k;
+	if (g_mlr_sd[0]) return;
+	if (vt[1] != 0x4CC7A0 || vt[3] != 0x4CC8C0) { say("mlr: SortData is not where this build has it"); return; }
+	VirtualProtect(vt, 20, PAGE_READWRITE, &old);
+	for (k = 0; k < 5; k++) { g_mlr_sd[k] = (mlr_sd_fn)vt[k]; vt[k] = (DWORD)mine[k]; }
+	VirtualProtect(vt, 20, old, &old);
+	say("mlr: MLR's sorted draws wrapped");
 }
 
 /* A primitive's vertices and indices, if they look sane. */
@@ -189,9 +217,26 @@ static char *g_mlr_tscan;		/* the scan's place; NULL: not scanning */
 static const DWORD *g_mlr_pool;		/* MLRTexturePool (vtable 0x6F8994): +0x1C capacity, +0x20 count, its textures inline from +0x28 (entry handle >> 3) */
 static DWORD g_mlr_tscan_at;
 
+static struct vtpatch g_r11sf[8];	/* r11.c's: the texture surfaces' vtables */
+static int g_nr11sf;
+
+/* A live DirectDraw texture surface: its vtable one of the texture ones (a
+ * destroyed surface's is gone - GameOS still hands those out while a mission
+ * ends). */
+static int mlr_live_surface(void *s)
+{
+	void **vt;
+	int i;
+	if (!s || !mlr_readable(s, 4)) return 0;
+	vt = *(void ***)s;
+	for (i = 0; i < g_nr11sf; i++)
+		if (g_r11sf[i].vt == vt) return 1;
+	return 0;
+}
+
 static LPDIRECTDRAWSURFACE7 __fastcall mlr_GosTexSurface(void *tex, void *edx)
 {
-	LPDIRECTDRAWSURFACE7 s = ((GosTexSurface_t)GOS_TEX_SURFACE)(tex, 0);
+	LPDIRECTDRAWSURFACE7 s = ((GosTexSurface_t)GOS_TEX_SURFACE)(tex, 0), keep = mlr_live_surface(s) ? s : NULL;
 	int i;
 	for (i = 0; i < g_ngos_tex && g_gos_tex[i].gos != tex; i++) ;
 	if (i == g_ngos_tex) {
@@ -199,8 +244,31 @@ static LPDIRECTDRAWSURFACE7 __fastcall mlr_GosTexSurface(void *tex, void *edx)
 		g_ngos_tex++;
 		g_gos_tex[i].gos = tex;
 	}
-	g_gos_tex[i].s = s;
+	if (g_gos_tex[i].s != keep) {		/* ours to hold: a cached surface must stay alive */
+		if (keep) IDirectDrawSurface7_AddRef(keep);
+		if (g_gos_tex[i].s) IDirectDrawSurface7_Release(g_gos_tex[i].s);
+		g_gos_tex[i].s = keep;
+	}
 	return s;
+}
+
+/* Every couple of seconds: the surfaces only we still hold (GameOS let them
+ * go) let go of too. */
+static void mlr_tex_sweep(void)
+{
+	static int frames;
+	int i;
+	if (++frames < 120) return;
+	frames = 0;
+	for (i = 0; i < g_ngos_tex; ) {
+		LPDIRECTDRAWSURFACE7 s = g_gos_tex[i].s;
+		ULONG c = 0;
+		if (s) { c = IDirectDrawSurface7_AddRef(s); IDirectDrawSurface7_Release(s); }
+		if (c <= 2) {
+			if (s) IDirectDrawSurface7_Release(s);
+			g_gos_tex[i] = g_gos_tex[--g_ngos_tex];
+		} else i++;
+	}
 }
 
 static void mlr_tex_install(void)

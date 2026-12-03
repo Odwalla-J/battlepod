@@ -5162,6 +5162,23 @@ static LONG CALLBACK on_fault(PEXCEPTION_POINTERS ep)
 	    er->ExceptionInformation[0] ? "write" : "read", er->ExceptionInformation[1]);
 	say("  eax %08lX ebx %08lX ecx %08lX edx %08lX", c->Eax, c->Ebx, c->Ecx, c->Edx);
 	say("  esi %08lX edi %08lX ebp %08lX esp %08lX", c->Esi, c->Edi, c->Ebp, c->Esp);
+	{	/* where: the module and offset of eip, and of the return addresses on the stack */
+		DWORD *st = (DWORD *)c->Esp;
+		char line[600];
+		int k, len = 0, found = 0;
+		for (k = -1; k < 256 && found < 10 && len < 520; k++) {
+			DWORD a = k < 0 ? c->Eip : (IsBadReadPtr(st + k, 4) ? 0 : st[k]);
+			HMODULE m = NULL;
+			char mod[MAX_PATH], *b;
+			if (a < 0x10000 || !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+							       GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)a, &m) || !m) continue;
+			if (!GetModuleFileNameA(m, mod, sizeof mod)) continue;
+			b = strrchr(mod, '\\');
+			len += snprintf(line + len, sizeof line - len, " %s+%lX", b ? b + 1 : mod, (unsigned long)(a - (DWORD)m));
+			found++;
+		}
+		say("  in:%s", found ? line : " ?");
+	}
 	/* Firestorm's display devices keep their IDirectDraw7 at this+8 (esi). */
 	if (!IsBadReadPtr((void *)c->Esi, 0x20)) {
 		DWORD *t = (DWORD *)c->Esi;
