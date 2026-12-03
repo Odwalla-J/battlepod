@@ -87,6 +87,7 @@ static void r11_grass_init(void)
 
 	if (FAILED(h)) { say("d3d11: no grass (%08lX)", (unsigned long)h); return; }
 	GR.ready = 1;
+	R.wl_want = 1;			/* the water's level, to keep blades out of it */
 	say("d3d11: grass within %.0f m, %dx%d cells of %.2f m, blades %.2f m tall; the ground's map %dx%d over %.0f m",
 	    GR.radius, GR.cells, GR.cells, GR.spacing, GR.height, GRASS_MAP, GRASS_MAP, 2 * GR.half);
 }
@@ -213,8 +214,8 @@ static void r11_grass_draw(void)
 	g = m.pData;
 	g[0] = c[3] - GR.cells / 2 * GR.spacing; g[1] = c[11] - GR.cells / 2 * GR.spacing; g[2] = GR.spacing; g[3] = (float)GR.cells;
 	g[4] = GR.mx; g[5] = GR.mz; g[6] = 1.0f / GR.half; g[7] = GRASS_MAP;
-	g[8] = c[0]; g[9] = c[4]; g[10] = c[8]; g[11] = 0;
-	g[12] = c[1]; g[13] = c[5]; g[14] = c[9]; g[15] = 0;
+	g[8] = c[0]; g[9] = c[4]; g[10] = c[8]; g[11] = R.wl;		/* the water's level near the camera, if any: no blades below it */
+	g[12] = c[1]; g[13] = c[5]; g[14] = c[9]; g[15] = R.wl_ok ? 1.0f : 0.0f;
 	g[16] = c[2]; g[17] = c[6]; g[18] = c[10]; g[19] = 0;
 	g[20] = c[3]; g[21] = c[7]; g[22] = c[11]; g[23] = (GetTickCount() % 600000) / 1000.0f;
 	g[24] = 2 * P[0]; g[25] = 2 * P[5]; g[26] = P[10]; g[27] = P[11];
@@ -223,7 +224,7 @@ static void r11_grass_draw(void)
 
 	ID3D11DeviceContext_RSSetState(R.ctx, GR.rs);
 	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
-	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.layer_stencil ? R.ds_ground : R.ds_less, 0);	/* blades are not the ground: no layers on them */
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R11_STENCIL ? R.ds_ground : R.ds_less, 0);	/* blades are not the ground: no layers on them */
 	ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
 	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	ID3D11DeviceContext_VSSetShader(R.ctx, GR.vs, NULL, 0);

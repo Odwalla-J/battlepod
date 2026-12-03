@@ -144,6 +144,7 @@ static struct {
 	int mlr_in_runs, mlr_in_tris, mlr_in_notex;
 	float layer_bias;		/* [d3d11] layer_bias / 1000 */
 	int layer_stencil, layer_now;	/* [d3d11] layer_stencil (replace mode, experimental, off); this draw is such a layer */
+	int terrain_depth, tdepth_now;	/* [d3d11] terrain_depth (replace mode, on): our ground takes the game's ground's depth; this draw is the game's ground */
 	int mlr_kept;			/* MLR's opaque draws left to the game: textures we did not draw with */	/* drawn into the scene this frame */
 	ID3D11Buffer *mlrf_vb;		/* the frame's in-scene vertices, copied as drawn: the G-buffer's */
 	struct r11_run { int first, n; ID3D11ShaderResourceView *srv; int ground; } frun[8192];
@@ -157,6 +158,12 @@ static struct {
 	ID3D11RenderTargetView *gb_rtv;
 	ID3D11ShaderResourceView *gb_srv;
 	ID3D11PixelShader *ps_gbuf;
+	ID3D11Texture2D *gd;		/* [d3d11] terrain_depth: our ground's view distance this frame (game size) */
+	ID3D11RenderTargetView *gd_rtv;
+	ID3D11ShaderResourceView *gd_srv;
+	ID3D11PixelShader *ps_gd;
+	int gd_fresh;			/* cleared this frame */
+	float gd_fx, gd_fy, gd_guard;	/* [d3d11] terrain_guard: metres (8; 0 none) */
 	ID3D11VertexShader *vs_dbg;
 	ID3D11PixelShader *ps_dbg;
 	ID3D11InputLayout *il_dbg;
@@ -181,6 +188,10 @@ static struct {
 	int water_on, wnow, w_ok, w_n;	/* [d3d11] water; this draw is water; the frame's view known; water draws this frame */
 	DWORD wframe;
 	float w_up[3], w_x[3], w_z[3], w_sun[3], w_col[3], w_fx, w_fy;
+	int wl_want, wl_ok, wl_next_ok;	/* the water's level near the camera (for grass): wanted; last frame's; this frame's */
+	float wl, wl_next;
+	int wl_n, wl_big;		/* flat see-through pieces within 150 m, counted for the log over 10 s; of them 25 m2 or more */
+	float wl_maxa;
 	DWORD tick;
 	int d3d7_draws;
 	int scene_drawn;		/* something drawn since the last present */
@@ -196,7 +207,7 @@ static const char R11_HLSL[] =
 "  float4 vp; uint4 st0; uint4 st0b; uint4 st1; uint4 st1b; float4 tfactor; float4 fog; uint4 misc; uint4 misc2;\n"
 "  float4 wa; float4 wb; float4 wc; float4 wd; float4 we; float4 wx; float4 wz;\n"
 "};\n"
-"Texture2D T0 : register(t0); Texture2D T1 : register(t1);\n"
+"Texture2D T0 : register(t0); Texture2D T1 : register(t1); Texture2D<float> GD : register(t9);\n"
 "SamplerState S0 : register(s0); SamplerState S1 : register(s1);\n"
 "struct VI { float4 p : POSITION; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0; };\n"
 "struct VO { float4 p : SV_Position; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0;\n"
@@ -246,6 +257,13 @@ static const char R11_HLSL[] =
 "}\n"
 "PO ps_main(VO i) {\n"
 "  PO o;\n"
+"  if (misc2.z) {\n"	/* the game's ground's depth on ours (terrain_depth): not where the two are metres apart */
+"    float w = max(i.vw, 1e-3);\n"
+"    float3 P = float3((i.p.x * wc.x - 1) / we.x * w, (1 - i.p.y * wc.y) / we.y * w, w);\n"
+"    float3 n = normalize(cross(ddx(P), ddy(P)));\n"
+"    float d = GD.Load(int3(int2(i.p.xy * we.z), 0));\n"
+"    if (d > 0 && abs(dot(P * (1 - d / w), n)) > wc.z) discard;\n"
+"  }\n"
 "  float4 dif = misc.w ? i.fd : i.d;\n"
 "  float4 spe = misc.w ? i.fs : i.s;\n"
 "  float4 t0 = st0b.z ? T0.Sample(S0, i.t) : float4(1, 1, 1, 1);\n"
@@ -485,6 +503,7 @@ static const char R11_HLSL[] =
 "}\n"
 /* The G-buffer: the view-space normal and distance, alpha-cut like the colour. */
 "float4 ps_gbuf(MO i) : SV_Target { clip(MT.Sample(MS, i.t).a - 0.3); return float4(normalize(i.n), i.vz); }\n"
+"float ps_gd(MO i) : SV_Target { return i.vz; }\n"
 /* Grass ([d3d11] grass, r11grass.c): the ground from above (colour, height), then blades made from nothing. */
 "struct GMO { float4 p : SV_Position; float2 t : TEXCOORD0; float h : TEXCOORD1; };\n"
 "GMO vs_gmap(MV i) { GMO o; o.p = i.p; o.t = i.t; o.h = i.n.x; return o; }\n"
@@ -505,7 +524,7 @@ static const char R11_HLSL[] =
 "  float2 m = (w - gr_map.xy) * gr_map.z;\n"
 "  if (any(abs(m) >= 0.995)) return o;\n"
 "  float4 g = GM.Load(int3(int((m.x * 0.5 + 0.5) * gr_map.w), int((0.5 - m.y * 0.5) * gr_map.w), 0));\n"
-"  if (g.a < -1e5) return o;\n"
+"  if (g.a < -1e5 || (gr_c1.w > 0.5 && g.a < gr_c0.w + 0.15)) return o;\n"
 "  float green = g.g - max(g.r, g.b);\n"
 "  float keep = saturate((green - gr_par.w) * 25) * saturate((gr_par.z - dist) / (gr_par.z * 0.35));\n"
 "  if (gh(s + 2u) >= keep) return o;\n"
@@ -704,6 +723,7 @@ static int r11_swapchain(void)
 static void r11_grass_init(void);
 static int r11_sun_view(float *out);
 static int r11_surf_was_drawn(LPDIRECTDRAWSURFACE7 s);
+static int r11_surf_is_terrain(LPDIRECTDRAWSURFACE7 s);
 static const float *r11_view(void);
 
 static int r11_init(void)
@@ -930,6 +950,17 @@ static int r11_init(void)
 			if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.gb, NULL, &R.gb_rtv);
 			if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.gb, NULL, &R.gb_srv);
 		}
+		if (SUCCEEDED(h4)) {		/* terrain_depth's guard: our ground's distance (not fatal) */
+			ID3DBlob *bd2 = r11_compile("ps_gd", "ps_5_0");
+			HRESULT hg = bd2 ? ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bd2), ID3D10Blob_GetBufferSize(bd2), NULL, &R.ps_gd) : E_FAIL;
+			if (bd2) ID3D10Blob_Release(bd2);
+			td.Format = DXGI_FORMAT_R32_FLOAT;
+			td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+			if (SUCCEEDED(hg)) hg = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.gd);
+			if (SUCCEEDED(hg)) hg = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.gd, NULL, &R.gd_rtv);
+			if (SUCCEEDED(hg)) hg = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.gd, NULL, &R.gd_srv);
+			if (FAILED(hg)) R.gd_srv = NULL;
+		}
 		if (SUCCEEDED(h4)) {
 			D3D11_BUFFER_DESC fb;
 			ID3DBlob *bi = r11_compile("ps_mlr_in", "ps_5_0");
@@ -1066,6 +1097,8 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			if (R.mlr_hide || R.mlr_replace || cfg_int("d3d11", "mlr_sort", 0)) mlr_sort_install();
 			R.mlr_replace = R.mlr_replace && g_mlr_on && g_mlr_sd[0];
 			R.layer_stencil = R.mlr_replace == 1 && cfg_int("d3d11", "layer_stencil", 0);
+			R.terrain_depth = R.mlr_replace == 1 && cfg_int("d3d11", "terrain_depth", 1);
+			R.gd_guard = (float)cfg_int("d3d11", "terrain_guard", 8);
 			if (cfg_int("d3d11", "mlr_draw", 0) || R.mlr_gbuffer) { mlr_install(); mlr_tex_install(); }
 			R.mlr_draw = (cfg_int("d3d11", "mlr_draw", 0) || R.mlr_gbuffer || R.mlr_replace) && g_mlr_on;
 			R.mlr_gbuffer = R.mlr_gbuffer && g_mlr_on;
@@ -1292,6 +1325,9 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 
 /* ------------------------------------------------ state objects */
 
+/* Our ground marks the stencil: [d3d11] terrain_depth (on), layer_stencil (research). */
+#define R11_STENCIL (R.ds_ground && (R.layer_stencil || R.terrain_depth))
+
 static ID3D11BlendState *r11_blend(void)
 {
 	DWORD on = R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] != 0, src = R.rs[D3DRENDERSTATE_SRCBLEND], dst = R.rs[D3DRENDERSTATE_DESTBLEND];
@@ -1302,6 +1338,7 @@ static ID3D11BlendState *r11_blend(void)
 
 	if (!on) key = 0;
 	key |= zw << 20;
+	if (R.tdepth_now) key = 1u << 30;	/* the depth only */
 	for (i = 0; i < R.nblend; i++)
 		if (R.blend[i].key == key) return R.blend[i].o;
 	if (R.nblend == 64) return R.blend[0].o;
@@ -1327,6 +1364,7 @@ static ID3D11BlendState *r11_blend(void)
 	bd.RenderTarget[1].DestBlend = bd.RenderTarget[1].DestBlendAlpha = on ? D3D11_BLEND_INV_SRC_ALPHA : D3D11_BLEND_ZERO;
 	bd.RenderTarget[1].BlendOp = bd.RenderTarget[1].BlendOpAlpha = D3D11_BLEND_OP_ADD;
 	bd.RenderTarget[1].RenderTargetWriteMask = zw ? D3D11_COLOR_WRITE_ENABLE_RED : 0;
+	if (R.tdepth_now) bd.RenderTarget[0].RenderTargetWriteMask = bd.RenderTarget[1].RenderTargetWriteMask = 0;
 	R.blend[R.nblend].key = key;
 	if (FAILED(ID3D11Device_CreateBlendState(R.dev, &bd, &R.blend[R.nblend].o))) return NULL;
 	return R.blend[R.nblend++].o;
@@ -1335,7 +1373,7 @@ static ID3D11BlendState *r11_blend(void)
 static ID3D11DepthStencilState *r11_depth(void)
 {
 	DWORD on = R.rs[D3DRENDERSTATE_ZENABLE] != 0, wr = R.rs[D3DRENDERSTATE_ZWRITEENABLE] != 0, fn = R.rs[D3DRENDERSTATE_ZFUNC];
-	DWORD sm = !R.layer_stencil ? 0 : R.layer_now ? 2 : on && wr ? 1 : 0;	/* the stencil: untouched; cleared where depth is written; the ground's only */
+	DWORD sm = !R11_STENCIL ? 0 : R.tdepth_now ? 3 : R.layer_now ? 2 : on && wr ? 1 : 0;	/* the stencil: untouched; cleared where depth is written; the ground's only */
 	DWORD key = sm << 24 | on << 16 | wr << 8 | fn;
 	D3D11_DEPTH_STENCIL_DESC dd;
 	int i;
@@ -1347,10 +1385,13 @@ static ID3D11DepthStencilState *r11_depth(void)
 	dd.DepthEnable = on;
 	dd.DepthWriteMask = wr ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
 	dd.DepthFunc = fn >= 1 && fn <= 8 ? (D3D11_COMPARISON_FUNC)fn : D3D11_COMPARISON_LESS_EQUAL;
+	if (sm == 3) {			/* the game's ground on ours: its depth wherever ours is the nearest */
+		dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+	}
 	if (sm) {
 		dd.StencilEnable = TRUE; dd.StencilReadMask = dd.StencilWriteMask = 0xFF;
-		dd.FrontFace.StencilFunc = sm == 2 ? D3D11_COMPARISON_EQUAL : D3D11_COMPARISON_ALWAYS;
-		dd.FrontFace.StencilPassOp = sm == 2 ? D3D11_STENCIL_OP_KEEP : D3D11_STENCIL_OP_REPLACE;
+		dd.FrontFace.StencilFunc = sm >= 2 ? D3D11_COMPARISON_EQUAL : D3D11_COMPARISON_ALWAYS;
+		dd.FrontFace.StencilPassOp = sm >= 2 ? D3D11_STENCIL_OP_KEEP : D3D11_STENCIL_OP_REPLACE;
 		dd.FrontFace.StencilFailOp = dd.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
 		dd.BackFace = dd.FrontFace;
 	}
@@ -1480,8 +1521,8 @@ static void r11_clear(void *dev7, DWORD n, LPD3DRECT rects, DWORD flags, D3DCOLO
 	}
 	if (flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL))	/* a part of it: all of it (GameOS clears it whole) */
 		ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.dsv,
-			((flags & D3DCLEAR_ZBUFFER) ? D3D11_CLEAR_DEPTH : 0) | ((flags & D3DCLEAR_STENCIL) || R.layer_stencil ? D3D11_CLEAR_STENCIL : 0),
-			z, R.layer_stencil ? 0 : (UINT8)stencil);	/* our ground's mark: none until drawn */
+			((flags & D3DCLEAR_ZBUFFER) ? D3D11_CLEAR_DEPTH : 0) | ((flags & D3DCLEAR_STENCIL) || R11_STENCIL ? D3D11_CLEAR_STENCIL : 0),
+			z, R11_STENCIL ? 0 : (UINT8)stencil);	/* our ground's mark: none until drawn */
 }
 
 static void r11_stage_consts(int st, UINT *a, UINT *b)
@@ -1537,6 +1578,11 @@ static int r11_prepare(void)
 	c->misc[3] = R.rs[D3DRENDERSTATE_SHADEMODE] == D3DSHADE_FLAT;
 	c->misc2[0] = R.rs[D3DRENDERSTATE_SPECULARENABLE] != 0;
 	c->misc2[1] = g_mlr_drawing;	/* MLR's: a vertex at rhw 1 is on its near plane (1 m), not the HUD */
+	if (R.tdepth_now && R.gd_srv && R.gd_guard > 0) {
+		c->misc2[2] = 1;
+		c->we[0] = R.gd_fx; c->we[1] = R.gd_fy; c->we[2] = 1.0f / R.scale;
+		c->wc[0] = 2.0f / R.rw; c->wc[1] = 2.0f / R.rh; c->wc[2] = R.gd_guard;
+	}
 	if (R.wnow) {
 		struct r11_tex *wt = r11_texture(R.tex[0]);
 		DWORD fc2 = R.rs[D3DRENDERSTATE_FOGCOLOR];
@@ -1571,7 +1617,7 @@ static int r11_prepare(void)
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 2, smp);
 	}
 	ID3D11DeviceContext_OMSetBlendState(R.ctx, r11_blend(), NULL, 0xFFFFFFFF);
-	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, r11_depth(), R.layer_now ? 1 : 0);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, r11_depth(), R.layer_now || R.tdepth_now ? 1 : 0);
 	ID3D11DeviceContext_RSSetState(R.ctx, r11_raster());
 	R.cur_srv0 = srv[0];
 	R.cur_smp0 = smp[0];
@@ -1698,7 +1744,7 @@ static void r11_water_frame(void)
 
 static int r11_is_water(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
-	const float *q = v;
+	const float *q = v, *c;
 	float p[3][3], a[3], b[3], n[3], l;
 	int e;
 	if (fvf != 0x1C4 || t != D3DPT_TRIANGLELIST || nv < 3 || g_mlr_drawing || !R.tex[0]) return 0;
@@ -1719,7 +1765,20 @@ static int r11_is_water(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, 
 	n[0] = a[1] * b[2] - a[2] * b[1]; n[1] = a[2] * b[0] - a[0] * b[2]; n[2] = a[0] * b[1] - a[1] * b[0];
 	l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
 	if (l < 1e-9f) return 0;
-	return fabsf(n[0] * R.w_up[0] + n[1] * R.w_up[1] + n[2] * R.w_up[2]) / l > 0.97f;
+	if (fabsf(n[0] * R.w_up[0] + n[1] * R.w_up[1] + n[2] * R.w_up[2]) / l <= 0.97f) return 0;
+	if (R.wl_want && (c = r11_view())) {	/* its level: the lowest big piece (25 m2) within 150 m across */
+		float dx = p[0][0] * c[0] + p[0][1] * c[1] + p[0][2] * c[2], dz = p[0][0] * c[8] + p[0][1] * c[9] + p[0][2] * c[10];
+		float y = c[7] + p[0][0] * c[4] + p[0][1] * c[5] + p[0][2] * c[6];
+		if (dx * dx + dz * dz < 150.0f * 150.0f) {
+			R.wl_n++;
+			if (l * 0.5f > R.wl_maxa) R.wl_maxa = l * 0.5f;
+			if (l > 50.0f) {
+				R.wl_big++;
+				if (!R.wl_next_ok || y < R.wl_next) { R.wl_next = y; R.wl_next_ok = 1; }
+			}
+		}
+	}
+	return 1;
 }
 
 static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
@@ -1751,6 +1810,15 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 		if (R.mlr_replace == 1 && kind == 0 && fvf == 0x1C4 && g_mlr_pool) {	/* (until MLR's textures are known, the game draws) */
 			const float *q = v;
 			DWORD j;
+			if (R.terrain_depth && R11_STENCIL) {
+				/* The game's ground, near-plane pieces too: its depth only, and only where
+				 * our ground is the nearest (the stencil). Its mesh is not the one MLR_Terrain2
+				 * hands us (the vertices differ by metres), and the layers it lays over itself
+				 * (Grassland's ground is built of them) are z-tested "less or equal" against
+				 * it - against ours they failed over whole patches. */
+				if (g_mlr_nshapes > R.mlr_upto) r11_mlr_draw(NULL, 2);
+				if (r11_surf_is_terrain(R.tex[0])) R.tdepth_now = 1;
+			}
 			for (j = 0; j < nv && (q[j * 8 + 3] < 0.25f || (R.layer_stencil && q[j * 8 + 3] > 0.999f)); j++) ;
 						/* rhw: all beyond 4 m (not the cockpit) - or on MLR's near plane (1 m), where it
 						 * cut a big ground triangle under the camera (the cockpit always has corners in
@@ -1762,8 +1830,8 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 					R.fs[0] += 1; R.fs[1] += z; R.fs[2] += f; R.fs[3] += z * z; R.fs[4] += z * f;
 				}
 				if (g_mlr_nshapes > R.mlr_upto) r11_mlr_draw(NULL, 2);
-				if (r11_surf_was_drawn(R.tex[0])) return;
-				R.mlr_kept++;			/* its texture is not one we drew with: the game's draw stays */
+				if (r11_surf_was_drawn(R.tex[0]) && !R.tdepth_now) return;
+				if (!R.tdepth_now) R.mlr_kept++;			/* its texture is not one we drew with: the game's draw stays */
 			}
 		}
 		if (R.mlr_replace == 1 && kind == 2 && fvf == 0x1C4 && R.layer_stencil && R.rs[D3DRENDERSTATE_ZENABLE] &&
@@ -1787,10 +1855,13 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 			}
 		}
 	}
-	R.wnow = R.water_on && g_mlr_sd[0] && r11_is_water(t, fvf, v, nv, ix, ni);
+	/* water: shaded as such with [d3d11] water; its level kept for grass either way (r11_is_water) */
+	R.wnow = (R.water_on || R.wl_want) && g_mlr_sd[0] && r11_is_water(t, fvf, v, nv, ix, ni) && R.water_on;
 	if (R.wnow) R.w_n++;
-	if (!r11_prepare()) { R.wnow = 0; R.layer_now = 0; return; }
+	if (!r11_prepare()) { R.wnow = 0; R.layer_now = 0; R.tdepth_now = 0; return; }
+	if (R.tdepth_now && R.gd_srv) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 9, 1, &R.gd_srv);
 	R.layer_now = 0;
+	R.tdepth_now = 0;
 	R.wnow = 0;
 	if ((base = r11_put_vertices(v, nv)) < 0) return;
 	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, topo);
@@ -2179,6 +2250,24 @@ static void r11_surf_drawn(LPDIRECTDRAWSURFACE7 s)
 	}
 }
 
+/* The ground's textures among them ([d3d11] terrain_depth). */
+static LPDIRECTDRAWSURFACE7 g_terr_surf[256];
+static int g_nterr_surf;
+
+static void r11_surf_terrain(LPDIRECTDRAWSURFACE7 s)
+{
+	int k;
+	for (k = 0; k < g_nterr_surf && g_terr_surf[k] != s; k++) ;
+	if (k == g_nterr_surf && k < 256) g_terr_surf[g_nterr_surf++] = s;
+}
+
+static int r11_surf_is_terrain(LPDIRECTDRAWSURFACE7 s)
+{
+	int k;
+	for (k = 0; k < g_nterr_surf && g_terr_surf[k] != s; k++) ;
+	return s && k < g_nterr_surf;
+}
+
 static int r11_surf_was_drawn(LPDIRECTDRAWSURFACE7 s)
 {
 	unsigned h = ((unsigned)(ULONG_PTR)s >> 4) & (R11_SURFS - 1), k;
@@ -2335,6 +2424,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				continue;
 			}
 			if (gbuffer == 2) r11_surf_drawn(surf);
+			if (gbuffer == 2 && tf && R.terrain_depth) r11_surf_terrain(surf);
 			/* The vertices in view space once, and smooth normals: each vertex
 			 * the sum of its triangles' (area-weighted) normals. */
 			smooth = nv <= R11_MLR_VERTS;
@@ -2444,7 +2534,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 3, 1, &cbs[1]);
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.smp_wrap);
 		for (i = 0; i < nrun; i++) {
-			if (R.layer_stencil) ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_ground, run[i].ground ? 1 : 0);
+			if (R11_STENCIL) ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_ground, run[i].ground ? 1 : 0);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
 			ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
 		}
@@ -2459,6 +2549,25 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				}
 				R.mlrf_n += n;
 			} else R.frun_ok = 0;
+		}
+		if (R.terrain_depth && R.gd_srv && R.ps_gd) {	/* our ground's distance, for terrain_depth's guard */
+			ID3D11ShaderResourceView *none = NULL;
+			D3D11_VIEWPORT gv = { 0, 0, (float)R.w, (float)R.h, 0, 1 };
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 9, 1, &none);
+			if (!R.gd_fresh) {
+				float zero[4] = { 0, 0, 0, 0 };
+				ID3D11DeviceContext_ClearRenderTargetView(R.ctx, R.gd_rtv, zero);
+				ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.mlr_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+				R.gd_fresh = 1;
+			}
+			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.gd_rtv, R.mlr_dsv);
+			ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &gv);
+			ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
+			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_gd, NULL, 0);
+			for (i = 0; i < nrun; i++)
+				if (run[i].ground) ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
+			r11_bind_targets();
+			R.gd_fx = fx; R.gd_fy = fy;
 		}
 		r11_grass_draw();
 		R.scene_drawn = 1;
@@ -2778,6 +2887,17 @@ static int r11_present(struct dev *d)
 		memset(R.mlr_t, 0, sizeof R.mlr_t);
 		R.mlr_upto = 0;
 		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = R.mlr_kept = 0;
+		R.wl = R.wl_next; R.wl_ok = R.wl_next_ok;
+		R.wl_next_ok = 0;
+		if (R.wl_want) {
+			static DWORD lt;
+			if (GetTickCount() - lt > 10000) {
+				lt = GetTickCount();
+				if (R.wl_n) say("d3d11: grass: %d flat see-through pieces within 150 m in 10 s, %d of 25 m2 or more (the largest %.0f m2)%s%.2f m",
+						R.wl_n, R.wl_big, R.wl_maxa, R.wl_ok ? ": water, no blades below " : "; the last frame's level ", R.wl_ok ? R.wl : R.wl_next);
+				R.wl_n = R.wl_big = 0; R.wl_maxa = 0;
+			}
+		}
 		if (R.water_on) {
 			static DWORD wt;
 			if (GetTickCount() - wt > 10000) { wt = GetTickCount(); say("d3d11: water: %d draws this frame (sun colour %.2f %.2f %.2f)", R.w_n, R.w_col[0], R.w_col[1], R.w_col[2]); }
@@ -2785,6 +2905,8 @@ static int r11_present(struct dev *d)
 		}
 		R.nfrun = R.mlrf_n = 0;
 		memset(g_drawn_surf, 0, sizeof g_drawn_surf);
+		g_nterr_surf = 0;
+		R.gd_fresh = 0;
 		g_ndrawn_surf = 0;
 		R.frun_ok = 1;
 		if (R.fs[0] > 20) {
