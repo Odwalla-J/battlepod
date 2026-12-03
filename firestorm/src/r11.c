@@ -2384,6 +2384,23 @@ static int r11_present(struct dev *d)
 	if (R.mlr_debug) { mlr_dump_once(); mlr_dump_detail(); r11_mlr_debug(bbv); }
 	mlr_frame_done();
 	mlr_tex_sweep();
+	if (g_mlr_nflight > 2) {		/* research: the frame's other lights (not ambient, sun) */
+		static DWORD told;
+		if (GetTickCount() - told > 3000) {
+			int j;
+			told = GetTickCount();
+			for (j = 0; j < g_mlr_nflight; j++) {
+				const float *L = (const float *)g_mlr_flight[j];
+				DWORD vt;
+				if (!mlr_readable(L, 0x80)) continue;
+				vt = *(const DWORD *)L;
+				if (vt == 0x6F8584 || vt == SUN_VTABLE || vt == SHADOW_LIGHT_VTABLE) continue;
+				say("mlr: frame light %p vt %08lX: %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g", (void *)L, (unsigned long)vt,
+				    L[1], L[2], L[3], L[4], L[5], L[6], L[7], L[8], L[9], L[10], L[11], L[12], L[13], L[14], L[15], L[16], L[17], L[18], L[19], L[20],
+				    L[21], L[22], L[23], L[24], L[25], L[26], L[27], L[28]);
+			}
+		}
+	}
 	if (g_mlr_nlight) {			/* research: MLR's lights - vtable, intensity, colour */
 		static DWORD told;
 		if (GetTickCount() - told > 15000) {

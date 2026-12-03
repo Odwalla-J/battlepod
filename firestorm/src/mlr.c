@@ -51,13 +51,20 @@ typedef void (__fastcall *DrawShape_t)(void *clipper, void *edx, DWORD *info);
 static void *g_mlr_clipper;		/* the main view's MLRClipper */
 static DWORD *g_mlr_light[8];		/* the last shape's active lights (info[10], [11]) */
 static int g_mlr_nlight;
+static DWORD *g_mlr_flight[64];		/* every light of the frame's shapes */
+static int g_mlr_nflight;
 
 static void __fastcall mlr_DrawShape(void *clipper, void *edx, DWORD *info)
 {
 	g_mlr_clipper = clipper;
 	if (info && info[10] && (int)info[11] > 0 && (int)info[11] <= 8 && mlr_readable((const void *)info[10], info[11] * 4)) {
+		int j, k;
 		memcpy(g_mlr_light, (const void *)info[10], info[11] * 4);
 		g_mlr_nlight = info[11];
+		for (j = 0; j < g_mlr_nlight; j++) {
+			for (k = 0; k < g_mlr_nflight && g_mlr_flight[k] != g_mlr_light[j]; k++) ;
+			if (k == g_mlr_nflight && g_mlr_nflight < 64) g_mlr_flight[g_mlr_nflight++] = g_mlr_light[j];
+		}
 	}
 	if (g_mlr_nshapes < MLR_SHAPES && info && info[0] && info[8]) {
 		g_mlr_shapes[g_mlr_nshapes].shape = (void *)info[0];
@@ -201,6 +208,7 @@ static void mlr_frame_done(void)
 	if (g_mlr_keep_on) mlr_keep_frame();
 	g_mlr_nshapes = 0;
 	g_mlr_nok = 0;
+	g_mlr_nflight = 0;
 }
 
 /* Research: the first shape of a frame, raw, once. */
