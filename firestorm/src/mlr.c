@@ -278,7 +278,7 @@ static void mlr_dump_detail(void)
 typedef LPDIRECTDRAWSURFACE7 (__fastcall *GosTexSurface_t)(void *tex, void *edx);
 static struct { void *gos; LPDIRECTDRAWSURFACE7 s; } g_gos_tex[MLR_NTEX];
 static int g_ngos_tex;
-static struct { DWORD handle; void *gos; } g_mlr_tex[MLR_NTEX];
+static struct { DWORD handle; void *gos; DWORD asked; } g_mlr_tex[MLR_NTEX];
 static int g_nmlr_tex;
 static char *g_mlr_tscan;		/* the scan's place; NULL: not scanning */
 static const DWORD *g_mlr_pool;		/* MLRTexturePool (vtable 0x6F8994): +0x1C capacity, +0x20 count, its textures inline from +0x28 (entry handle >> 3) */
@@ -429,12 +429,13 @@ static LPDIRECTDRAWSURFACE7 mlr_prim_surface(void *prim)
 {
 	DWORD h;
 	void *gos = NULL;
-	int k;
+	LPDIRECTDRAWSURFACE7 s;
+	int k, at = -1;
 	if (!mlr_readable((const BYTE *)prim + 0x24, 4)) return NULL;
-	h = *(const DWORD *)((const BYTE *)prim + 0x24) & 0xFFFF;
+	h = *(const DWORD *)((const BYTE *)prim + 0x24) & 0x7FFF;	/* bit 15 is a flag of the state's */
 	if (!h) return NULL;
 	for (k = 0; k < g_nmlr_tex; k++)
-		if (g_mlr_tex[k].handle == h) { gos = g_mlr_tex[k].gos; break; }
+		if (g_mlr_tex[k].handle == h) { gos = g_mlr_tex[k].gos; at = k; break; }
 	if (!gos) {
 		if (g_mlr_pool && GetTickCount() - g_mlr_tscan_at > 1000) {	/* a new texture: its pool again */
 			g_mlr_tscan_at = GetTickCount();
@@ -443,9 +444,28 @@ static LPDIRECTDRAWSURFACE7 mlr_prim_surface(void *prim)
 			g_mlr_tscan_at = GetTickCount();
 			g_mlr_tscan = (char *)0x10000;
 		}
+		{
+			static DWORD said;
+			if (GetTickCount() - said > 5000) { said = GetTickCount(); say("mlr: MLR texture %lX not in the pool (%d known)", (unsigned long)h, g_nmlr_tex); }
+		}
 		return NULL;
 	}
 	for (k = 0; k < g_ngos_tex; k++)
-		if (g_gos_tex[k].gos == gos) return mlr_live_surface(g_gos_tex[k].s) ? g_gos_tex[k].s : NULL;
-	return NULL;
+		if (g_gos_tex[k].gos == gos && mlr_live_surface(g_gos_tex[k].s)) return g_gos_tex[k].s;
+	/* Not met lately (the game has not drawn with it, or its surface went):
+	 * GameOS's own lookup, as its drawing does - once a second at most. */
+	if (GetTickCount() - g_mlr_tex[at].asked < 1000 || !mlr_readable(gos, 0x20)) return NULL;
+	g_mlr_tex[at].asked = GetTickCount();
+	s = mlr_GosTexSurface(gos, NULL);
+	if (!mlr_live_surface(s)) {
+		static DWORD said;
+		if (GetTickCount() - said > 5000) {
+			said = GetTickCount();
+			say("mlr: GameOS has no live surface for MLR texture %lX (GameOS texture %p: %08lX %08lX %08lX %08lX %08lX %08lX; lookup gave %p)", (unsigned long)h, gos,
+			    (unsigned long)((DWORD *)gos)[0], (unsigned long)((DWORD *)gos)[1], (unsigned long)((DWORD *)gos)[2], (unsigned long)((DWORD *)gos)[3],
+			    (unsigned long)((DWORD *)gos)[4], (unsigned long)((DWORD *)gos)[5], (void *)s);
+		}
+		return NULL;
+	}
+	return s;
 }

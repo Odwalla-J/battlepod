@@ -134,6 +134,9 @@ static struct {
 	int mlr_lights;			/* [d3d11] mlr_lights: MLR's own light colours (else a fixed 0.6 + 0.5 N.L) */
 	int mlr_upto;			/* the shapes drawn so far this frame */
 	int mlr_in_runs, mlr_in_tris, mlr_in_notex;	/* drawn into the scene this frame */
+	ID3D11Buffer *mlrf_vb;		/* the frame's in-scene vertices, copied as drawn: the G-buffer's */
+	struct r11_run { int first, n; ID3D11ShaderResourceView *srv; } frun[8192];
+	int nfrun, mlrf_n, frun_ok;
 	ID3D11PixelShader *ps_mlr_in;
 	ID3D11Buffer *cbf;		/* its fog: colour; a, b (fog = a + b * distance), on */
 	double fs[5];			/* the fog's fit this frame: n, sum z, sum f, sum zz, sum zf */
@@ -804,6 +807,11 @@ static int r11_init(void)
 		db.BindFlags = D3D11_BIND_VERTEX_BUFFER;
 		db.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 		if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateBuffer(R.dev, &db, NULL, &R.mlrd_vb);
+		if (SUCCEEDED(h4) && cfg_int("d3d11", "mlr_replace", 0) == 1) {
+			db.Usage = D3D11_USAGE_DEFAULT;
+			db.CPUAccessFlags = 0;
+			if (FAILED(ID3D11Device_CreateBuffer(R.dev, &db, NULL, &R.mlrf_vb))) R.mlrf_vb = NULL;
+		}
 		memset(&td, 0, sizeof td);
 		td.Width = R.w; td.Height = R.h; td.MipLevels = 1; td.ArraySize = 1;
 		td.Format = DXGI_FORMAT_D32_FLOAT; td.SampleDesc.Count = 1; td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
@@ -1530,7 +1538,7 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 		R.mlr_n[kind]++;
 		R.mlr_t[kind] += (ix ? ni : nv) / 3;
 		if (R.mlr_hide && kind < 3) return;
-		if (R.mlr_replace == 1 && kind == 0 && fvf == 0x1C4) {
+		if (R.mlr_replace == 1 && kind == 0 && fvf == 0x1C4 && g_mlr_pool) {	/* (until MLR's textures are known, the game draws) */
 			const float *q = v;
 			DWORD j;
 			for (j = 0; j < nv && q[j * 8 + 3] < 0.25f; j++) ;	/* rhw: all beyond 4 m (not the cockpit) */
@@ -1858,7 +1866,8 @@ static float g_vvc[R11_MLR_VERTS][3], g_vnc[R11_MLR_VERTS][3];	/* a primitive's 
 static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 {
 	int smooth;
-	struct { int first, n; ID3D11ShaderResourceView *srv; } run[4096];
+	struct r11_run run[4096], *runs = run;
+	ID3D11Buffer *vb = R.mlrd_vb;
 	const float *c;
 	float fov = g_cam_fov > 0.1f && g_cam_fov < 3.0f ? g_cam_fov : 1.3f, fx = 1.0f / tanf(fov * 0.5f), fy = fx * R.w / R.h;
 	D3D11_MAPPED_SUBRESOURCE m;
@@ -1872,6 +1881,18 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	float zm = 5000.0f / 4999.5f, za = -0.5f * 5000.0f / 4999.5f;
 
 	mlr_tex_scan();
+	if (gbuffer == 1 && R.mlr_replace == 1 && R.mlrf_vb && R.frun_ok && R.mlrf_n) {
+		/* the G-buffer from the scene's own vertices, copied as they were drawn: no work again */
+		float zero[4] = { 0, 0, 0, 0 };
+		ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.mlr_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+		ID3D11DeviceContext_ClearRenderTargetView(R.ctx, R.gb_rtv, zero);
+		bbv = R.gb_rtv;
+		vb = R.mlrf_vb;
+		runs = R.frun;
+		nrun = R.nfrun;
+		n = R.mlrf_n;
+		goto draw;
+	}
 	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return;
 	c = (const float *)g_cam_obj + 32;
 	if (gbuffer == 2) R.mlr_upto = g_mlr_nshapes;
@@ -1924,7 +1945,10 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				tu = *(const float *)(tp + 0x148 + 4 * d);
 				tv = *(const float *)(tp + 0x168 + 4 * d);
 			} else if (nuv < nv || !mlr_readable(uv, (size_t)nv * 8)) continue;
-			if (!(surf = mlr_prim_surface(prims[k])) || !(tex = r11_texture(surf))) { notex++; continue; }
+			if (!(surf = mlr_prim_surface(prims[k])) || !(tex = r11_texture(surf))) {
+				notex++;
+				continue;
+			}
 			/* The vertices in view space once, and smooth normals: each vertex
 			 * the sum of its triangles' (area-weighted) normals. */
 			smooth = nv <= R11_MLR_VERTS;
@@ -2023,6 +2047,18 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
 			ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
 		}
+		if (R.mlrf_vb && R.frun_ok) {			/* kept for the G-buffer */
+			if (R.mlrf_n + (int)n <= 300000 && R.nfrun + nrun <= 8192) {
+				D3D11_BOX box = { 0, 0, 0, n * 36, 1, 1 };
+				ID3D11DeviceContext_CopySubresourceRegion(R.ctx, (ID3D11Resource *)R.mlrf_vb, 0, R.mlrf_n * 36, 0, 0,
+									  (ID3D11Resource *)R.mlrd_vb, 0, &box);
+				for (i = 0; i < nrun; i++) {
+					R.frun[R.nfrun] = run[i];
+					R.frun[R.nfrun++].first += R.mlrf_n;
+				}
+				R.mlrf_n += n;
+			} else R.frun_ok = 0;
+		}
 		R.scene_drawn = 1;
 		R.fresh = 0;
 		return;					/* the game's next draw sets its own state again */
@@ -2034,6 +2070,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		bbv = R.gb_rtv;
 	}
 	if (!n) return;
+draw:
 	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.w; v.Height = (float)R.h; v.MinDepth = 0; v.MaxDepth = 1;
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &bbv, R.mlr_dsv);
 	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
@@ -2056,7 +2093,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
 	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
 	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_mlr);
-	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.mlrd_vb, &stride, &off);
+	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &vb, &stride, &off);
 	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_mlr, NULL, 0);
 	ID3D11DeviceContext_PSSetShader(R.ctx, gbuffer ? R.ps_gbuf : R.ps_mlr, NULL, 0);
@@ -2067,8 +2104,8 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 3, 1, &R.cbf);
 	}
 	for (i = 0; i < nrun; i++) {
-		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
-		ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &runs[i].srv);
+		ID3D11DeviceContext_Draw(R.ctx, runs[i].n, runs[i].first);
 	}
 	{ ID3D11ShaderResourceView *nul = NULL; ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &nul); }
 	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, NULL, 0);
@@ -2318,6 +2355,8 @@ static int r11_present(struct dev *d)
 		memset(R.mlr_t, 0, sizeof R.mlr_t);
 		R.mlr_upto = 0;
 		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = 0;
+		R.nfrun = R.mlrf_n = 0;
+		R.frun_ok = 1;
 		if (R.fs[0] > 20) {
 			double den = R.fs[0] * R.fs[3] - R.fs[1] * R.fs[1];
 			if (den > 1e-6) {
