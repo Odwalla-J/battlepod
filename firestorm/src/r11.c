@@ -115,6 +115,7 @@ static struct {
 	ID3D11PixelShader *ps_shadow;
 	ID3D11Buffer *cbs;
 	ID3D11RasterizerState *rs_shadow;
+	ID3D11RasterizerState *rs_mlr;	/* MLR's meshes: both sides (the ground's patches wind the other way from the meshes') */
 	ID3D11DepthStencilState *ds_shadow;
 	ID3D11SamplerState *smp_cmp;
 	ID3D11ShaderResourceView *cur_srv0;
@@ -986,6 +987,14 @@ static int r11_init(void)
 		memset(&dd, 0, sizeof dd);
 		dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dd.DepthFunc = D3D11_COMPARISON_LESS;
 		if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.ds_less);
+		if (SUCCEEDED(h4)) {
+			D3D11_RASTERIZER_DESC rm;
+			memset(&rm, 0, sizeof rm);
+			rm.FillMode = D3D11_FILL_SOLID;
+			rm.CullMode = D3D11_CULL_NONE;
+			rm.DepthClipEnable = TRUE;
+			if (FAILED(ID3D11Device_CreateRasterizerState(R.dev, &rm, &R.rs_mlr))) R.rs_mlr = NULL;
+		}
 		if (SUCCEEDED(h4)) {
 			dd.StencilEnable = TRUE; dd.StencilReadMask = dd.StencilWriteMask = 0xFF;
 			dd.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS; dd.FrontFace.StencilPassOp = D3D11_STENCIL_OP_REPLACE;
@@ -2103,7 +2112,9 @@ static int r11_sun_view(float *out)
 	float tx, ty, tz;
 	if (!R.sun_obj || !r11_sun_ok(R.sun_obj) || !(c = r11_view())) return 0;
 	l = (const float *)R.sun_obj + 6;
-	tx = -l[2]; ty = -l[6]; tz = -l[10];
+	tx = l[2]; ty = -l[6]; tz = l[10];	/* its height from the light's z axis, its bearing the other way round: the sky's
+						 * glow, the lit fronts and the shaded slopes of the game's own picture agree
+						 * (3 December, with the world no longer mirrored) */
 	out[0] = (tx * c[0] + ty * c[4] + tz * c[8]) * R.sun_flip;
 	out[1] = tx * c[1] + ty * c[5] + tz * c[9];
 	out[2] = (tx * c[2] + ty * c[6] + tz * c[10]) * R.sun_flipz;
@@ -2658,7 +2669,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		if (!n) return;
 		r11_bind_targets();
 		r11_mlr_consts();
-		ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+		ID3D11DeviceContext_RSSetState(R.ctx, R.rs_mlr);	/* (NULL, culling, lost the ground after the mirror fix) */
 		ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
 		ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
 		ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_mlr);
@@ -2721,7 +2732,7 @@ draw:
 	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.w; v.Height = (float)R.h; v.MinDepth = 0; v.MaxDepth = 1;
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &bbv, R.mlr_dsv);
 	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
-	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+	ID3D11DeviceContext_RSSetState(R.ctx, R.rs_mlr);
 	if (R.mlr_replace == 2 && !gbuffer) {		/* compare: ours on the left half only */
 		static ID3D11RasterizerState *half;
 		D3D11_RECT sc = { 0, 0, R.w / 2, R.h };
@@ -2729,7 +2740,7 @@ draw:
 			D3D11_RASTERIZER_DESC rd;
 			memset(&rd, 0, sizeof rd);
 			rd.FillMode = D3D11_FILL_SOLID;
-			rd.CullMode = D3D11_CULL_BACK;
+			rd.CullMode = D3D11_CULL_NONE;
 			rd.DepthClipEnable = TRUE;
 			rd.ScissorEnable = TRUE;
 			ID3D11Device_CreateRasterizerState(R.dev, &rd, &half);
