@@ -153,7 +153,7 @@ static void r11_grass_map(void)
 					if (wx < lx) lx = wx; if (wx > hx) hx = wx; if (wz < lz) lz = wz; if (wz > hz) hz = wz;
 					q[e][0] = (wx - mx) / H; q[e][1] = (wz - mz) / H;
 					q[e][2] = (c[7] - 1.0f - wy) / 8000.0f; q[e][3] = 1;	/* the highest ground below the camera wins (not a canopy or overhang over it) */
-					q[e][4] = (P[0] - tf[0]) * tu; q[e][5] = (P[2] - tf[1]) * tv;
+					q[e][4] = (P[0] - tf[0]) * tu; q[e][5] = 1.0f - (P[2] - tf[1]) * tv;	/* v runs the other way (the game's own ground draws, measured) */
 					q[e][6] = wy; q[e][7] = 0; q[e][8] = 0;	/* its height, through the "normal" */
 				}
 				if (e == 3 && (hx < mx - H || lx > mx + H || hz < mz - H || lz > mz + H)) out_++;

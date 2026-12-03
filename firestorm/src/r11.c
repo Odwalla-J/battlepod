@@ -2631,7 +2631,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 					/* behind the camera too: the GPU clips the triangle (a big ground one must not go) */
 					q[e][0] = vv[e][0] * fx; q[e][1] = vv[e][1] * fy;
 					q[e][2] = zm * vv[e][2] + za; q[e][3] = vv[e][2];
-					if (tf) { q[e][4] = (P[0] - tf[0]) * tu; q[e][5] = (P[2] - tf[1]) * tv; }
+					if (tf) { q[e][4] = (P[0] - tf[0]) * tu; q[e][5] = 1.0f - (P[2] - tf[1]) * tv;	/* v runs the other way (the game's own ground draws, measured) */ }
 					else { q[e][4] = uv[ix[t + e] * 2]; q[e][5] = uv[ix[t + e] * 2 + 1]; }
 				}
 				if (e < 3) continue;
