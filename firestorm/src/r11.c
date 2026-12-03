@@ -49,7 +49,14 @@ struct r11_consts {
 	float tfactor[4];
 	float fog[4];		/* fog colour, fog on */
 	UINT misc[4];		/* alpha test on, its function, its reference, flat shading */
-	UINT misc2[4];		/* specular on */
+	UINT misc2[4];		/* specular on; MLR's draw */
+	float wa[4];		/* water ([d3d11] water): the world's up in view space, on */
+	float wb[4];		/* towards the sun (view space), the glint's strength */
+	float wc[4];		/* the sun's colour, the ripples' strength */
+	float wd[4];		/* the sky's colour (the fog's), the reflection's strength */
+	float we[4];		/* fx, fy (MLR's projection), a texel of the water's texture (u, v) */
+	float wx[4];		/* the world's x and z axes in view space */
+	float wz[4];
 };
 
 static struct {
@@ -128,14 +135,18 @@ static struct {
 	ID3D11DepthStencilView *mlr_dsv;
 	ID3D11SamplerState *smp_wrap;
 	ID3D11DepthStencilState *ds_less;
+	ID3D11DepthStencilState *ds_ground;	/* ds_less, and the stencil set to the reference: our ground 1, the rest 0 */
 	int mlr_gbuffer;
 	int mlr_hide;			/* [d3d11] mlr_hide (research): MLR's own draws left out */
 	int mlr_replace;		/* [d3d11] mlr_replace: MLR's opaque draws made by us, in world space */
 	int mlr_lights;			/* [d3d11] mlr_lights: MLR's own light colours (else a fixed 0.6 + 0.5 N.L) */
 	int mlr_upto;			/* the shapes drawn so far this frame */
-	int mlr_in_runs, mlr_in_tris, mlr_in_notex;	/* drawn into the scene this frame */
+	int mlr_in_runs, mlr_in_tris, mlr_in_notex;
+	float layer_bias;		/* [d3d11] layer_bias / 1000 */
+	int layer_stencil, layer_now;	/* [d3d11] layer_stencil (replace mode, experimental, off); this draw is such a layer */
+	int mlr_kept;			/* MLR's opaque draws left to the game: textures we did not draw with */	/* drawn into the scene this frame */
 	ID3D11Buffer *mlrf_vb;		/* the frame's in-scene vertices, copied as drawn: the G-buffer's */
-	struct r11_run { int first, n; ID3D11ShaderResourceView *srv; } frun[8192];
+	struct r11_run { int first, n; ID3D11ShaderResourceView *srv; int ground; } frun[8192];
 	int nfrun, mlrf_n, frun_ok;
 	ID3D11PixelShader *ps_mlr_in;
 	ID3D11Buffer *cbf;		/* its fog: colour; a, b (fog = a + b * distance), on */
@@ -167,6 +178,9 @@ static struct {
 	struct r11_tex tx[R11_TEXES];
 	int ntx;
 	DWORD frame, draws, tris, uploads, texfail;
+	int water_on, wnow, w_ok, w_n;	/* [d3d11] water; this draw is water; the frame's view known; water draws this frame */
+	DWORD wframe;
+	float w_up[3], w_x[3], w_z[3], w_sun[3], w_col[3], w_fx, w_fy;
 	DWORD tick;
 	int d3d7_draws;
 	int scene_drawn;		/* something drawn since the last present */
@@ -180,12 +194,13 @@ static void r11_save(ID3D11Texture2D *src, struct dev *d, const char *what);
 static const char R11_HLSL[] =
 "cbuffer C : register(b0) {\n"
 "  float4 vp; uint4 st0; uint4 st0b; uint4 st1; uint4 st1b; float4 tfactor; float4 fog; uint4 misc; uint4 misc2;\n"
+"  float4 wa; float4 wb; float4 wc; float4 wd; float4 we; float4 wx; float4 wz;\n"
 "};\n"
 "Texture2D T0 : register(t0); Texture2D T1 : register(t1);\n"
 "SamplerState S0 : register(s0); SamplerState S1 : register(s1);\n"
 "struct VI { float4 p : POSITION; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0; };\n"
 "struct VO { float4 p : SV_Position; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0;\n"
-"  nointerpolation float4 fd : COLOR2; nointerpolation float4 fs : COLOR3; float vw : TEXCOORD1; };\n"
+"  nointerpolation float4 fd : COLOR2; nointerpolation float4 fs : COLOR3; float vw : TEXCOORD1; float3 vv : TEXCOORD2; };\n"
 "struct PO { float4 c : SV_Target0; float4 vw : SV_Target1; };\n"
 "VO vs_main(VI i) {\n"
 "  VO o;\n"
@@ -194,7 +209,8 @@ static const char R11_HLSL[] =
 "  float2 n = float2((i.p.x + vp.z) * vp.x - 1.0, (i.p.y + vp.w) * vp.y + 1.0);\n"
 "  o.p = float4(n * w, saturate(i.p.z) * w, w);\n"
 "  o.d = i.d; o.s = i.s; o.t = i.t; o.fd = i.d; o.fs = i.s;\n"
-"  o.vw = i.p.w > 0.9999 ? 0.0 : w;\n"	/* rhw 1: the HUD and the rest of the 2D */
+"  o.vw = i.p.w > 0.9999 && misc2.y == 0 ? 0.0 : w;\n"	/* rhw 1: the HUD and the rest of the 2D */
+"  o.vv = wa.w > 0.5 ? float3(n.x / we.x * w, n.y / we.y * w, w) : 0;\n"	/* water: its place in view space */
 "  return o;\n"
 "}\n"
 "float4 arg(uint a, float4 tex, float4 dif, float4 spe, float4 cur) {\n"
@@ -247,6 +263,15 @@ static const char R11_HLSL[] =
 "  }\n"
 "  if (misc2.x) cur.rgb = saturate(cur.rgb + spe.rgb);\n"
 "  if (misc.x && !cmp(misc.y, round(cur.a * 255.0), (float)misc.z)) discard;\n"
+"  if (wa.w > 0.5) {\n"	/* water: ripples from its texture, the sun's glint, the sky at a glancing view */
+"    float h0 = dot(T0.Sample(S0, i.t).rgb, 0.333), hu = dot(T0.Sample(S0, i.t + float2(we.z, 0)).rgb, 0.333), hv = dot(T0.Sample(S0, i.t + float2(0, we.w)).rgb, 0.333);\n"
+"    float3 N = normalize(wa.xyz - (hu - h0) * wc.w * wx.xyz - (hv - h0) * wc.w * wz.xyz);\n"
+"    float3 V = normalize(-i.vv);\n"
+"    float fr = 0.02 + 0.98 * pow(1 - saturate(dot(N, V)), 5);\n"
+"    float sp = pow(saturate(dot(N, normalize(wb.xyz + V))), 90) * wb.w;\n"
+"    cur.rgb = lerp(cur.rgb, wd.rgb, saturate(fr * wd.w)) + wc.rgb * sp;\n"
+"    cur.a = saturate(cur.a + fr * wd.w * 0.5 + sp);\n"
+"  }\n"
 "  if (fog.w > 0.5) cur.rgb = lerp(fog.rgb, cur.rgb, saturate(spe.a));\n"
 "  o.c = cur; o.vw = float4(i.vw, 0, 0, cur.a);\n"	/* blended by its alpha when the colour is */
 "  return o;\n"
@@ -459,7 +484,52 @@ static const char R11_HLSL[] =
 "  return o;\n"
 "}\n"
 /* The G-buffer: the view-space normal and distance, alpha-cut like the colour. */
-"float4 ps_gbuf(MO i) : SV_Target { clip(MT.Sample(MS, i.t).a - 0.3); return float4(normalize(i.n), i.vz); }\n";
+"float4 ps_gbuf(MO i) : SV_Target { clip(MT.Sample(MS, i.t).a - 0.3); return float4(normalize(i.n), i.vz); }\n"
+/* Grass ([d3d11] grass, r11grass.c): the ground from above (colour, height), then blades made from nothing. */
+"struct GMO { float4 p : SV_Position; float2 t : TEXCOORD0; float h : TEXCOORD1; };\n"
+"GMO vs_gmap(MV i) { GMO o; o.p = i.p; o.t = i.t; o.h = i.n.x; return o; }\n"
+"float4 ps_gmap(GMO i) : SV_Target { return float4(MT.Sample(MS, i.t).rgb, i.h); }\n"
+"cbuffer GR : register(b4) { float4 gr_org; float4 gr_map; float4 gr_c0; float4 gr_c1; float4 gr_c2; float4 gr_cam; float4 gr_proj; float4 gr_par; };\n"
+	/* the grid's corner (x, z), cell, cells; the map's centre, 1 / half size, texels; the view's axes; the camera, time; fx, fy, zm, za; height, width, radius, green */
+"Texture2D GM : register(t8);\n"
+"struct GO { float4 p : SV_Position; float3 c : COLOR0; float3 n : NORMAL; float vz : TEXCOORD1; };\n"
+"float gh(uint x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return (x & 0xFFFFFF) / 16777216.0; }\n"
+"GO vs_grass(uint id : SV_VertexID) {\n"
+"  GO o; o.p = float4(0, 0, -1, 1); o.c = 0; o.n = float3(0, 1, 0); o.vz = 0;\n"
+"  uint b = id / 3, k = id % 3, N = (uint)gr_org.w;\n"
+"  int gx = (int)floor(gr_org.x / gr_org.z) + (int)(b % N), gz = (int)floor(gr_org.y / gr_org.z) + (int)(b / N);\n"	/* a cell of the world's grid */
+"  uint s = ((uint)gx * 73856093u) ^ ((uint)gz * 19349663u);\n"
+"  float2 w = (float2(gx, gz) + float2(gh(s), gh(s + 1u))) * gr_org.z;\n"
+"  float dist = length(w - gr_cam.xz);\n"
+"  if (dist > gr_par.z) return o;\n"
+"  float2 m = (w - gr_map.xy) * gr_map.z;\n"
+"  if (any(abs(m) >= 0.995)) return o;\n"
+"  float4 g = GM.Load(int3(int((m.x * 0.5 + 0.5) * gr_map.w), int((0.5 - m.y * 0.5) * gr_map.w), 0));\n"
+"  if (g.a < -1e5) return o;\n"
+"  float green = g.g - max(g.r, g.b);\n"
+"  float keep = saturate((green - gr_par.w) * 25) * saturate((gr_par.z - dist) / (gr_par.z * 0.35));\n"
+"  if (gh(s + 2u) >= keep) return o;\n"
+"  float yaw = gh(s + 3u) * 6.2832;\n"
+"  float2 side = float2(cos(yaw), sin(yaw)) * gr_par.y * (0.6 + 0.6 * gh(s + 4u)) * 0.5 * (1 + dist / 40);\n"
+"  float hgt = gr_par.x * (0.6 + 0.8 * gh(s + 5u)) * (1 + dist / 60);\n"
+"  float3 P = float3(w.x, g.a, w.y), col = g.rgb * (0.85 + 0.3 * gh(s + 6u));\n"
+"  if (k == 0) { P.xz -= side; col *= 0.6; }\n"
+"  else if (k == 1) { P.xz += side; col *= 0.6; }\n"
+"  else { P.y += hgt; P.xz += float2(sin(gr_cam.w * 1.7 + w.x * 0.21 + w.y * 0.13), cos(gr_cam.w * 1.3 + w.x * 0.17 - w.y * 0.11)) * 0.15 * hgt; col *= 1.2; }\n"
+"  float3 d = P - gr_cam.xyz;\n"
+"  float3 v = float3(dot(d, gr_c0.xyz), dot(d, gr_c1.xyz), dot(d, gr_c2.xyz));\n"
+"  o.p = float4(v.x * gr_proj.x, v.y * gr_proj.y, gr_proj.z * v.z + gr_proj.w, v.z);\n"
+"  o.c = col; o.vz = v.z;\n"
+"  o.n = float3(gr_c0.y, gr_c1.y, gr_c2.y);\n"	/* the world's up, in view space */
+"  return o;\n"
+"}\n"
+"PO ps_grass(GO i) {\n"
+"  PO o;\n"
+"  float3 col = i.c * mlr_lit(i.n, mlr_vpos(i.p, i.vz));\n"
+"  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
+"  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
+"  return o;\n"
+"}\n";
 
 typedef HRESULT (WINAPI *D3DCompile_t)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
 				       LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
@@ -630,6 +700,11 @@ static int r11_swapchain(void)
 	if (FAILED(hr)) { r11_fail("the swap chain", hr); return 0; }
 	return 1;
 }
+
+static void r11_grass_init(void);
+static int r11_sun_view(float *out);
+static int r11_surf_was_drawn(LPDIRECTDRAWSURFACE7 s);
+static const float *r11_view(void);
 
 static int r11_init(void)
 {
@@ -837,6 +912,14 @@ static int r11_init(void)
 		memset(&dd, 0, sizeof dd);
 		dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dd.DepthFunc = D3D11_COMPARISON_LESS;
 		if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.ds_less);
+		if (SUCCEEDED(h4)) {
+			dd.StencilEnable = TRUE; dd.StencilReadMask = dd.StencilWriteMask = 0xFF;
+			dd.FrontFace.StencilFunc = D3D11_COMPARISON_ALWAYS; dd.FrontFace.StencilPassOp = D3D11_STENCIL_OP_REPLACE;
+			dd.FrontFace.StencilFailOp = dd.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+			dd.BackFace = dd.FrontFace;
+			if (FAILED(ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.ds_ground))) R.ds_ground = NULL;
+		}
+		if (!R.ds_ground) R.layer_stencil = 0;
 		if (SUCCEEDED(h4) && R.mlr_gbuffer) {
 			ID3DBlob *bg = r11_compile("ps_gbuf", "ps_5_0");
 			h4 = bg ? ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bg), ID3D10Blob_GetBufferSize(bg), NULL, &R.ps_gbuf) : E_FAIL;
@@ -860,6 +943,7 @@ static int r11_init(void)
 			if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateBuffer(R.dev, &fb, NULL, &R.cbf);
 		}
 		if (FAILED(h4)) { say("d3d11: no MLR drawing (%08lX)", (unsigned long)h4); R.mlr_draw = R.mlr_gbuffer = R.mlr_replace = 0; }
+		else if (R.mlr_replace == 1 && cfg_int("d3d11", "grass", 0)) r11_grass_init();
 		else { g_mlr_tscan = (char *)0x10000; g_mlr_tscan_at = GetTickCount(); }	/* find MLR's textures */
 	}
 
@@ -975,9 +1059,13 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.mlr_hide = cfg_int("d3d11", "mlr_hide", 0);
 			R.mlr_replace = cfg_int("d3d11", "mlr_replace", 0);
 			R.mlr_lights = cfg_int("d3d11", "mlr_lights", 1);
+			R.water_on = cfg_int("d3d11", "water", 0);
+			R.layer_bias = cfg_int("d3d11", "layer_bias", 50) / 1000.0f;
+			if (R.water_on) { mlr_install(); mlr_sort_install(); }
 			if (R.mlr_replace) { mlr_install(); mlr_tex_install(); R.mlr_draw = g_mlr_on; }
 			if (R.mlr_hide || R.mlr_replace || cfg_int("d3d11", "mlr_sort", 0)) mlr_sort_install();
 			R.mlr_replace = R.mlr_replace && g_mlr_on && g_mlr_sd[0];
+			R.layer_stencil = R.mlr_replace == 1 && cfg_int("d3d11", "layer_stencil", 0);
 			if (cfg_int("d3d11", "mlr_draw", 0) || R.mlr_gbuffer) { mlr_install(); mlr_tex_install(); }
 			R.mlr_draw = (cfg_int("d3d11", "mlr_draw", 0) || R.mlr_gbuffer || R.mlr_replace) && g_mlr_on;
 			R.mlr_gbuffer = R.mlr_gbuffer && g_mlr_on;
@@ -1247,7 +1335,8 @@ static ID3D11BlendState *r11_blend(void)
 static ID3D11DepthStencilState *r11_depth(void)
 {
 	DWORD on = R.rs[D3DRENDERSTATE_ZENABLE] != 0, wr = R.rs[D3DRENDERSTATE_ZWRITEENABLE] != 0, fn = R.rs[D3DRENDERSTATE_ZFUNC];
-	DWORD key = on << 16 | wr << 8 | fn;
+	DWORD sm = !R.layer_stencil ? 0 : R.layer_now ? 2 : on && wr ? 1 : 0;	/* the stencil: untouched; cleared where depth is written; the ground's only */
+	DWORD key = sm << 24 | on << 16 | wr << 8 | fn;
 	D3D11_DEPTH_STENCIL_DESC dd;
 	int i;
 
@@ -1258,6 +1347,13 @@ static ID3D11DepthStencilState *r11_depth(void)
 	dd.DepthEnable = on;
 	dd.DepthWriteMask = wr ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
 	dd.DepthFunc = fn >= 1 && fn <= 8 ? (D3D11_COMPARISON_FUNC)fn : D3D11_COMPARISON_LESS_EQUAL;
+	if (sm) {
+		dd.StencilEnable = TRUE; dd.StencilReadMask = dd.StencilWriteMask = 0xFF;
+		dd.FrontFace.StencilFunc = sm == 2 ? D3D11_COMPARISON_EQUAL : D3D11_COMPARISON_ALWAYS;
+		dd.FrontFace.StencilPassOp = sm == 2 ? D3D11_STENCIL_OP_KEEP : D3D11_STENCIL_OP_REPLACE;
+		dd.FrontFace.StencilFailOp = dd.FrontFace.StencilDepthFailOp = D3D11_STENCIL_OP_KEEP;
+		dd.BackFace = dd.FrontFace;
+	}
 	R.depth[R.ndepth].key = key;
 	if (FAILED(ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.depth[R.ndepth].o))) return NULL;
 	return R.depth[R.ndepth++].o;
@@ -1384,8 +1480,8 @@ static void r11_clear(void *dev7, DWORD n, LPD3DRECT rects, DWORD flags, D3DCOLO
 	}
 	if (flags & (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL))	/* a part of it: all of it (GameOS clears it whole) */
 		ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.dsv,
-			((flags & D3DCLEAR_ZBUFFER) ? D3D11_CLEAR_DEPTH : 0) | ((flags & D3DCLEAR_STENCIL) ? D3D11_CLEAR_STENCIL : 0),
-			z, (UINT8)stencil);
+			((flags & D3DCLEAR_ZBUFFER) ? D3D11_CLEAR_DEPTH : 0) | ((flags & D3DCLEAR_STENCIL) || R.layer_stencil ? D3D11_CLEAR_STENCIL : 0),
+			z, R.layer_stencil ? 0 : (UINT8)stencil);	/* our ground's mark: none until drawn */
 }
 
 static void r11_stage_consts(int st, UINT *a, UINT *b)
@@ -1440,6 +1536,19 @@ static int r11_prepare(void)
 	c->misc[2] = R.rs[D3DRENDERSTATE_ALPHAREF] & 255;
 	c->misc[3] = R.rs[D3DRENDERSTATE_SHADEMODE] == D3DSHADE_FLAT;
 	c->misc2[0] = R.rs[D3DRENDERSTATE_SPECULARENABLE] != 0;
+	c->misc2[1] = g_mlr_drawing;	/* MLR's: a vertex at rhw 1 is on its near plane (1 m), not the HUD */
+	if (R.wnow) {
+		struct r11_tex *wt = r11_texture(R.tex[0]);
+		DWORD fc2 = R.rs[D3DRENDERSTATE_FOGCOLOR];
+		c->wa[0] = R.w_up[0]; c->wa[1] = R.w_up[1]; c->wa[2] = R.w_up[2]; c->wa[3] = 1;
+		c->wb[0] = R.w_sun[0]; c->wb[1] = R.w_sun[1]; c->wb[2] = R.w_sun[2]; c->wb[3] = 1.5f;
+		c->wc[0] = R.w_col[0]; c->wc[1] = R.w_col[1]; c->wc[2] = R.w_col[2]; c->wc[3] = 3.0f;
+		c->wd[0] = ((fc2 >> 16) & 255) / 255.0f; c->wd[1] = ((fc2 >> 8) & 255) / 255.0f; c->wd[2] = (fc2 & 255) / 255.0f; c->wd[3] = 0.6f;
+		c->we[0] = R.w_fx; c->we[1] = R.w_fy;
+		c->we[2] = wt && wt->w ? 1.0f / wt->w : 1.0f / 64; c->we[3] = wt && wt->h ? 1.0f / wt->h : 1.0f / 64;
+		c->wx[0] = R.w_x[0]; c->wx[1] = R.w_x[1]; c->wx[2] = R.w_x[2];
+		c->wz[0] = R.w_z[0]; c->wz[1] = R.w_z[1]; c->wz[2] = R.w_z[2];
+	}
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
 	memcpy(m.pData, c, sizeof *c);
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cb, 0);
@@ -1462,7 +1571,7 @@ static int r11_prepare(void)
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 2, smp);
 	}
 	ID3D11DeviceContext_OMSetBlendState(R.ctx, r11_blend(), NULL, 0xFFFFFFFF);
-	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, r11_depth(), 0);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, r11_depth(), R.layer_now ? 1 : 0);
 	ID3D11DeviceContext_RSSetState(R.ctx, r11_raster());
 	R.cur_srv0 = srv[0];
 	R.cur_smp0 = smp[0];
@@ -1524,6 +1633,95 @@ static WORD *r11_fan(const WORD *ix, DWORD n, DWORD *out_n)
 
 static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer);
 
+/* The main view's MLR clipper: the one whose camera (cameraToWorld's
+ * translation at +0x44) is the camera's. Another view's (the MFD's target
+ * view) has its own projection and may draw last in a frame - its
+ * projection is not the main view's. Found once a frame. */
+static const void *r11_main_clipper(void)
+{
+	static const void *found;
+	static DWORD at = (DWORD)-1;
+	const float *c;
+	int i;
+	if (at == R.frame && found) return found;
+	at = R.frame;
+	found = NULL;
+	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return NULL;
+	c = (const float *)g_cam_obj + 32;	/* the camera's place: the clipper's own differs by a sway at most, not 0.5 m */
+	if (g_mlr_clipper && mlr_readable(g_mlr_clipper, 0xB4)) {
+		const float *cc = g_mlr_clipper;
+		if (fabsf(cc[20] - c[3]) <= 0.5f && fabsf(cc[24] - c[7]) <= 0.5f && fabsf(cc[28] - c[11]) <= 0.5f) return found = g_mlr_clipper;
+	}
+	for (i = 0; i < g_mlr_nshapes; i++) {
+		const float *cc = g_mlr_shapes[i].clipper;
+		if (cc && mlr_readable(cc, 0xB4) && fabsf(cc[20] - c[3]) <= 0.5f && fabsf(cc[24] - c[7]) <= 0.5f && fabsf(cc[28] - c[11]) <= 0.5f)
+			return found = cc;
+	}
+	return NULL;
+}
+
+/* The view: the camera object's cameraToWorld (rows, the place in the 4th
+ * column). */
+static const float *r11_view(void)
+{
+	if (g_cam_obj && mlr_readable((const float *)g_cam_obj + 32, 48)) return (const float *)g_cam_obj + 32;
+	return NULL;
+}
+
+/* Water ([d3d11] water): the game draws its water outside MLR - blended,
+ * not writing depth, in single triangles. A blended draw of the game's own
+ * whose first triangle lies flat in the world is taken for water and gets
+ * ripples (from its texture), the sun's glint and the sky's reflection at a
+ * glancing view; smoke and effects face the camera and are left alone. */
+static void r11_water_frame(void)
+{
+	const float *c, *P;
+	int j;
+	if (R.wframe == R.frame) return;
+	R.wframe = R.frame;
+	R.w_ok = 0;
+	if (!r11_main_clipper() || !(c = r11_view())) return;
+	P = (const float *)((const BYTE *)r11_main_clipper() + 0x74);
+	if (!(P[0] > 0.1f && P[5] > 0.1f)) return;
+	R.w_fx = 2 * P[0]; R.w_fy = 2 * P[5];
+	R.w_x[0] = c[0]; R.w_x[1] = c[1]; R.w_x[2] = c[2];
+	R.w_up[0] = c[4]; R.w_up[1] = c[5]; R.w_up[2] = c[6];
+	R.w_z[0] = c[8]; R.w_z[1] = c[9]; R.w_z[2] = c[10];
+	if (!r11_sun_view(R.w_sun)) { R.w_sun[0] = 0; R.w_sun[1] = 1; R.w_sun[2] = 0; }
+	for (j = 0; j < g_mlr_nlight; j++) {		/* the sun's colour (none at night: no glint) */
+		const float *L = (const float *)g_mlr_light[j];
+		if (mlr_readable(L, 0x18) && *(const DWORD *)L == 0x6F853C) { R.w_col[0] = L[3] * L[2]; R.w_col[1] = L[4] * L[2]; R.w_col[2] = L[5] * L[2]; break; }
+		if (mlr_readable(L, 0x18) && *(const DWORD *)L == 0x6F8584 && g_mlr_nlight == 1) R.w_col[0] = R.w_col[1] = R.w_col[2] = 0;
+	}
+	R.w_ok = 1;
+}
+
+static int r11_is_water(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
+{
+	const float *q = v;
+	float p[3][3], a[3], b[3], n[3], l;
+	int e;
+	if (fvf != 0x1C4 || t != D3DPT_TRIANGLELIST || nv < 3 || g_mlr_drawing || !R.tex[0]) return 0;
+	if (!R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] || R.rs[D3DRENDERSTATE_ZWRITEENABLE] || !R.rs[D3DRENDERSTATE_ZENABLE]) return 0;
+	r11_water_frame();
+	if (!R.w_ok) return 0;
+	for (e = 0; e < 3; e++) {
+		DWORD k = ix ? (ni >= 3 ? ix[e] : 0) : (DWORD)e;
+		const float *w = q + (k < nv ? k : 0) * 8;
+		float z, nx, ny;
+		if (w[3] <= 1e-6f || w[3] >= 0.9f) return 0;	/* the world only, not the HUD */
+		z = 1.0f / w[3];
+		nx = (w[0] + 0.5f) * 2.0f / R.w - 1.0f;
+		ny = 1.0f - (w[1] + 0.5f) * 2.0f / R.h;
+		p[e][0] = nx / R.w_fx * z; p[e][1] = ny / R.w_fy * z; p[e][2] = z;
+	}
+	for (e = 0; e < 3; e++) { a[e] = p[1][e] - p[0][e]; b[e] = p[2][e] - p[0][e]; }
+	n[0] = a[1] * b[2] - a[2] * b[1]; n[1] = a[2] * b[0] - a[0] * b[2]; n[2] = a[0] * b[1] - a[1] * b[0];
+	l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+	if (l < 1e-9f) return 0;
+	return fabsf(n[0] * R.w_up[0] + n[1] * R.w_up[1] + n[2] * R.w_up[2]) / l > 0.97f;
+}
+
 static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
 	D3D11_PRIMITIVE_TOPOLOGY topo;
@@ -1553,7 +1751,10 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 		if (R.mlr_replace == 1 && kind == 0 && fvf == 0x1C4 && g_mlr_pool) {	/* (until MLR's textures are known, the game draws) */
 			const float *q = v;
 			DWORD j;
-			for (j = 0; j < nv && q[j * 8 + 3] < 0.25f; j++) ;	/* rhw: all beyond 4 m (not the cockpit) */
+			for (j = 0; j < nv && (q[j * 8 + 3] < 0.25f || (R.layer_stencil && q[j * 8 + 3] > 0.999f)); j++) ;
+						/* rhw: all beyond 4 m (not the cockpit) - or on MLR's near plane (1 m), where it
+						 * cut a big ground triangle under the camera (the cockpit always has corners in
+						 * between); ours is drawn, and the game's would cover the mark of our ground */
 			if (j == nv) {
 				for (j = 0; j < nv; j += 2) {		/* the fog: f = a + b * distance, fitted */
 					double z = 1.0 / (q[j * 8 + 3] > 1e-6f ? q[j * 8 + 3] : 1e-6f), f = (((const DWORD *)q)[j * 8 + 5] >> 24) / 255.0;
@@ -1561,11 +1762,36 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 					R.fs[0] += 1; R.fs[1] += z; R.fs[2] += f; R.fs[3] += z * z; R.fs[4] += z * f;
 				}
 				if (g_mlr_nshapes > R.mlr_upto) r11_mlr_draw(NULL, 2);
-				return;
+				if (r11_surf_was_drawn(R.tex[0])) return;
+				R.mlr_kept++;			/* its texture is not one we drew with: the game's draw stays */
+			}
+		}
+		if (R.mlr_replace == 1 && kind == 2 && fvf == 0x1C4 && R.layer_stencil && R.rs[D3DRENDERSTATE_ZENABLE] &&
+		    R.rs[D3DRENDERSTATE_ZFUNC] == D3DCMP_LESSEQUAL && nv <= 4096) {
+			/* MLR's layers over the ground (Grassland's ground is built of them over a
+			 * dark base; lightmaps, blobs), z-tested "less or equal": against our depth
+			 * they failed by 1-5% of their distance over half the screen (the cause is
+			 * not found). So: pulled towards the camera by [d3d11] layer_bias thousandths
+			 * of their distance (50), and drawn only where our ground is the nearest
+			 * surface (the stencil our ground marks and anything after it that writes
+			 * depth clears) - not on a mech's legs in front of it. */
+			static float lv[4096 * 8];
+			const float *q = v;
+			DWORD j;
+			for (j = 0; j < nv && q[j * 8 + 3] < 0.25f; j++) ;
+			if (j == nv) {
+				memcpy(lv, v, nv * 32);
+				for (j = 0; j < nv; j++) lv[j * 8 + 2] -= R.layer_bias * (1.0f - lv[j * 8 + 2]);
+				v = lv;
+				R.layer_now = 1;
 			}
 		}
 	}
-	if (!r11_prepare()) return;
+	R.wnow = R.water_on && g_mlr_sd[0] && r11_is_water(t, fvf, v, nv, ix, ni);
+	if (R.wnow) R.w_n++;
+	if (!r11_prepare()) { R.wnow = 0; R.layer_now = 0; return; }
+	R.layer_now = 0;
+	R.wnow = 0;
 	if ((base = r11_put_vertices(v, nv)) < 0) return;
 	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, topo);
 	if (t == D3DPT_TRIANGLEFAN) {
@@ -1668,8 +1894,7 @@ static int r11_sun_view(float *out)
 {
 	const float *c, *l;
 	float tx, ty, tz;
-	if (!R.sun_obj || !g_cam_obj || !r11_sun_ok(R.sun_obj) || !r11_readable((const float *)g_cam_obj + 32, 48)) return 0;
-	c = (const float *)g_cam_obj + 32;
+	if (!R.sun_obj || !r11_sun_ok(R.sun_obj) || !(c = r11_view())) return 0;
 	l = (const float *)R.sun_obj + 6;
 	tx = -l[2]; ty = -l[6]; tz = -l[10];
 	out[0] = (tx * c[0] + ty * c[4] + tz * c[8]) * R.sun_flip;
@@ -1728,8 +1953,7 @@ static int r11_mlr_shadow(const float *rows)
 	int i, j, kept = 0;
 	static DWORD told;
 
-	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return 0;
-	c = (const float *)g_cam_obj + 32;
+	if (!(c = r11_view())) return 0;
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
 	out = m.pData;
 	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++)
@@ -1857,8 +2081,7 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 	const float *c;
 	int j, n = 0;
 	static DWORD told;
-	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return 0;
-	c = (const float *)g_cam_obj + 32;
+	if (!(c = r11_view())) return 0;
 	for (j = 0; j < g_mlr_nflight && n < max; j++) {
 		const float *L = (const float *)g_mlr_flight[j];
 		float d[3], ax[3], in, out, cone = -2;
@@ -1921,8 +2144,8 @@ static void r11_mlr_consts(void)
 	}
 	if (amb && !sun) f[12] = f[13] = f[14] = 0;	/* no sun (a night map): the ambient only */
 	/* pixel -> view: x = (2 px / w - 1) / fx * z, y = (1 - 2 py / h) / fy * z (MLR's projection) */
-	if (g_mlr_clipper && mlr_readable(g_mlr_clipper, 0xB4)) {
-		const float *P = (const float *)((const BYTE *)g_mlr_clipper + 0x74);
+	if (r11_main_clipper()) {
+		const float *P = (const float *)((const BYTE *)r11_main_clipper() + 0x74);
 		if (P[0] > 0.1f && P[5] > 0.1f) { fx = 2 * P[0]; fy = 2 * P[5]; }
 	}
 	ID3D11DeviceContext_RSGetViewports(R.ctx, &nvp, &vp);
@@ -1935,6 +2158,36 @@ static void r11_mlr_consts(void)
 		memcpy(fm.pData, f, sizeof f);
 		ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cbf, 0);
 	}
+}
+
+#include "r11grass.c"
+
+/* The textures our drawing of MLR's world used this frame: in replace mode
+ * a draw of the game's is left out only if its texture is one of them - what
+ * we could not draw (a primitive whose texture is not in MLR's pool) stays
+ * the game's. */
+#define R11_SURFS 1024
+static LPDIRECTDRAWSURFACE7 g_drawn_surf[R11_SURFS];
+static int g_ndrawn_surf;
+
+static void r11_surf_drawn(LPDIRECTDRAWSURFACE7 s)
+{
+	unsigned h = ((unsigned)(ULONG_PTR)s >> 4) & (R11_SURFS - 1), k;
+	for (k = 0; k < R11_SURFS; k++, h = (h + 1) & (R11_SURFS - 1)) {
+		if (g_drawn_surf[h] == s) return;
+		if (!g_drawn_surf[h]) { if (g_ndrawn_surf < R11_SURFS / 2) { g_drawn_surf[h] = s; g_ndrawn_surf++; } return; }
+	}
+}
+
+static int r11_surf_was_drawn(LPDIRECTDRAWSURFACE7 s)
+{
+	unsigned h = ((unsigned)(ULONG_PTR)s >> 4) & (R11_SURFS - 1), k;
+	if (!s) return 0;
+	for (k = 0; k < R11_SURFS; k++, h = (h + 1) & (R11_SURFS - 1)) {
+		if (g_drawn_surf[h] == s) return 1;
+		if (!g_drawn_surf[h]) return 0;
+	}
+	return 0;
 }
 
 /* The ground's normals across its patches: by world x, z (to 0.25 m), the
@@ -1992,11 +2245,10 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		n = R.mlrf_n;
 		goto draw;
 	}
-	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return;
-	c = (const float *)g_cam_obj + 32;
+	if (!(c = r11_view())) return;
 	if (gbuffer == 2) R.mlr_upto = g_mlr_nshapes;
-	if (g_mlr_clipper && mlr_readable(g_mlr_clipper, 0xB4)) {	/* MLR's own projection (0..1 clip space) */
-		const float *P = (const float *)((const BYTE *)g_mlr_clipper + 0x74);
+	if (r11_main_clipper()) {	/* MLR's own projection (0..1 clip space): the main view's */
+		const float *P = (const float *)((const BYTE *)r11_main_clipper() + 0x74);
 		if (P[14] == 1.0f && P[1] == 0.0f && P[0] > 0.1f && P[5] > 0.1f) { fx = 2 * P[0]; fy = 2 * P[5]; zm = P[10]; za = P[11]; }
 	}
 	/* the ground's normals, all its patches first */
@@ -2082,6 +2334,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				notex++;
 				continue;
 			}
+			if (gbuffer == 2) r11_surf_drawn(surf);
 			/* The vertices in view space once, and smooth normals: each vertex
 			 * the sum of its triangles' (area-weighted) normals. */
 			smooth = nv <= R11_MLR_VERTS;
@@ -2149,7 +2402,9 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				nn[0] = e1[1] * e2[2] - e1[2] * e2[1]; nn[1] = e1[2] * e2[0] - e1[0] * e2[2]; nn[2] = e1[0] * e2[1] - e1[1] * e2[0];
 				l = sqrtf(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
 				if (l < 1e-12f) continue;
-				if (nn[2] > 0) l = -l;			/* towards the camera */
+				/* towards the camera: against the way from it to the triangle (the normal's z
+				 * alone is no guide when the camera looks along the surface - the ground ahead) */
+				if (nn[0] * (vv[0][0] + vv[1][0] + vv[2][0]) + nn[1] * (vv[0][1] + vv[1][1] + vv[2][1]) + nn[2] * (vv[0][2] + vv[1][2] + vv[2][2]) > 0) l = -l;
 				for (e = 0; e < 3; e++) {
 					float f[3] = { nn[0] / l, nn[1] / l, nn[2] / l }, *sn = smooth ? g_vnc[ix[t + e]] : NULL, sl, dp;
 					if (sn && (sl = sqrtf(sn[0] * sn[0] + sn[1] * sn[1] + sn[2] * sn[2])) > 1e-12f) {
@@ -2162,7 +2417,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				memcpy(out + n * 9, q, sizeof q);
 				n += 3;
 			}
-			if ((int)n > first) { run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv; nrun++; }
+			if ((int)n > first) { run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv; run[nrun].ground = tf != NULL; nrun++; }
 		}
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0);
@@ -2189,6 +2444,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 3, 1, &cbs[1]);
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.smp_wrap);
 		for (i = 0; i < nrun; i++) {
+			if (R.layer_stencil) ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_ground, run[i].ground ? 1 : 0);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
 			ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
 		}
@@ -2204,6 +2460,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				R.mlrf_n += n;
 			} else R.frun_ok = 0;
 		}
+		r11_grass_draw();
 		R.scene_drawn = 1;
 		R.fresh = 0;
 		return;					/* the game's next draw sets its own state again */
@@ -2276,8 +2533,7 @@ static void r11_mlr_debug(ID3D11RenderTargetView *bbv)
 	int i, k, t;
 	static DWORD told;
 
-	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return;
-	c = (const float *)g_cam_obj + 32;
+	if (!(c = r11_view())) return;
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.dbg_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
 	out = m.pData;
 	for (i = 0; i < g_mlr_nshapes && n + 6 <= max; i++) {
@@ -2480,6 +2736,7 @@ static int r11_present(struct dev *d)
 			}
 		}
 	}
+	if (GR.ready) r11_grass_map();
 	mlr_frame_done();
 	mlr_tex_sweep();
 	if (g_mlr_nlight) {			/* research: MLR's lights - vtable, intensity, colour */
@@ -2514,14 +2771,21 @@ static int r11_present(struct dev *d)
 			    R.mlr_n[0], R.mlr_t[0], R.mlr_n[1], R.mlr_t[1], R.mlr_n[2], R.mlr_t[2], R.mlr_n[3], R.mlr_t[3],
 			    R.mlr_hide ? " - MLR's left out" : "");
 			if (R.mlr_replace == 1)
-				say("mlr: drawn by us in the scene: %d runs, %d triangles; %d primitives without a texture; %d MLR textures, %d GameOS ones",
-				    R.mlr_in_runs, R.mlr_in_tris, R.mlr_in_notex, g_nmlr_tex, g_ngos_tex);
+				say("mlr: drawn by us in the scene: %d runs, %d triangles; %d primitives without a texture (%d draws left to the game); %d MLR textures, %d GameOS ones",
+				    R.mlr_in_runs, R.mlr_in_tris, R.mlr_in_notex, R.mlr_kept, g_nmlr_tex, g_ngos_tex);
 		}
 		memset(R.mlr_n, 0, sizeof R.mlr_n);
 		memset(R.mlr_t, 0, sizeof R.mlr_t);
 		R.mlr_upto = 0;
-		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = 0;
+		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = R.mlr_kept = 0;
+		if (R.water_on) {
+			static DWORD wt;
+			if (GetTickCount() - wt > 10000) { wt = GetTickCount(); say("d3d11: water: %d draws this frame (sun colour %.2f %.2f %.2f)", R.w_n, R.w_col[0], R.w_col[1], R.w_col[2]); }
+			R.w_n = 0;
+		}
 		R.nfrun = R.mlrf_n = 0;
+		memset(g_drawn_surf, 0, sizeof g_drawn_surf);
+		g_ndrawn_surf = 0;
 		R.frun_ok = 1;
 		if (R.fs[0] > 20) {
 			double den = R.fs[0] * R.fs[3] - R.fs[1] * R.fs[1];

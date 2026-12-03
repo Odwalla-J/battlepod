@@ -1,0 +1,237 @@
+/* ------------------------------------------------ grass ([d3d11] grass)
+ * MW4 has none. With MLR's world drawn by us (mlr_replace = 1), the ground
+ * is known in world space: at a frame's end its terrain patches are drawn
+ * from above into a map around the camera - each texel the ground's colour
+ * (its texture) and height. The next frame's grass is made on the GPU from
+ * nothing but that map: a blade (one triangle) per cell of a grid fixed in
+ * the world, jittered, kept where the ground's texture is green and thinned
+ * with distance; lit and fogged as MLR's world, swaying in a little wind. */
+
+#define GRASS_MAP 512			/* the map's texels a side */
+
+static struct {
+	int ready, have_map, drawn;
+	ID3D11Texture2D *map, *mdepth;
+	ID3D11RenderTargetView *map_rtv;
+	ID3D11ShaderResourceView *map_srv;
+	ID3D11DepthStencilView *mdsv;
+	ID3D11VertexShader *vs_map, *vs;
+	ID3D11PixelShader *ps_map, *ps;
+	ID3D11Buffer *cb;
+	ID3D11RasterizerState *rs;
+	float mx, mz, half;		/* the map as drawn: its centre (world x, z) and half its size (m) */
+	float height, width, radius, green, spacing;
+	int cells;			/* the grid's cells a side */
+	int blades;			/* last frame's, for the log: drawn (the GPU keeps or drops each) */
+} GR;
+
+static void r11_grass_init(void)
+{
+	D3D11_TEXTURE2D_DESC td;
+	D3D11_BUFFER_DESC bd;
+	D3D11_RASTERIZER_DESC rd;
+	ID3DBlob *b[4];
+	HRESULT h = S_OK;
+	char v[32];
+	int k;
+
+	cfg_str("d3d11", "grass_height", "1.2", v, sizeof v); GR.height = (float)atof(v);
+	cfg_str("d3d11", "grass_width", "0.5", v, sizeof v); GR.width = (float)atof(v);
+	cfg_str("d3d11", "grass_radius", "80", v, sizeof v); GR.radius = (float)atof(v);
+	cfg_str("d3d11", "grass_green", "0.02", v, sizeof v); GR.green = (float)atof(v);
+	cfg_str("d3d11", "grass_spacing", "0.4", v, sizeof v); GR.spacing = (float)atof(v);
+	if (GR.height <= 0 || GR.height > 20) GR.height = 1.2f;
+	if (GR.width <= 0 || GR.width > 10) GR.width = 0.5f;
+	if (GR.radius < 5 || GR.radius > 150) GR.radius = 80;
+	if (GR.spacing < 0.1f || GR.spacing > 5) GR.spacing = 0.4f;
+	GR.cells = (int)(2 * GR.radius / GR.spacing) + 2;
+	if (GR.cells > 1024) GR.cells = 1024;
+	GR.half = GR.radius + 20;
+
+	b[0] = r11_compile("vs_gmap", "vs_5_0"); b[1] = r11_compile("ps_gmap", "ps_5_0");
+	b[2] = r11_compile("vs_grass", "vs_5_0"); b[3] = r11_compile("ps_grass", "ps_5_0");
+	for (k = 0; k < 4; k++) if (!b[k]) h = E_FAIL;
+	if (SUCCEEDED(h)) h = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b[0]), ID3D10Blob_GetBufferSize(b[0]), NULL, &GR.vs_map);
+	if (SUCCEEDED(h)) h = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b[1]), ID3D10Blob_GetBufferSize(b[1]), NULL, &GR.ps_map);
+	if (SUCCEEDED(h)) h = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b[2]), ID3D10Blob_GetBufferSize(b[2]), NULL, &GR.vs);
+	if (SUCCEEDED(h)) h = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b[3]), ID3D10Blob_GetBufferSize(b[3]), NULL, &GR.ps);
+	for (k = 0; k < 4; k++) if (b[k]) ID3D10Blob_Release(b[k]);
+
+	memset(&td, 0, sizeof td);
+	td.Width = td.Height = GRASS_MAP;
+	td.MipLevels = td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+	if (SUCCEEDED(h)) h = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &GR.map);
+	if (SUCCEEDED(h)) h = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)GR.map, NULL, &GR.map_rtv);
+	if (SUCCEEDED(h)) h = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)GR.map, NULL, &GR.map_srv);
+	td.Format = DXGI_FORMAT_D32_FLOAT;
+	td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+	if (SUCCEEDED(h)) h = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &GR.mdepth);
+	if (SUCCEEDED(h)) h = ID3D11Device_CreateDepthStencilView(R.dev, (ID3D11Resource *)GR.mdepth, NULL, &GR.mdsv);
+
+	memset(&bd, 0, sizeof bd);
+	bd.ByteWidth = 8 * 16;
+	bd.Usage = D3D11_USAGE_DYNAMIC;
+	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	if (SUCCEEDED(h)) h = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &GR.cb);
+
+	memset(&rd, 0, sizeof rd);
+	rd.FillMode = D3D11_FILL_SOLID;
+	rd.CullMode = D3D11_CULL_NONE;		/* blades from both sides; the map's patches either way round */
+	rd.DepthClipEnable = TRUE;
+	if (SUCCEEDED(h)) h = ID3D11Device_CreateRasterizerState(R.dev, &rd, &GR.rs);
+
+	if (FAILED(h)) { say("d3d11: no grass (%08lX)", (unsigned long)h); return; }
+	GR.ready = 1;
+	say("d3d11: grass within %.0f m, %dx%d cells of %.2f m, blades %.2f m tall; the ground's map %dx%d over %.0f m",
+	    GR.radius, GR.cells, GR.cells, GR.spacing, GR.height, GRASS_MAP, GRASS_MAP, 2 * GR.half);
+}
+
+/* At a frame's end: the frame's terrain patches from above - colour and height. */
+static void r11_grass_map(void)
+{
+	const float *c;
+	D3D11_MAPPED_SUBRESOURCE m;
+	D3D11_VIEWPORT vp;
+	float *out, mx, mz, H = GR.half, step = 2 * GR.half / GRASS_MAP;
+	float clear[4] = { 0, 0, 0, -1e9f };
+	UINT n = 0, max = 300000, stride = 36, off = 0;
+	int i, k, t, nrun = 0;
+	static struct r11_run run[1024];
+	static DWORD told;
+	int seen = 0, nod = 0, notex = 0, out_ = 0;
+
+	GR.drawn = 0;
+	if (!GR.ready || !(c = r11_view())) return;
+	mx = floorf(c[3] / step) * step;		/* on the texel grid: the map does not swim */
+	mz = floorf(c[11] / step) * step;
+	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+	out = m.pData;
+	for (i = 0; i < g_mlr_nshapes && n + 3 <= max && nrun < 1024; i++) {
+		const float *M = g_mlr_shapes[i].m;
+		void **prims;
+		int np = mlr_shape_prims(g_mlr_shapes[i].shape, &prims);
+		for (k = 0; k < np && n + 3 <= max && nrun < 1024; k++) {
+			const BYTE *tp = prims[k], *ix;
+			const float *pv, *tf;
+			float tu, tv;
+			int nv, ni, d, first = n;
+			DWORD h;
+			LPDIRECTDRAWSURFACE7 surf;
+			struct r11_tex *tex;
+			if (!mlr_readable(tp, 0x188) || *(const DWORD *)tp != MLR_TERRAIN2_VT) continue;
+			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
+			seen++;
+			h = *(const DWORD *)(tp + 0x24) & 0xFFFF;
+			for (d = 0; d < 8 && (*(const DWORD *)(tp + 0xA8 + 4 * d) & 0xFFFF) != h; d++) ;
+			if (d == 8) { nod++; continue; }
+			tf = (const float *)(tp + 0xC8 + 16 * d);
+			tu = *(const float *)(tp + 0x148 + 4 * d);
+			tv = *(const float *)(tp + 0x168 + 4 * d);
+			if (!(surf = mlr_prim_surface(prims[k])) || !(tex = r11_texture(surf))) { notex++; continue; }
+			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
+				float q[3][9];
+				int e;
+				float lx = 1e9f, hx = -1e9f, lz = 1e9f, hz = -1e9f;
+				for (e = 0; e < 3; e++) {
+					const float *P;
+					float wx, wy, wz;
+					if (ix[t + e] >= nv) break;
+					P = pv + ix[t + e] * 3;
+					wx = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3];
+					wy = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7];
+					wz = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11];
+					if (wx < lx) lx = wx; if (wx > hx) hx = wx; if (wz < lz) lz = wz; if (wz > hz) hz = wz;
+					q[e][0] = (wx - mx) / H; q[e][1] = (wz - mz) / H;
+					q[e][2] = 0.5f - wy / 8000.0f; q[e][3] = 1;	/* the highest ground wins */
+					q[e][4] = (P[0] - tf[0]) * tu; q[e][5] = (P[2] - tf[1]) * tv;
+					q[e][6] = wy; q[e][7] = 0; q[e][8] = 0;	/* its height, through the "normal" */
+				}
+				if (e == 3 && (hx < mx - H || lx > mx + H || hz < mz - H || lz > mz + H)) out_++;
+				if (e < 3 || hx < mx - H || lx > mx + H || hz < mz - H || lz > mz + H) continue;	/* not over the map */
+				memcpy(out + n * 9, q, sizeof q);
+				n += 3;
+			}
+			if ((int)n > first) {
+				run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv;
+				nrun++;
+			}
+		}
+	}
+	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0);
+	if (!n) return;
+
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &GR.map_rtv, GR.mdsv);
+	ID3D11DeviceContext_ClearRenderTargetView(R.ctx, GR.map_rtv, clear);
+	ID3D11DeviceContext_ClearDepthStencilView(R.ctx, GR.mdsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+	vp.TopLeftX = vp.TopLeftY = 0; vp.Width = vp.Height = GRASS_MAP; vp.MinDepth = 0; vp.MaxDepth = 1;
+	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &vp);
+	ID3D11DeviceContext_RSSetState(R.ctx, GR.rs);
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_mlr);
+	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.mlrd_vb, &stride, &off);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	ID3D11DeviceContext_VSSetShader(R.ctx, GR.vs_map, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, GR.ps_map, NULL, 0);
+	ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.smp_wrap);
+	for (i = 0; i < nrun; i++) {
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
+		ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
+	}
+	{ ID3D11ShaderResourceView *nul = NULL; ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &nul); }
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, NULL);	/* the map is read next frame */
+	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+	GR.mx = mx; GR.mz = mz;
+	GR.have_map = 1;
+	if (GetTickCount() - told > 20000) {
+		told = GetTickCount();
+		say("d3d11: grass: the ground's map from %d patches, %u triangles (of %d patches: %d without their depth's texture, %d without a surface; %d triangles off the map); camera %.1f %.1f %.1f",
+		    nrun, n / 3, seen, nod, notex, out_, c[3], c[7], c[11]);
+	}
+}
+
+/* Into the scene, once a frame, after MLR's world: the blades. The scene's
+ * targets are bound; MLR's lights and fog (b1, b3) are set. */
+static void r11_grass_draw(void)
+{
+	const float *c, *P;
+	D3D11_MAPPED_SUBRESOURCE m;
+	float *g;
+	ID3D11ShaderResourceView *nul = NULL;
+
+	if (!GR.ready || !GR.have_map || GR.drawn) return;
+	if (!r11_main_clipper() || !(c = r11_view())) return;
+	P = (const float *)((const BYTE *)r11_main_clipper() + 0x74);
+	if (!(P[0] > 0.1f && P[5] > 0.1f)) return;
+	GR.drawn = 1;
+	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)GR.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+	g = m.pData;
+	g[0] = c[3] - GR.cells / 2 * GR.spacing; g[1] = c[11] - GR.cells / 2 * GR.spacing; g[2] = GR.spacing; g[3] = (float)GR.cells;
+	g[4] = GR.mx; g[5] = GR.mz; g[6] = 1.0f / GR.half; g[7] = GRASS_MAP;
+	g[8] = c[0]; g[9] = c[4]; g[10] = c[8]; g[11] = 0;
+	g[12] = c[1]; g[13] = c[5]; g[14] = c[9]; g[15] = 0;
+	g[16] = c[2]; g[17] = c[6]; g[18] = c[10]; g[19] = 0;
+	g[20] = c[3]; g[21] = c[7]; g[22] = c[11]; g[23] = (GetTickCount() % 600000) / 1000.0f;
+	g[24] = 2 * P[0]; g[25] = 2 * P[5]; g[26] = P[10]; g[27] = P[11];
+	g[28] = GR.height; g[29] = GR.width; g[30] = GR.radius; g[31] = GR.green;
+	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)GR.cb, 0);
+
+	ID3D11DeviceContext_RSSetState(R.ctx, GR.rs);
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.layer_stencil ? R.ds_ground : R.ds_less, 0);	/* blades are not the ground: no layers on them */
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	ID3D11DeviceContext_VSSetShader(R.ctx, GR.vs, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, GR.ps, NULL, 0);
+	ID3D11DeviceContext_VSSetConstantBuffers(R.ctx, 4, 1, &GR.cb);
+	ID3D11DeviceContext_VSSetShaderResources(R.ctx, 8, 1, &GR.map_srv);
+	ID3D11DeviceContext_Draw(R.ctx, GR.cells * GR.cells * 3, 0);
+	ID3D11DeviceContext_VSSetShaderResources(R.ctx, 8, 1, &nul);
+	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+	GR.blades = GR.cells * GR.cells;
+}
