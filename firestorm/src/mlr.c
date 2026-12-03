@@ -49,10 +49,16 @@ static int mlr_readable(const void *p, size_t n)
 typedef void (__fastcall *DrawShape_t)(void *clipper, void *edx, DWORD *info);
 
 static void *g_mlr_clipper;		/* the main view's MLRClipper */
+static DWORD *g_mlr_light[8];		/* the last shape's active lights (info[10], [11]) */
+static int g_mlr_nlight;
 
 static void __fastcall mlr_DrawShape(void *clipper, void *edx, DWORD *info)
 {
 	g_mlr_clipper = clipper;
+	if (info && info[10] && (int)info[11] > 0 && (int)info[11] <= 8 && mlr_readable((const void *)info[10], info[11] * 4)) {
+		memcpy(g_mlr_light, (const void *)info[10], info[11] * 4);
+		g_mlr_nlight = info[11];
+	}
 	if (g_mlr_nshapes < MLR_SHAPES && info && info[0] && info[8]) {
 		g_mlr_shapes[g_mlr_nshapes].shape = (void *)info[0];
 		memcpy(g_mlr_shapes[g_mlr_nshapes].m, (const void *)info[8], 48);
@@ -244,31 +250,20 @@ static LPDIRECTDRAWSURFACE7 __fastcall mlr_GosTexSurface(void *tex, void *edx)
 		g_ngos_tex++;
 		g_gos_tex[i].gos = tex;
 	}
-	if (g_gos_tex[i].s != keep) {		/* ours to hold: a cached surface must stay alive */
-		if (keep) IDirectDrawSurface7_AddRef(keep);
-		if (g_gos_tex[i].s) IDirectDrawSurface7_Release(g_gos_tex[i].s);
-		g_gos_tex[i].s = keep;
-	}
+	g_gos_tex[i].s = keep;			/* not held: GameOS destroys its surfaces whatever their count */
 	return s;
 }
 
-/* Every couple of seconds: the surfaces only we still hold (GameOS let them
- * go) let go of too. */
+/* Every couple of seconds: the destroyed surfaces forgotten. */
 static void mlr_tex_sweep(void)
 {
 	static int frames;
 	int i;
 	if (++frames < 120) return;
 	frames = 0;
-	for (i = 0; i < g_ngos_tex; ) {
-		LPDIRECTDRAWSURFACE7 s = g_gos_tex[i].s;
-		ULONG c = 0;
-		if (s) { c = IDirectDrawSurface7_AddRef(s); IDirectDrawSurface7_Release(s); }
-		if (c <= 2) {
-			if (s) IDirectDrawSurface7_Release(s);
-			g_gos_tex[i] = g_gos_tex[--g_ngos_tex];
-		} else i++;
-	}
+	for (i = 0; i < g_ngos_tex; )
+		if (!mlr_live_surface(g_gos_tex[i].s)) g_gos_tex[i] = g_gos_tex[--g_ngos_tex];
+		else i++;
 }
 
 static void mlr_tex_install(void)
@@ -306,56 +301,64 @@ static void mlr_pool_refresh(void)
 
 /* A slice of the MLRTexture scan (8 MB, stopping inside a region if need
  * be); call once a frame. */
+/* Memory read without faulting - another thread may free it between our
+ * look at its region and the read: 1 if all n bytes were copied. */
+static int mlr_copy(void *dst, const void *src, size_t n)
+{
+	SIZE_T got = 0;
+	return ReadProcessMemory(GetCurrentProcess(), src, dst, n, &got) && got == n;
+}
+
+/* An MLRTexture's first 13 words, met by the scan: its pool (then the scan
+ * is done: 1), or at least its handle and image. */
+static int mlr_tex_met(const DWORD *q)
+{
+	const DWORD *img = (const DWORD *)q[11];
+	int k;
+	if ((q[7] & 7) != 1 || !mlr_readable(img, 0x20) || img[0] != 0x6F8B7C) return 0;
+	if (mlr_readable((const void *)q[12], 0x30) && *(const DWORD *)q[12] == 0x6F8994) {
+		g_mlr_pool = (const DWORD *)q[12];
+		mlr_pool_refresh();
+		say("mlr: MLR's texture pool at %p: %d textures", (void *)g_mlr_pool, g_nmlr_tex);
+		return 1;
+	}
+	for (k = 0; k < g_nmlr_tex && g_mlr_tex[k].handle != q[7]; k++) ;
+	if (k == g_nmlr_tex) { if (g_nmlr_tex == MLR_NTEX) return 0; g_nmlr_tex++; }
+	g_mlr_tex[k].handle = q[7];
+	g_mlr_tex[k].gos = (void *)img[7];
+	return 0;
+}
+
+/* A slice of the scan for an MLRTexture (8 MB a frame, read by copies of
+ * 64 KB), until one leads to their pool. */
 static void mlr_tex_scan(void)
 {
+	static DWORD buf[16384];
 	MEMORY_BASIC_INFORMATION mi;
 	size_t budget = 8u << 20;
-	static int told;
-	static DWORD said;
-	if (g_mlr_tscan && GetTickCount() - said > 2000) { said = GetTickCount(); say("mlr: texture scan at %p", (void *)g_mlr_tscan); }
 	while (g_mlr_tscan && budget && (ULONG_PTR)g_mlr_tscan < 0x7FFF0000 && VirtualQuery(g_mlr_tscan, &mi, sizeof mi) == sizeof mi) {
 		char *end = (char *)mi.BaseAddress + mi.RegionSize;
 		if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
-			DWORD *q = (DWORD *)(((ULONG_PTR)g_mlr_tscan + 3) & ~3u), *e;
-			char *stop = end - (char *)q > (ptrdiff_t)budget ? (char *)q + budget : end;
-			e = (DWORD *)stop;
-			for (; q + 13 <= e; q++)
-				if (*q == MLR_TEXTURE_VT) {
-					const DWORD *img = (const DWORD *)q[11];
-					int k, ok = (q[7] & 7) == 1 && mlr_readable(img, 0x20) && img[0] == 0x6F8B7C;
-					if (told < 6) { told++; say("mlr: MLRTexture at %p: handle %lX, image %p (%s)", (void *)q, (unsigned long)q[7], (void *)img, ok ? "taken" : "not"); }
-					if (!ok) continue;
-					if (mlr_readable((const void *)q[12], 0x30) && *(const DWORD *)q[12] == 0x6F8994) {
-						g_mlr_pool = (const DWORD *)q[12];
-						mlr_pool_refresh();
-						say("mlr: MLR's texture pool at %p: %d textures", (void *)g_mlr_pool, g_nmlr_tex);
-						{
-							const DWORD *pp = g_mlr_pool, *ar = (const DWORD *)pp[10];
-							char line[400];
-							int len = 0, j;
-							for (j = 0; j < 14; j++) len += snprintf(line + len, sizeof line - len, " %08lX", (unsigned long)pp[j]);
-							say("mlr: pool:%s", line);
-							len = 0;
-							if (mlr_readable(ar, 64)) for (j = 0; j < 16; j++) len += snprintf(line + len, sizeof line - len, " %08lX", (unsigned long)ar[j]);
-							say("mlr: pool[10] %p:%s", (void *)ar, line);
+			char *p = (char *)(((ULONG_PTR)g_mlr_tscan + 3) & ~(ULONG_PTR)3);
+			while (p < end && budget) {
+				size_t n = (size_t)(end - p) < sizeof buf ? (size_t)(end - p) : sizeof buf, k;
+				if (mlr_copy(buf, p, n))
+					for (k = 0; k < n / 4; k++)
+						if (buf[k] == MLR_TEXTURE_VT) {
+							DWORD q[13];
+							if (mlr_copy(q, p + k * 4, sizeof q) && mlr_tex_met(q)) { g_mlr_tscan = NULL; return; }
 						}
-						g_mlr_tscan = NULL;
-						return;
-					}
-					for (k = 0; k < g_nmlr_tex && g_mlr_tex[k].handle != q[7]; k++) ;
-					if (k == g_nmlr_tex) { if (g_nmlr_tex == MLR_NTEX) continue; g_nmlr_tex++; }
-					g_mlr_tex[k].handle = q[7];
-					g_mlr_tex[k].gos = (void *)img[7];
-				}
-			budget -= stop - g_mlr_tscan > (ptrdiff_t)budget ? budget : (size_t)(stop - g_mlr_tscan);
-			g_mlr_tscan = stop;
-			if (stop < end) return;			/* the rest of the region next frame */
+				p += n;
+				budget = budget > n ? budget - n : 0;
+			}
+			g_mlr_tscan = p;
+			if (p < end) return;			/* the rest of the region next frame */
 			continue;
 		}
 		g_mlr_tscan = end;
 	}
 	if (g_mlr_tscan && (ULONG_PTR)g_mlr_tscan >= 0x7FFF0000) {
-		say("mlr: %d MLR textures found", g_nmlr_tex);
+		say("mlr: %d MLR textures found (no pool)", g_nmlr_tex);
 		g_mlr_tscan = NULL;
 	}
 }
@@ -382,6 +385,6 @@ static LPDIRECTDRAWSURFACE7 mlr_prim_surface(void *prim)
 		return NULL;
 	}
 	for (k = 0; k < g_ngos_tex; k++)
-		if (g_gos_tex[k].gos == gos) return g_gos_tex[k].s;
+		if (g_gos_tex[k].gos == gos) return mlr_live_surface(g_gos_tex[k].s) ? g_gos_tex[k].s : NULL;
 	return NULL;
 }
