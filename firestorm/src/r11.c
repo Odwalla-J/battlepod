@@ -1860,6 +1860,28 @@ static void r11_mlr_consts(void)
 	}
 }
 
+/* The ground's normals across its patches: by world x, z (to 0.25 m), the
+ * sum of the upward normals of the triangles there - a vertex on a patch's
+ * edge gets the same normal from both sides. */
+#define R11_TH 8192
+static struct { int x, z, used; float n[3]; } g_th[R11_TH];
+
+static float *r11_th(float wx, float wz, int add)
+{
+	int x = (int)floorf(wx * 4.0f + 0.5f), z = (int)floorf(wz * 4.0f + 0.5f), k;
+	unsigned h = ((unsigned)x * 73856093u ^ (unsigned)z * 19349663u) & (R11_TH - 1);
+	for (k = 0; k < 32; k++, h = (h + 1) & (R11_TH - 1)) {
+		if (g_th[h].used && g_th[h].x == x && g_th[h].z == z) return g_th[h].n;
+		if (!g_th[h].used) {
+			if (!add) return NULL;
+			g_th[h].used = 1; g_th[h].x = x; g_th[h].z = z;
+			g_th[h].n[0] = g_th[h].n[1] = g_th[h].n[2] = 0;
+			return g_th[h].n;
+		}
+	}
+	return NULL;
+}
+
 #define R11_MLR_VERTS 8192
 static float g_vvc[R11_MLR_VERTS][3], g_vnc[R11_MLR_VERTS][3];	/* a primitive's vertices in view space, their normals */
 
@@ -1899,6 +1921,40 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	if (g_mlr_clipper && mlr_readable(g_mlr_clipper, 0xB4)) {	/* MLR's own projection (0..1 clip space) */
 		const float *P = (const float *)((const BYTE *)g_mlr_clipper + 0x74);
 		if (P[14] == 1.0f && P[1] == 0.0f && P[0] > 0.1f && P[5] > 0.1f) { fx = 2 * P[0]; fy = 2 * P[5]; zm = P[10]; za = P[11]; }
+	}
+	/* the ground's normals, all its patches first */
+	memset(g_th, 0, sizeof g_th);
+	for (i = from; i < g_mlr_nshapes; i++) {
+		const float *M = g_mlr_shapes[i].m;
+		void **prims;
+		int np = mlr_shape_prims(g_mlr_shapes[i].shape, &prims);
+		for (k = 0; k < np; k++) {
+			const float *pv;
+			const BYTE *ix;
+			int nv, ni;
+			if (!mlr_readable(prims[k], 4) || *(const DWORD *)prims[k] != MLR_TERRAIN2_VT) continue;
+			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni)) continue;
+			for (t = 0; t + 2 < ni; t += 3) {
+				float w[3][3], e1[3], e2[3], nn[3];
+				int e;
+				for (e = 0; e < 3; e++) {
+					const float *P;
+					if (ix[t + e] >= nv) break;
+					P = pv + ix[t + e] * 3;
+					w[e][0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3];
+					w[e][1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7];
+					w[e][2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11];
+				}
+				if (e < 3) continue;
+				for (e = 0; e < 3; e++) { e1[e] = w[1][e] - w[0][e]; e2[e] = w[2][e] - w[0][e]; }
+				nn[0] = e1[1] * e2[2] - e1[2] * e2[1]; nn[1] = e1[2] * e2[0] - e1[0] * e2[2]; nn[2] = e1[0] * e2[1] - e1[1] * e2[0];
+				if (nn[1] < 0) { nn[0] = -nn[0]; nn[1] = -nn[1]; nn[2] = -nn[2]; }	/* up */
+				for (e = 0; e < 3; e++) {
+					float *o = r11_th(w[e][0], w[e][2], 1);
+					if (o) { o[0] += nn[0]; o[1] += nn[1]; o[2] += nn[2]; }
+				}
+			}
+		}
 	}
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
 	out = m.pData;
@@ -1974,6 +2030,18 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 					for (e = 0; e < 3; e++) { e1[e] = b[e] - a[e]; e2[e] = cc[e] - a[e]; }
 					nn[0] = e1[1] * e2[2] - e1[2] * e2[1]; nn[1] = e1[2] * e2[0] - e1[0] * e2[2]; nn[2] = e1[0] * e2[1] - e1[1] * e2[0];
 					for (e = 0; e < 3; e++) { float *o = g_vnc[ix[t + e]]; o[0] += nn[0]; o[1] += nn[1]; o[2] += nn[2]; }
+				}
+				if (tf) {				/* the ground: its normals across patches, into view space */
+					int j;
+					for (j = 0; j < nv; j++) {
+						const float *P = pv + j * 3, *g;
+						float wx = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3];
+						float wz = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11];
+						if (!(g = r11_th(wx, wz, 0))) continue;
+						g_vnc[j][0] = g[0] * c[0] + g[1] * c[4] + g[2] * c[8];
+						g_vnc[j][1] = g[0] * c[1] + g[1] * c[5] + g[2] * c[9];
+						g_vnc[j][2] = g[0] * c[2] + g[1] * c[6] + g[2] * c[10];
+					}
 				}
 			}
 			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
