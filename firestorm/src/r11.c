@@ -1852,8 +1852,12 @@ static void r11_mlr_consts(void)
 	}
 }
 
+#define R11_MLR_VERTS 8192
+static float g_vvc[R11_MLR_VERTS][3], g_vnc[R11_MLR_VERTS][3];	/* a primitive's vertices in view space, their normals */
+
 static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 {
+	int smooth;
 	struct { int first, n; ID3D11ShaderResourceView *srv; } run[4096];
 	const float *c;
 	float fov = g_cam_fov > 0.1f && g_cam_fov < 3.0f ? g_cam_fov : 1.3f, fx = 1.0f / tanf(fov * 0.5f), fy = fx * R.w / R.h;
@@ -1921,6 +1925,33 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				tv = *(const float *)(tp + 0x168 + 4 * d);
 			} else if (nuv < nv || !mlr_readable(uv, (size_t)nv * 8)) continue;
 			if (!(surf = mlr_prim_surface(prims[k])) || !(tex = r11_texture(surf))) { notex++; continue; }
+			/* The vertices in view space once, and smooth normals: each vertex
+			 * the sum of its triangles' (area-weighted) normals. */
+			smooth = nv <= R11_MLR_VERTS;
+			if (smooth) {
+				int j;
+				for (j = 0; j < nv; j++) {
+					const float *P = pv + j * 3;
+					float d[3];
+					d[0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3] - c[3];
+					d[1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7] - c[7];
+					d[2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11] - c[11];
+					g_vvc[j][0] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
+					g_vvc[j][1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
+					g_vvc[j][2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
+					g_vnc[j][0] = g_vnc[j][1] = g_vnc[j][2] = 0;
+				}
+				for (t = 0; t + 2 < ni; t += 3) {
+					const float *a = g_vvc[ix[t]], *b, *cc;
+					float e1[3], e2[3], nn[3];
+					int e;
+					if (ix[t] >= nv || ix[t + 1] >= nv || ix[t + 2] >= nv) continue;
+					b = g_vvc[ix[t + 1]]; cc = g_vvc[ix[t + 2]];
+					for (e = 0; e < 3; e++) { e1[e] = b[e] - a[e]; e2[e] = cc[e] - a[e]; }
+					nn[0] = e1[1] * e2[2] - e1[2] * e2[1]; nn[1] = e1[2] * e2[0] - e1[0] * e2[2]; nn[2] = e1[0] * e2[1] - e1[1] * e2[0];
+					for (e = 0; e < 3; e++) { float *o = g_vnc[ix[t + e]]; o[0] += nn[0]; o[1] += nn[1]; o[2] += nn[2]; }
+				}
+			}
 			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
 				float q[3][9], vv[3][3], e1[3], e2[3], nn[3], l;
 				int e;
@@ -1929,12 +1960,15 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 					float d[3];
 					if (ix[t + e] >= nv) break;
 					P = pv + ix[t + e] * 3;
-					d[0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3] - c[3];
-					d[1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7] - c[7];
-					d[2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11] - c[11];
-					vv[e][0] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
-					vv[e][1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
-					vv[e][2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
+					if (smooth) memcpy(vv[e], g_vvc[ix[t + e]], 12);
+					else {
+						d[0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3] - c[3];
+						d[1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7] - c[7];
+						d[2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11] - c[11];
+						vv[e][0] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
+						vv[e][1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
+						vv[e][2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
+					}
 					/* behind the camera too: the GPU clips the triangle (a big ground one must not go) */
 					q[e][0] = vv[e][0] * fx; q[e][1] = vv[e][1] * fy;
 					q[e][2] = zm * vv[e][2] + za; q[e][3] = vv[e][2];
@@ -1947,7 +1981,15 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				l = sqrtf(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
 				if (l < 1e-12f) continue;
 				if (nn[2] > 0) l = -l;			/* towards the camera */
-				for (e = 0; e < 3; e++) { q[e][6] = nn[0] / l; q[e][7] = nn[1] / l; q[e][8] = nn[2] / l; }
+				for (e = 0; e < 3; e++) {
+					float f[3] = { nn[0] / l, nn[1] / l, nn[2] / l }, *sn = smooth ? g_vnc[ix[t + e]] : NULL, sl, dp;
+					if (sn && (sl = sqrtf(sn[0] * sn[0] + sn[1] * sn[1] + sn[2] * sn[2])) > 1e-12f) {
+						dp = (sn[0] * f[0] + sn[1] * f[1] + sn[2] * f[2]) / sl;
+						if (dp < 0) { sl = -sl; dp = -dp; }	/* the face's side (the triangles' winding may differ) */
+						if (dp > 0.5f) { f[0] = sn[0] / sl; f[1] = sn[1] / sl; f[2] = sn[2] / sl; }	/* else a crease: the face's own */
+					}
+					q[e][6] = f[0]; q[e][7] = f[1]; q[e][8] = f[2];
+				}
 				memcpy(out + n * 9, q, sizeof q);
 				n += 3;
 			}
