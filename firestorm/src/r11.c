@@ -428,12 +428,24 @@ static const char R11_HLSL[] =
 "struct MO { float4 p : SV_Position; float2 t : TEXCOORD0; float3 n : NORMAL; float vz : TEXCOORD1; };\n"
 "MO vs_mlr(MV i) { MO o; o.p = i.p; o.t = i.t; o.n = i.n; o.vz = i.p.w; return o; }\n"
 "Texture2D MT : register(t0); SamplerState MS : register(s0);\n"
-"cbuffer MF : register(b3) { float4 mf_fog; float4 mf_fp; float4 mf_amb; float4 mf_sun; };\n"	/* fog colour; fog a, b, on; MLR's ambient and sun colours */
-"float3 mlr_lit(float3 n) { return saturate(mf_amb.rgb + mf_sun.rgb * saturate(dot(normalize(n), sun.xyz))); }\n"
+"cbuffer MF : register(b3) { float4 mf_fog; float4 mf_fp; float4 mf_amb; float4 mf_sun;\n"	/* fog colour; fog a, b, on; MLR's ambient and sun colours */
+"  float4 mf_vp; float4 mf_nl; float4 mf_lp[16]; float4 mf_lc[16]; float4 mf_ld[16]; };\n"	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
+"float3 mlr_vpos(float4 p, float vz) { return float3((p.x * mf_vp.x + mf_vp.y) * vz, (p.y * mf_vp.z + mf_vp.w) * vz, vz); }\n"
+"float3 mlr_lit(float3 n, float3 v) {\n"
+"  n = normalize(n);\n"
+"  float3 c = mf_amb.rgb + mf_sun.rgb * saturate(dot(n, sun.xyz));\n"
+"  for (int k = 0; k < (int)mf_nl.x; k++) {\n"
+"    float3 l = mf_lp[k].xyz - v; float d = length(l); l /= max(d, 1e-4);\n"
+"    float a = saturate(1 - (d - mf_lp[k].w) * mf_lc[k].w);\n"
+"    if (mf_ld[k].w > -1.5) a *= saturate((dot(-l, mf_ld[k].xyz) - mf_ld[k].w) / (1 - mf_ld[k].w) * 3);\n"
+"    c += mf_lc[k].rgb * a * saturate(dot(n, l));\n"
+"  }\n"
+"  return saturate(c);\n"
+"}\n"
 "float4 ps_mlr(MO i) : SV_Target {\n"
 "  float4 c = MT.Sample(MS, i.t);\n"
 "  clip(c.a - 0.3);\n"
-"  return float4(c.rgb * mlr_lit(i.n), 1);\n"
+"  return float4(c.rgb * mlr_lit(i.n, mlr_vpos(i.p, i.vz)), 1);\n"
 "}\n"
 /* MLR's opaque meshes into the scene itself ([d3d11] mlr_replace): both targets, fogged as the game's. */
 
@@ -441,7 +453,7 @@ static const char R11_HLSL[] =
 "  PO o;\n"
 "  float4 c = MT.Sample(MS, i.t);\n"
 "  clip(c.a - 0.3);\n"
-"  float3 col = c.rgb * mlr_lit(i.n);\n"
+"  float3 col = c.rgb * mlr_lit(i.n, mlr_vpos(i.p, i.vz));\n"
 "  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
 "  return o;\n"
@@ -841,7 +853,7 @@ static int r11_init(void)
 			h4 = bi ? ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bi), ID3D10Blob_GetBufferSize(bi), NULL, &R.ps_mlr_in) : E_FAIL;
 			if (bi) ID3D10Blob_Release(bi);
 			memset(&fb, 0, sizeof fb);
-			fb.ByteWidth = 64;
+			fb.ByteWidth = 96 + 16 * 48;
 			fb.Usage = D3D11_USAGE_DYNAMIC;
 			fb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			fb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1835,24 +1847,89 @@ static void r11_shadow_pass(float *cp)
  * a primitive to its texture is right. */
 /* MLR's drawing constants (b3): the fog, and the colours of MLR's ambient
  * light (vtable 0x6F8584) and sun (0x6F853C), from the last shape's lights. */
+#define POINT_LIGHT_VTABLE 0x6F8448	/* MLRPointLight: +0x80 inner radius, +0x84 outer */
+#define PROJECT_LIGHT_VTABLE 0x6F6DAC	/* a projected light (a searchlight): +0x84 range, +0xAC its cone's angle */
+
+/* The frame's point and projected lights, in view space: position, inner
+ * radius; colour, 1 / (outer - inner); for a cone its axis and cosine. */
+static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
+{
+	const float *c;
+	int j, n = 0;
+	static DWORD told;
+	if (!g_cam_obj || !mlr_readable((const float *)g_cam_obj + 32, 48)) return 0;
+	c = (const float *)g_cam_obj + 32;
+	for (j = 0; j < g_mlr_nflight && n < max; j++) {
+		const float *L = (const float *)g_mlr_flight[j];
+		float d[3], ax[3], in, out, cone = -2;
+		DWORD vt;
+		if (!mlr_readable(L, 0xB0)) continue;
+		vt = *(const DWORD *)L;
+		if (vt == POINT_LIGHT_VTABLE) {
+			in = L[32]; out = L[33];
+			if (!(out > in && in >= 0 && out < 10000)) continue;
+		} else if (vt == PROJECT_LIGHT_VTABLE) {
+			in = 0; out = L[33];
+			if (!(out > 1 && out < 10000) || !(L[43] > 0.01f && L[43] < 3.1f)) continue;
+			cone = cosf(L[43] * 0.5f);
+		} else continue;
+		d[0] = L[9] - c[3]; d[1] = L[13] - c[7]; d[2] = L[17] - c[11];
+		lp[n * 4] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
+		lp[n * 4 + 1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
+		lp[n * 4 + 2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
+		lp[n * 4 + 3] = in;
+		if (lp[n * 4 + 0] * lp[n * 4 + 0] + lp[n * 4 + 1] * lp[n * 4 + 1] + lp[n * 4 + 2] * lp[n * 4 + 2] > (out + 1000.0f) * (out + 1000.0f)) continue;
+		lc[n * 4] = L[3] * (vt == PROJECT_LIGHT_VTABLE ? 1.0f : L[2]);
+		lc[n * 4 + 1] = L[4] * (vt == PROJECT_LIGHT_VTABLE ? 1.0f : L[2]);
+		lc[n * 4 + 2] = L[5] * (vt == PROJECT_LIGHT_VTABLE ? 1.0f : L[2]);
+		lc[n * 4 + 3] = 1.0f / (out - in);
+		ax[0] = L[8]; ax[1] = L[12]; ax[2] = L[16];	/* the light's z axis in the world */
+		ld[n * 4] = ax[0] * c[0] + ax[1] * c[4] + ax[2] * c[8];
+		ld[n * 4 + 1] = ax[0] * c[1] + ax[1] * c[5] + ax[2] * c[9];
+		ld[n * 4 + 2] = ax[0] * c[2] + ax[1] * c[6] + ax[2] * c[10];
+		ld[n * 4 + 3] = cone;
+		n++;
+	}
+	if (n && GetTickCount() - told > 10000) {
+		told = GetTickCount();
+		say("mlr: %d point/projected lights lit by us (of %d lights in the frame)", n, g_mlr_nflight);
+	}
+	return n;
+}
+
 static void r11_mlr_consts(void)
 {
 	D3D11_MAPPED_SUBRESOURCE fm;
 	DWORD fc = R.rs[D3DRENDERSTATE_FOGCOLOR];
-	float f[16] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
+	D3D11_VIEWPORT vp;
+	UINT nvp = 1;
+	float fx = 1, fy = 1;
+	float f[24 + 16 * 12] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
 			R.fog_a, R.fog_b, R.fog_b < 0 ? 1.0f : 0.0f, 0,
 			0.6f, 0.6f, 0.6f, 0, 0.5f, 0.5f, 0.5f, 0 };
-	int j;
+	int j, sun = 0, amb = 0;
 	for (j = 0; j < g_mlr_nlight; j++) {
 		const float *L = (const float *)g_mlr_light[j];
 		DWORD vt;
 		if (!mlr_readable(L, 0x18)) continue;
 		vt = *(const DWORD *)L;
 		if (vt == 0x6F8584 || vt == SUN_VTABLE) {
+			if (vt == SUN_VTABLE) sun = 1; else amb = 1;
 			float *o = f + (vt == SUN_VTABLE ? 12 : 8);
 			o[0] = L[3] * L[2]; o[1] = L[4] * L[2]; o[2] = L[5] * L[2];
 		}
 	}
+	if (amb && !sun) f[12] = f[13] = f[14] = 0;	/* no sun (a night map): the ambient only */
+	/* pixel -> view: x = (2 px / w - 1) / fx * z, y = (1 - 2 py / h) / fy * z (MLR's projection) */
+	if (g_mlr_clipper && mlr_readable(g_mlr_clipper, 0xB4)) {
+		const float *P = (const float *)((const BYTE *)g_mlr_clipper + 0x74);
+		if (P[0] > 0.1f && P[5] > 0.1f) { fx = 2 * P[0]; fy = 2 * P[5]; }
+	}
+	ID3D11DeviceContext_RSGetViewports(R.ctx, &nvp, &vp);
+	if (!nvp || vp.Width < 1) { vp.Width = (float)R.w; vp.Height = (float)R.h; vp.TopLeftX = vp.TopLeftY = 0; }
+	f[16] = 2.0f / (vp.Width * fx); f[17] = (-1.0f - 2.0f * vp.TopLeftX / vp.Width) / fx;
+	f[18] = -2.0f / (vp.Height * fy); f[19] = (1.0f + 2.0f * vp.TopLeftY / vp.Height) / fy;
+	if (R.mlr_lights) f[20] = (float)r11_mlr_lights(f + 24, f + 24 + 64, f + 24 + 128, 16);
 	if (!R.mlr_lights) { f[8] = f[9] = f[10] = 0.6f; f[12] = f[13] = f[14] = 0.5f; }
 	if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbf, 0, D3D11_MAP_WRITE_DISCARD, 0, &fm))) {
 		memcpy(fm.pData, f, sizeof f);
@@ -2098,8 +2175,8 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	if (gbuffer == 2) {				/* into the scene's targets, with the game's depth */
 		ID3D11Buffer *cbs[2] = { R.cbp, R.cbf };
 		if (!n) return;
-		r11_mlr_consts();
 		r11_bind_targets();
+		r11_mlr_consts();
 		ID3D11DeviceContext_RSSetState(R.ctx, NULL);
 		ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
 		ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
@@ -2382,8 +2459,6 @@ static int r11_present(struct dev *d)
 	ID3D11RenderTargetView_Release(bbv);
 	if (R.mlr_draw && ((!R.mlr_gbuffer && !R.mlr_replace) || R.mlr_replace == 2)) r11_mlr_draw(bbv, 0);
 	if (R.mlr_debug) { mlr_dump_once(); mlr_dump_detail(); r11_mlr_debug(bbv); }
-	mlr_frame_done();
-	mlr_tex_sweep();
 	if (g_mlr_nflight > 2) {		/* research: the frame's other lights (not ambient, sun) */
 		static DWORD told;
 		if (GetTickCount() - told > 3000) {
@@ -2398,9 +2473,15 @@ static int r11_present(struct dev *d)
 				say("mlr: frame light %p vt %08lX: %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g", (void *)L, (unsigned long)vt,
 				    L[1], L[2], L[3], L[4], L[5], L[6], L[7], L[8], L[9], L[10], L[11], L[12], L[13], L[14], L[15], L[16], L[17], L[18], L[19], L[20],
 				    L[21], L[22], L[23], L[24], L[25], L[26], L[27], L[28]);
+				if (mlr_readable(L, 0x100))
+					say("mlr: frame light %p +0x74: %g %g %g %g %g %g %g %g | %g %g %g %g %g %g %g %g | %g %g %g %g %g %g %g %g | %08lX %08lX %08lX %08lX", (void *)L,
+					    L[29], L[30], L[31], L[32], L[33], L[34], L[35], L[36], L[37], L[38], L[39], L[40], L[41], L[42], L[43], L[44],
+					    L[45], L[46], L[47], L[48], L[49], L[50], L[51], L[52], ((const DWORD *)L)[53], ((const DWORD *)L)[54], ((const DWORD *)L)[55], ((const DWORD *)L)[56]);
 			}
 		}
 	}
+	mlr_frame_done();
+	mlr_tex_sweep();
 	if (g_mlr_nlight) {			/* research: MLR's lights - vtable, intensity, colour */
 		static DWORD told;
 		if (GetTickCount() - told > 15000) {
