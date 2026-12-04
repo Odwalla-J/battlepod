@@ -244,7 +244,7 @@ static void r11_grass_draw(void)
 
 	ID3D11DeviceContext_RSSetState(R.ctx, GR.rs);
 	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
-	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R11_STENCIL ? R.ds_ground : R.ds_less, 0);	/* blades are not the ground: no layers on them */
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
 	ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
 	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	ID3D11DeviceContext_VSSetShader(R.ctx, GR.vs, NULL, 0);
