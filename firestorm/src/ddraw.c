@@ -3727,6 +3727,10 @@ static int our_window_has_focus(void)
  *   snap                             snapshots of every display
  *   key XX / keydown XX / keyup XX   a key, by DirectInput scan code (hex)
  *   type TEXT                        type into the game
+ *   dump X Y                         every draw of the next frame, ours and the
+ *                                    game's, to d3d11-frame-dump.txt: states,
+ *                                    texture, screen box, distance, whether it
+ *                                    covers game pixel (X, Y), the water test
  *   where                            the camera's place and heading, and the
  *                                    nearest water seen ("where X Y Z yaw D
  *                                    water SEEN WX WY WZ"; a test can drive)
@@ -3813,6 +3817,10 @@ static void ctl_poll(void)
 		else if (!strncmp(buf, "enter", 5)) fake_enter();
 		else if (sscanf(buf, "vkey %x", &id) == 1) fake_vkey(id);
 		else if (!strncmp(buf, "pointer off", 11)) fake_done();
+		else if (sscanf(buf, "dump %d %d", &v[0], &v[1]) == 2) {	/* every draw of the next frame to d3d11-frame-dump.txt; which cover (X, Y) */
+			R.dump_x = v[0]; R.dump_y = v[1]; R.dump_req = 1;
+			rio_tell("dump next frame");
+		}
 		else if (!strncmp(buf, "where", 5)) {	/* the camera: place, heading (degrees, 0 = +z, 90 = +x); the nearest water seen */
 			const float *c = r11_view();
 			if (!c) rio_tell("where none");

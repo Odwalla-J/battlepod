@@ -194,6 +194,9 @@ static struct {
 	float w_up[3], w_x[3], w_z[3], w_sun[3], w_col[3], w_fx, w_fy;
 	int wl_want, wl_ok, wl_next_ok;	/* the water's level near the camera (for grass): wanted; last frame's; this frame's */
 	float wl, wl_next;
+	int dump_req, dump_now, dump_x, dump_y, dump_n;	/* the control port's "dump X Y": every draw of the next frame, and which cover (X, Y) */
+	FILE *dump_f;
+	int w_stage; float w_lastup;	/* the frame dump: how far a draw got in r11_is_water (2 camera, 3 HUD, 4 degenerate, 5 not flat, 6 water) */
 	float wnear[3], wlow; DWORD wnear_at;	/* ... the lowest water seen: the sea */	/* the nearest water seen lately (world), when (the control port's "where") */
 	int w_copied;			/* this frame's scene copied for the water (colour: resolved, distance: dres) */
 	int wl_n, wl_big;		/* flat see-through pieces within 150 m, counted for the log over 10 s; of them 25 m2 or more */
@@ -1817,12 +1820,13 @@ static void r11_water_frame(void)
 {
 	const float *c, *P;
 	int j;
-	if (R.wframe == R.frame) return;
-	R.wframe = R.frame;
-	R.w_ok = 0;
+	if (R.wframe == R.frame && R.w_ok) return;
+	R.w_ok = 0;	/* tried again until it works: early in a frame the main view's clipper may not be known yet
+			 * (the last one met may be the target display's) - a failure kept for the frame lost Jungle's water */
 	if (!r11_main_clipper() || !(c = r11_view())) return;
 	P = (const float *)((const BYTE *)r11_main_clipper() + 0x74);
 	if (!(P[0] > 0.1f && P[5] > 0.1f)) return;
+	R.wframe = R.frame;
 	R.w_fx = 2 * P[0]; R.w_fy = 2 * P[5];
 	R.w_x[0] = c[0]; R.w_x[1] = c[1]; R.w_x[2] = c[2];
 	R.w_up[0] = c[4]; R.w_up[1] = c[5]; R.w_up[2] = c[6];
@@ -1888,8 +1892,10 @@ static int r11_is_water(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, 
 		struct r11_tex *tx = r11_texture(R.tex[0]);
 		if (g_mlr_drawing || !tx || tx->w != 64 || tx->h != 64) return 0;
 	}
+	R.w_stage = 2;
 	r11_water_frame();
 	if (!R.w_ok) return 0;
+	R.w_stage = 3;
 	for (e = 0; e < 3; e++) {
 		DWORD k = ix ? (ni >= 3 ? ix[e] : 0) : (DWORD)e;
 		const float *w = q + (k < nv ? k : 0) * 8;
@@ -1903,8 +1909,12 @@ static int r11_is_water(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, 
 	for (e = 0; e < 3; e++) { a[e] = p[1][e] - p[0][e]; b[e] = p[2][e] - p[0][e]; }
 	n[0] = a[1] * b[2] - a[2] * b[1]; n[1] = a[2] * b[0] - a[0] * b[2]; n[2] = a[0] * b[1] - a[1] * b[0];
 	l = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+	R.w_stage = 4;
 	if (l < 1e-9f) return 0;
+	R.w_lastup = fabsf(n[0] * R.w_up[0] + n[1] * R.w_up[1] + n[2] * R.w_up[2]) / l;
+	R.w_stage = 5;
 	if (fabsf(n[0] * R.w_up[0] + n[1] * R.w_up[1] + n[2] * R.w_up[2]) / l <= 0.97f) return 0;
+	R.w_stage = 6;
 	if (R.wl_want && (c = r11_view())) r11_water_keep(q, nv, ix, ni, c);
 	if (R.wl_want && (c = r11_view())) {	/* its level: the lowest big piece (25 m2) within 150 m across */
 		float dx = p[0][0] * c[0] + p[0][1] * c[1] + p[0][2] * c[2], dz = p[0][0] * c[8] + p[0][1] * c[9] + p[0][2] * c[10];
@@ -1925,6 +1935,55 @@ static int r11_is_water(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, 
 		}
 	}
 	return 1;
+}
+
+/* The frame dump: does a triangle (game pixels, rhw) cover the point? Its distance there, else 0. */
+static float r11_dump_cover(const float *a, const float *b, const float *c, float x, float y)
+{
+	float d = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]), u, w, z, r;
+	if (fabsf(d) < 1e-6f) return 0;
+	u = ((b[0] - x) * (c[1] - y) - (c[0] - x) * (b[1] - y)) / d;
+	w = ((c[0] - x) * (a[1] - y) - (a[0] - x) * (c[1] - y)) / d;
+	z = 1 - u - w;
+	if (u < 0 || w < 0 || z < 0) return 0;
+	r = u * a[3] + w * b[3] + z * c[3];
+	return r > 0 ? 1 / r : 0;
+}
+
+static void r11_dump_draw(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
+{
+	const float *q = v;
+	struct r11_tex *tx = R.tex[0] ? r11_texture(R.tex[0]) : NULL;
+	float lx = 1e9f, hx = -1e9f, ly = 1e9f, hy = -1e9f, lr = 1e9f, hr = -1e9f, cov = 0;
+	DWORD j, n = ix ? ni : nv;
+	if (!R.dump_f || fvf != 0x1C4) return;
+	for (j = 0; j < nv; j++) {
+		const float *w = q + j * 8;
+		if (w[0] < lx) lx = w[0]; if (w[0] > hx) hx = w[0]; if (w[1] < ly) ly = w[1]; if (w[1] > hy) hy = w[1];
+		if (w[3] < lr) lr = w[3]; if (w[3] > hr) hr = w[3];
+	}
+	for (j = 0; t == D3DPT_TRIANGLELIST && j + 2 < n; j += 3) {
+		DWORD a = ix ? ix[j] : j, b = ix ? ix[j + 1] : j + 1, c = ix ? ix[j + 2] : j + 2;
+		float d;
+		if (a >= nv || b >= nv || c >= nv) continue;
+		d = r11_dump_cover(q + a * 8, q + b * 8, q + c * 8, (float)R.dump_x, (float)R.dump_y);
+		if (d > 0 && (cov == 0 || d < cov)) cov = d;
+	}
+	fprintf(R.dump_f, "%4d game  mlr %d t %d nv %4lu ni %4lu tex %p %4lux%-4lu blend %lu %lu/%lu zen %lu zw %lu zf %lu atest %lu op %lu/%lu  x %5.0f..%-5.0f y %5.0f..%-5.0f dist %7.1f..%-7.1f%s",
+		R.dump_n++, g_mlr_drawing, (int)t, (unsigned long)nv, (unsigned long)(ix ? ni : 0), (void *)R.tex[0],
+		tx ? (unsigned long)tx->w : 0, tx ? (unsigned long)tx->h : 0,
+		(unsigned long)R.rs[D3DRENDERSTATE_ALPHABLENDENABLE], (unsigned long)R.rs[D3DRENDERSTATE_SRCBLEND], (unsigned long)R.rs[D3DRENDERSTATE_DESTBLEND],
+		(unsigned long)R.rs[D3DRENDERSTATE_ZENABLE], (unsigned long)R.rs[D3DRENDERSTATE_ZWRITEENABLE], (unsigned long)R.rs[D3DRENDERSTATE_ZFUNC],
+		(unsigned long)R.rs[D3DRENDERSTATE_ALPHATESTENABLE], (unsigned long)R.tss[0][D3DTSS_COLOROP], (unsigned long)R.tss[1][D3DTSS_COLOROP],
+		lx, hx, ly, hy, hr > 0 ? 1 / hr : 0, lr > 0 ? 1 / lr : 0, cov > 0 ? "  COVERS" : "");
+	if (cov > 0) fprintf(R.dump_f, " at %.1f m", cov);
+	{
+		int wt;
+		R.w_stage = 1; R.w_lastup = -1;
+		wt = r11_is_water(t, fvf, v, nv, ix, ni);
+		fprintf(R.dump_f, "  water test %d, stage %d, up %.3f, w_ok %d", wt, R.w_stage, R.w_lastup, R.w_ok);
+	}
+	fputc('\n', R.dump_f);
 }
 
 static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
@@ -1948,6 +2007,7 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	case D3DPT_TRIANGLEFAN: topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST; break;
 	default: return;
 	}
+	if (R.dump_now) r11_dump_draw(t, fvf, v, nv, ix, ni);
 	if (g_mlr_sd[0]) {
 		int kind = !g_mlr_drawing ? 3 : !R.rs[D3DRENDERSTATE_ZWRITEENABLE] ? 2 : R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] ? 1 : 0;
 		R.mlr_n[kind]++;
@@ -1976,7 +2036,10 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 					R.fs[0] += 1; R.fs[1] += z; R.fs[2] += f; R.fs[3] += z * z; R.fs[4] += z * f;
 				}
 				if (g_mlr_nshapes > R.mlr_upto) r11_mlr_draw(NULL, 2);
-				if (r11_surf_was_drawn(R.tex[0]) && !R.tdepth_now) return;
+				if (r11_surf_was_drawn(R.tex[0]) && !R.tdepth_now) {
+					if (R.dump_now && R.dump_f) fprintf(R.dump_f, "       -> left out: ours drawn instead\n");
+					return;
+				}
 				if (!R.tdepth_now) R.mlr_kept++;			/* its texture is not one we drew with: the game's draw stays */
 			}
 		}
@@ -2630,6 +2693,30 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				}
 			}
 			if (gbuffer == 2) r11_surf_drawn(surf);
+			if (gbuffer == 2 && R.dump_now && R.dump_f) {	/* the frame dump: our primitive, and whether it covers the point */
+				float cov = 0, wy0 = M[4] * pv[1 * 0] + M[5] * pv[1] + M[6] * pv[2] + M[7];
+				int tt;
+				for (tt = 0; tt + 2 < ni; tt += 3) {
+					float sp[3][4];
+					int ee;
+					for (ee = 0; ee < 3; ee++) {
+						const float *P = pv + ix[tt + ee] * 3;
+						float d0, d1, d2, vx, vy, vz;
+						if (ix[tt + ee] >= nv) break;
+						d0 = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3] - c[3];
+						d1 = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7] - c[7];
+						d2 = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11] - c[11];
+						vx = d0 * c[0] + d1 * c[4] + d2 * c[8]; vy = d0 * c[1] + d1 * c[5] + d2 * c[9]; vz = d0 * c[2] + d1 * c[6] + d2 * c[10];
+						if (vz <= 0.5f) break;
+						sp[ee][0] = (vx * fx / vz + 1) * R.w * 0.5f - 0.5f; sp[ee][1] = (1 - vy * fy / vz) * R.h * 0.5f - 0.5f; sp[ee][3] = 1 / vz;
+					}
+					if (ee == 3) { float d = r11_dump_cover(sp[0], sp[1], sp[2], (float)R.dump_x, (float)R.dump_y); if (d > 0 && (cov == 0 || d < cov)) cov = d; }
+				}
+				fprintf(R.dump_f, "%4d ours  shape %d prim vt %08lX nv %d ni %d tex %p %lux%lu terrain %d y0 %.1f%s", R.dump_n++, i,
+					*(const unsigned long *)prims[k], nv, ni, (void *)surf, (unsigned long)tex->w, (unsigned long)tex->h, tf != NULL, wy0, cov > 0 ? "  COVERS" : "");
+				if (cov > 0) fprintf(R.dump_f, " at %.1f m", cov);
+				fputc('\n', R.dump_f);
+			}
 			if (gbuffer == 2 && tf && R.terrain_depth) r11_surf_terrain(surf);
 			/* The vertices in view space once, and smooth normals: each vertex
 			 * the sum of its triangles' (area-weighted) normals. */
@@ -3095,6 +3182,22 @@ static int r11_present(struct dev *d)
 		memset(R.mlr_t, 0, sizeof R.mlr_t);
 		R.mlr_upto = 0;
 		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = R.mlr_kept = 0;
+		if (R.dump_now) {		/* the frame dump ends */
+			if (R.dump_f) { fclose(R.dump_f); R.dump_f = NULL; }
+			R.dump_now = 0;
+			say("d3d11: frame dump written (%d draws and primitives)", R.dump_n);
+		}
+		if (R.dump_req) {		/* and starts with the next frame */
+			char path[MAX_PATH];
+			const float *cv = r11_view();
+			R.dump_req = 0;
+			snprintf(path, sizeof path, "%sd3d11-frame-dump.txt", g_dir);
+			if ((R.dump_f = fopen(path, "w"))) {
+				R.dump_now = 1; R.dump_n = 0;
+				fprintf(R.dump_f, "frame %lu, point %d %d (game pixels of %dx%d); camera %.1f %.1f %.1f\n", (unsigned long)R.frame + 1, R.dump_x, R.dump_y, R.w, R.h,
+					cv ? cv[3] : 0, cv ? cv[7] : 0, cv ? cv[11] : 0);
+			}
+		}
 		R.wl = R.wl_next; R.wl_ok = R.wl_next_ok;
 		R.wl_next_ok = 0;
 		if (R.wl_want) {
