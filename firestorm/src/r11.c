@@ -184,6 +184,7 @@ static struct {
 	float w_up[3], w_x[3], w_z[3], w_sun[3], w_col[3], w_fx, w_fy;
 	int wl_want, wl_ok, wl_next_ok;	/* the water's level near the camera (for grass): wanted; last frame's; this frame's */
 	float wl, wl_next;
+	double t_us[6], tw[5]; int t_frames, t_calls;	/* the world draw's parts (us, summed): texture scan, ground-normals pre-pass, main loop */	/* CPU time of our passes (us, summed): world, shadow map, G-buffer, grass map, grass, water copy */
 	int dump_req, dump_now, dump_x, dump_y, dump_n;	/* the control port's "dump X Y": every draw of the next frame, and which cover (X, Y) */
 	FILE *dump_f;
 	int w_stage; float w_lastup;	/* the frame dump: how far a draw got in r11_is_water (2 camera, 3 HUD, 4 degenerate, 5 not flat, 6 water) */
@@ -1960,7 +1961,7 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 					if (f <= 0.02 || f >= 0.98) continue;
 					R.fs[0] += 1; R.fs[1] += z; R.fs[2] += f; R.fs[3] += z * z; R.fs[4] += z * f;
 				}
-				if (g_mlr_nshapes > R.mlr_upto) r11_mlr_draw(NULL, 2);
+				if (g_mlr_nshapes > R.mlr_upto) { uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 2); R.t_us[0] += qpc_us() - t0; }
 				if (r11_surf_was_drawn(R.tex[0])) {
 					if (R.dump_now && R.dump_f) fprintf(R.dump_f, "       -> left out: ours drawn instead\n");
 					return;
@@ -2247,8 +2248,7 @@ static void r11_shadow_pass(float *cp)
 	ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 2, 1, &R.cbs);
 	sc[0] = 2.0f / R.w; sc[1] = -2.0f / R.h; sc[2] = cp[0]; sc[3] = cp[1];
 	memcpy(sc + 4, rows, sizeof rows);
-	if (R.mlr_shadows && g_mlr_nshapes && r11_mlr_shadow(rows)) i = R.nsh;	/* drawn from MLR's meshes */
-	else i = 0;
+	{ uint32_t t0 = qpc_us(); int ok = R.mlr_shadows && g_mlr_nshapes && r11_mlr_shadow(rows); R.t_us[1] += qpc_us() - t0; i = ok ? R.nsh : 0; }	/* drawn from MLR's meshes */
 	for (; i < R.nsh; i++) {
 		float at = R.sh[i].atest;
 		if (at != lastat) {
@@ -2444,7 +2444,9 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	int from = gbuffer == 2 ? R.mlr_upto : 0;
 	float zm = 5000.0f / 4999.5f, za = -0.5f * 5000.0f / 4999.5f;
 
+	uint32_t tq0 = qpc_us(), tq1;
 	mlr_tex_scan();
+	tq1 = qpc_us(); R.tw[0] += tq1 - tq0; if (gbuffer == 2) R.t_calls++;
 	if (gbuffer == 1 && R.mlr_replace == 1 && R.mlrf_vb && R.frun_ok && R.mlrf_n) {
 		/* the G-buffer from the scene's own vertices, copied as they were drawn: no work again */
 		float zero[4] = { 0, 0, 0, 0 };
@@ -2497,6 +2499,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			}
 		}
 	}
+	{ uint32_t tq2 = qpc_us(); R.tw[1] += tq2 - tq1; tq1 = tq2; }
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
 	out = m.pData;
 	for (i = from; i < g_mlr_nshapes && n + 3 <= max && nrun < 4096; i++) {
@@ -2686,6 +2689,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			if ((int)n > first) { run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv; run[nrun].ground = tf != NULL; run[nrun].water = isw; nrun++; }
 		}
 	}
+	{ uint32_t tq2 = qpc_us(); R.tw[2] += tq2 - tq1; tq1 = tq2; }
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0);
 	if (gbuffer == 2) { R.mlr_in_runs += nrun; R.mlr_in_tris += n / 3; R.mlr_in_notex += notex; }
 	else if (GetTickCount() - told > 10000) {
@@ -2727,7 +2731,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				R.mlrf_n += n;
 			} else R.frun_ok = 0;
 		}
-		r11_grass_draw();
+		{ uint32_t t0 = qpc_us(); r11_grass_draw(); R.t_us[4] += qpc_us() - t0; }
 		R.scene_drawn = 1;
 		R.fresh = 0;
 		return;					/* the game's next draw sets its own state again */
@@ -2910,7 +2914,7 @@ static int r11_present(struct dev *d)
 			if (R.sun_map && ((R.nsh && !R.wrapped) || (R.mlr_shadows && g_mlr_nshapes))) r11_shadow_pass(cp);
 		}
 		if (R.mlr_gbuffer && (R.ssao || sun)) {
-			r11_mlr_draw(NULL, 1);
+			{ uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 1); R.t_us[2] += qpc_us() - t0; }
 			ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 			cp[36] = 1.0f;
 		}
@@ -3003,7 +3007,7 @@ static int r11_present(struct dev *d)
 			}
 		}
 	}
-	if (GR.ready) r11_grass_map();
+	if (GR.ready) { uint32_t t0 = qpc_us(); r11_grass_map(); R.t_us[3] += qpc_us() - t0; }
 	mlr_frame_done();
 	mlr_tex_sweep();
 	if (g_mlr_nlight) {			/* research: MLR's lights - vtable, intensity, colour */
@@ -3044,6 +3048,17 @@ static int r11_present(struct dev *d)
 		memset(R.mlr_n, 0, sizeof R.mlr_n);
 		memset(R.mlr_t, 0, sizeof R.mlr_t);
 		R.mlr_upto = 0;
+		if (++R.t_frames >= 600) {	/* every 10 s or so: our passes' CPU time per frame */
+			say("d3d11: world draw parts per frame: tex scan %.2f ms, normals pre-pass %.2f, main loop %.2f; %.1f calls a frame",
+			    R.tw[0] / R.t_frames / 1000, R.tw[1] / R.t_frames / 1000, R.tw[2] / R.t_frames / 1000, (double)R.t_calls / R.t_frames);
+			memset(R.tw, 0, sizeof R.tw); R.t_calls = 0;
+			say("d3d11: memory checks per frame: %u, of them system calls %u", g_mlr_nread / R.t_frames, g_mlr_nvq / R.t_frames);
+			g_mlr_nread = g_mlr_nvq = 0;
+			say("d3d11: our CPU per frame: world %.2f ms, shadow map %.2f, G-buffer %.2f, grass map %.2f, grass %.2f",
+			    R.t_us[0] / R.t_frames / 1000, R.t_us[1] / R.t_frames / 1000, R.t_us[2] / R.t_frames / 1000,
+			    R.t_us[3] / R.t_frames / 1000, R.t_us[4] / R.t_frames / 1000);
+			memset(R.t_us, 0, sizeof R.t_us); R.t_frames = 0;
+		}
 		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = R.mlr_kept = 0;
 		if (R.dump_now) {		/* the frame dump ends */
 			if (R.dump_f) { fclose(R.dump_f); R.dump_f = NULL; }

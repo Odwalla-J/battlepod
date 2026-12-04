@@ -491,6 +491,7 @@ Optional, beside the game. A section can be specialised by role -
 | `radar` | `rotate` | 0 | 90 or 270: the radar upright, for a monitor mounted portrait as the pod's was - the game draws it on its side |
 | `shim` | `vsync` | 1 | one main-view frame per refresh of the monitor (DwmFlush), evenly spaced; 2 for every other refresh; 0 to pace by the clock at `max_fps` |
 | `shim` | `max_fps` | 300 with vsync, else 120 | ceiling on the main view's frame rate; 0 for none |
+| `shim` | `vsync_late_us` | 15500 | adaptive vsync: a frame whose work took longer than this (microseconds) is shown at once instead of waiting for the next refresh - just over a refresh no longer halves the rate to 30 fps (Factory, Coliseum: 30 -> 55); 0 always waits |
 | `shim` | `frame_stats` | 0 | log the frame rate, frame times and the shim's copying cost every 10 s |
 | `keys` | `ramp_ms` | 600 | how long I/K/J/L take to push the stick all the way; 0 for all the way at once |
 | `keys` | `mask` | 1 | hide the cockpit's keys from the game |

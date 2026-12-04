@@ -27,7 +27,8 @@ static BYTE *g_mlr_tramp;			/* DrawShape's first 6 bytes, then a jump back */
  * (and forgotten at its end), so the hundreds of checks a frame cost a few
  * system calls. */
 static struct { const char *lo, *hi; } g_mlr_ok[64];
-static int g_mlr_nok;
+static int g_mlr_nok, g_mlr_last;		/* the region that answered last: nearly every check is in it */
+static unsigned g_mlr_nread, g_mlr_nvq;		/* (counted, for the log) */
 
 static int mlr_readable(const void *p, size_t n)
 {
@@ -35,14 +36,18 @@ static int mlr_readable(const void *p, size_t n)
 	const char *a = p, *e = a + n;
 	int i;
 	if (!p || (ULONG_PTR)p < 0x10000 || e < a) return 0;
+	g_mlr_nread++;
+	if (g_mlr_last < g_mlr_nok && a >= g_mlr_ok[g_mlr_last].lo && e <= g_mlr_ok[g_mlr_last].hi) return 1;
 	for (i = 0; i < g_mlr_nok; i++)
-		if (a >= g_mlr_ok[i].lo && e <= g_mlr_ok[i].hi) return 1;
+		if (a >= g_mlr_ok[i].lo && e <= g_mlr_ok[i].hi) { g_mlr_last = i; return 1; }
+	g_mlr_nvq++;
 	if (VirtualQuery(p, &mi, sizeof mi) != sizeof mi || mi.State != MEM_COMMIT) return 0;
 	if (!(mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_READ)) || (mi.Protect & PAGE_GUARD)) return 0;
 	if (e > (const char *)mi.BaseAddress + mi.RegionSize) return 0;
 	i = g_mlr_nok < 64 ? g_mlr_nok++ : (int)(((ULONG_PTR)a >> 12) & 63);
 	g_mlr_ok[i].lo = mi.BaseAddress;
 	g_mlr_ok[i].hi = (const char *)mi.BaseAddress + mi.RegionSize;
+	g_mlr_last = i;
 	return 1;
 }
 

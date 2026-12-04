@@ -975,8 +975,8 @@ static LARGE_INTEGER g_t_freq;
  * [shim] frame_stats = 1 logs the frame rate and frame times every 10 s. */
 static void frame_cap(void)
 {
-	static LARGE_INTEGER freq, next, prev, t_stat;
-	static int fps = -1, vsync, stats;
+	static LARGE_INTEGER freq, next, prev, t_stat, done;	/* done: when the last frame was let go */
+	static int fps = -1, vsync, stats, late_us;
 	static HRESULT (WINAPI *flush)(void);
 	static double worst, sum, busy, busy_max;
 	static int n;
@@ -989,6 +989,7 @@ static void frame_cap(void)
 		vsync = cfg_int("shim", "vsync", 1);
 		fps = cfg_int("shim", "max_fps", vsync ? 300 : 120);
 		stats = cfg_int("shim", "frame_stats", 0);
+		late_us = cfg_int("shim", "vsync_late_us", 15500);	/* adaptive: a frame that took longer is shown at once (0: always wait) */
 		if (dwm) flush = (HRESULT (WINAPI *)(void))GetProcAddress(dwm, "DwmFlush");
 		if (!flush) vsync = 0;
 		if (tbp) tbp(1);			/* Sleep(1) sleeps about 1 ms */
@@ -999,7 +1000,11 @@ static void frame_cap(void)
 		say("frame pacing: %s, at most %d fps", vsync ? "the desktop's refresh (DwmFlush)" : "the clock", fps);
 	}
 	QueryPerformanceCounter(&start);
-	for (n_flush = 0; n_flush < vsync; n_flush++) flush();
+	/* A frame that took longer than a refresh has missed one already: waiting
+	 * for the next made it two (33 ms, 30 fps - Factory, Coliseum, Jungle with
+	 * grass). It is shown at once instead; the desktop composes it, no tearing. */
+	if (!(late_us > 0 && done.QuadPart && (start.QuadPart - done.QuadPart) * 1000000 / freq.QuadPart > late_us))
+		for (n_flush = 0; n_flush < vsync; n_flush++) flush();
 	if (fps > 0) {
 		next.QuadPart += freq.QuadPart / fps;
 		QueryPerformanceCounter(&now);
@@ -1011,6 +1016,7 @@ static void frame_cap(void)
 			QueryPerformanceCounter(&now);
 		}
 	}
+	QueryPerformanceCounter(&done);
 	if (!stats) return;
 	QueryPerformanceCounter(&now);
 	{
