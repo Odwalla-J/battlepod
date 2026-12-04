@@ -109,7 +109,8 @@ def d3d11_get(shim):
             "d3d11_sunmap": shim.get("d3d11", "sun_method", "screen").strip().lower() == "map",
             "d3d11_bloom": shim.get("d3d11", "bloom", "") not in ("0", "0.0"),
             "d3d11_mlr": shim.get("d3d11", "mlr_replace", "0") == "1",
-            "d3d11_grass": shim.get("d3d11", "grass", "0") == "1"}
+            "d3d11_grass": shim.get("d3d11", "grass", "0") == "1",
+            "d3d11_water": shim.get("d3d11", "water", "0") == "1"}
 
 
 def d3d11_set(shim, s):
@@ -130,6 +131,8 @@ def d3d11_set(shim, s):
         shim.set("d3d11", key, mlr)
     # Grass (new geometry on green ground): needs the world drawn by the renderer.
     shim.set("d3d11", "grass", "1" if mlr and s.get("d3d11_grass") else None)
+    # Water (ripples, the ground under it, reflections): with the world drawn by the renderer.
+    shim.set("d3d11", "water", "1" if mlr and s.get("d3d11_water") else None)
 
 
 def mode_list(monitors, current):

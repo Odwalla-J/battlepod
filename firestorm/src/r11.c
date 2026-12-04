@@ -309,8 +309,8 @@ static const char R11_HLSL[] =
 "      float3 deep = cur.rgb * 0.75;\n"
 "      float3 body = lerp(deep, under * lerp(float3(1, 1, 1), cur.rgb * 1.6, 0.5), exp(-depthV / 2.5));\n"
 "      float3 R = reflect(-V, N), refl = wd.rgb;\n"
-"      [loop] for (int k = 0; k < 20; k++) {\n"	/* along the reflected ray, on screen */
-"        float t = 1.5 * pow(1.28, k);\n"
+"      [loop] for (int k = 0; k < 14 && fr > 0.05; k++) {\n"	/* along the reflected ray, on screen (not where it would hardly show) */
+"        float t = 1.5 * pow(1.45, k);\n"
 "        float3 P = i.vv + R * t;\n"
 "        if (P.z < 1) break;\n"
 "        float2 uv = float2(P.x * we.x / P.z * 0.5 + 0.5, 0.5 - P.y * we.y / P.z * 0.5);\n"
