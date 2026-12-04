@@ -151,9 +151,9 @@ static struct {
 	int terrain_depth, tdepth_now;	/* [d3d11] terrain_depth (replace mode, off): our ground takes the game's ground's depth; this draw is the game's ground */
 	int mlr_kept;			/* MLR's opaque draws left to the game: textures we did not draw with */	/* drawn into the scene this frame */
 	ID3D11Buffer *mlrf_vb;		/* the frame's in-scene vertices, copied as drawn: the G-buffer's */
-	struct r11_run { int first, n; ID3D11ShaderResourceView *srv; int ground; } frun[8192];
+	struct r11_run { int first, n; ID3D11ShaderResourceView *srv; int ground, water; } frun[8192];
 	int nfrun, mlrf_n, frun_ok;
-	ID3D11PixelShader *ps_mlr_in;
+	ID3D11PixelShader *ps_mlr_in, *ps_mlr_water;	/* ... and its water (a flat 64x64 mesh: Jungle's) */
 	ID3D11Buffer *cbf;		/* its fog: colour; a, b (fog = a + b * distance), on */
 	double fs[5];			/* the fog's fit this frame: n, sum z, sum f, sum zz, sum zf */
 	float fog_a, fog_b;
@@ -532,6 +532,23 @@ static const char R11_HLSL[] =
 "  float4 c = MT.Sample(MS, i.t);\n"
 "  clip(c.a - 0.3);\n"
 "  float3 col = c.rgb * mlr_lit(i.n, mlr_vpos(i.p, i.vz));\n"
+"  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
+"  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
+"  return o;\n"
+"}\n"
+/* Water drawn as a mesh ([d3d11] water; Jungle's): ripples from its texture, the sky (the fog's colour) at a
+ * glancing view, the sun's glint. */
+"PO ps_mlr_water(MO i) {\n"
+"  PO o;\n"
+"  float4 c = MT.Sample(MS, i.t);\n"
+"  float3 v = mlr_vpos(i.p, i.vz), V = normalize(-v);\n"
+"  float h = dot(c.rgb, 0.333);\n"
+"  float3 N = normalize(normalize(i.n) + float3(ddx(h), 0, ddy(h)) * 6);\n"
+"  if (dot(N, V) < 0) N = -N;\n"
+"  float fr = 0.02 + 0.98 * pow(1 - saturate(dot(N, V)), 5);\n"
+"  float sp = pow(saturate(dot(N, normalize(sun.xyz + V))), 90);\n"
+"  float3 col = c.rgb * mlr_lit(i.n, v);\n"
+"  col = lerp(col, mf_fog.rgb, saturate(fr * 0.8)) + sp * mf_sun.rgb;\n"
 "  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
 "  return o;\n"
@@ -1029,6 +1046,10 @@ static int r11_init(void)
 			ID3DBlob *bi = r11_compile("ps_mlr_in", "ps_5_0");
 			h4 = bi ? ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bi), ID3D10Blob_GetBufferSize(bi), NULL, &R.ps_mlr_in) : E_FAIL;
 			if (bi) ID3D10Blob_Release(bi);
+			if (SUCCEEDED(h4) && (bi = r11_compile("ps_mlr_water", "ps_5_0"))) {	/* not fatal */
+				if (FAILED(ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bi), ID3D10Blob_GetBufferSize(bi), NULL, &R.ps_mlr_water))) R.ps_mlr_water = NULL;
+				ID3D10Blob_Release(bi);
+			}
 			memset(&fb, 0, sizeof fb);
 			fb.ByteWidth = 96 + 16 * 48;
 			fb.Usage = D3D11_USAGE_DYNAMIC;
@@ -1821,6 +1842,14 @@ static void r11_water_frame(void)
 static float g_wtri[R11_WTRI][3][3];
 static int g_nwtri;
 
+/* a triangle of it near the camera: its bounding box within 120 m (big ones' corners can be far) */
+static int r11_wtri_near(const float (*w)[3], const float *c)
+{
+	float lx = fminf(w[0][0], fminf(w[1][0], w[2][0])), hx = fmaxf(w[0][0], fmaxf(w[1][0], w[2][0]));
+	float lz = fminf(w[0][2], fminf(w[1][2], w[2][2])), hz = fmaxf(w[0][2], fmaxf(w[1][2], w[2][2]));
+	return lx < c[3] + 120 && hx > c[3] - 120 && lz < c[11] + 120 && hz > c[11] - 120;
+}
+
 static void r11_water_keep(const float *q, DWORD nv, const WORD *ix, DWORD ni, const float *c)
 {
 	DWORD k, n = ix ? ni : nv;
@@ -1840,7 +1869,7 @@ static void r11_water_keep(const float *q, DWORD nv, const WORD *ix, DWORD ni, c
 			g_wtri[g_nwtri][e][1] = c[7] + vx * c[4] + vy * c[5] + z * c[6];
 			g_wtri[g_nwtri][e][2] = c[11] + vx * c[8] + vy * c[9] + z * c[10];
 		}
-		if (e == 3 && fabsf(g_wtri[g_nwtri][0][0] - c[3]) < 120 && fabsf(g_wtri[g_nwtri][0][2] - c[11]) < 120) g_nwtri++;
+		if (e == 3 && r11_wtri_near(g_wtri[g_nwtri], c)) g_nwtri++;
 	}
 }
 
@@ -2539,6 +2568,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			LPDIRECTDRAWSURFACE7 surf;
 			struct r11_tex *tex;
 			const float *tf = NULL;		/* a terrain patch's frame: min x, min z; its uv factors */
+			int isw;			/* water drawn as a mesh */
 			float tu = 0, tv = 0;
 			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
 			uv = *(const float **)((const BYTE *)prims[k] + 0x1C);
@@ -2569,6 +2599,35 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			if (!(surf = mlr_prim_surface(prims[k])) || !(tex = r11_texture(surf))) {
 				notex++;
 				continue;
+			}
+			isw = 0;
+			if (R.water_on && R.ps_mlr_water && !tf && tex->w == 64 && tex->h == 64) {	/* water drawn as a mesh: all one height */
+				int j; float lo = 1e9f, hi = -1e9f;
+				for (j = 0; j < nv; j++) {
+					const float *P = pv + j * 3;
+					float wy = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7];
+					if (wy < lo) lo = wy; if (wy > hi) hi = wy;
+				}
+				isw = hi - lo < 0.3f;
+				for (t = 0; isw && gbuffer == 2 && t + 2 < ni && g_nwtri < R11_WTRI; t += 3) {	/* for the grass: no blades in it */
+					int e;
+					for (e = 0; e < 3 && ix[t + e] < nv; e++) {
+						const float *P = pv + ix[t + e] * 3;
+						g_wtri[g_nwtri][e][0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3];
+						g_wtri[g_nwtri][e][1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7];
+						g_wtri[g_nwtri][e][2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11];
+					}
+					if (e == 3) {			/* the nearest water seen, for the control port's "where" */
+						const float *g = g_wtri[g_nwtri][0];
+						float dx = g[0] - c[3], dz = g[2] - c[11];
+						if (!R.wnear_at || g[1] < R.wlow) R.wlow = g[1];
+						if (g[1] < R.wlow + 1.0f && (!R.wnear_at || GetTickCount() - R.wnear_at > 2000 ||
+						    dx * dx + dz * dz < (R.wnear[0] - c[3]) * (R.wnear[0] - c[3]) + (R.wnear[2] - c[11]) * (R.wnear[2] - c[11]))) {
+							R.wnear[0] = g[0]; R.wnear[1] = g[1]; R.wnear[2] = g[2]; R.wnear_at = GetTickCount();
+						}
+					}
+					if (e == 3 && r11_wtri_near(g_wtri[g_nwtri], c)) g_nwtri++;
+				}
 			}
 			if (gbuffer == 2) r11_surf_drawn(surf);
 			if (gbuffer == 2 && tf && R.terrain_depth) r11_surf_terrain(surf);
@@ -2654,7 +2713,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				memcpy(out + n * 9, q, sizeof q);
 				n += 3;
 			}
-			if ((int)n > first) { run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv; run[nrun].ground = tf != NULL; nrun++; }
+			if ((int)n > first) { run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv; run[nrun].ground = tf != NULL; run[nrun].water = isw; nrun++; }
 		}
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0);
@@ -2682,6 +2741,8 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.smp_wrap);
 		for (i = 0; i < nrun; i++) {
 			if (R11_STENCIL) ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_ground, run[i].ground ? 1 : 0);
+			if (R.ps_mlr_water && (!i || run[i].water != run[i - 1].water))
+				ID3D11DeviceContext_PSSetShader(R.ctx, run[i].water ? R.ps_mlr_water : R.ps_mlr_in, NULL, 0);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
 			ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
 		}
