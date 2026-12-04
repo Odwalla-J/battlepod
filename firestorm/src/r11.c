@@ -35,6 +35,7 @@ struct r11_tex {
 	DWORD gen, upgen;			/* changed / uploaded */
 	DWORD used;				/* frame last used */
 	DWORD upframe;				/* frame last uploaded */
+	float mean[3];				/* its top level's average colour (0..1), when read: water is not red (Hotplate's lava) */
 	ID3D11Texture2D *t;
 	ID3D11ShaderResourceView *srv;
 };
@@ -189,7 +190,8 @@ static struct {
 	FILE *dump_f;
 	int w_stage; float w_lastup;	/* the frame dump: how far a draw got in r11_is_water (2 camera, 3 HUD, 4 degenerate, 5 not flat, 6 water) */
 	float wnear[3], wlow; DWORD wnear_at;	/* ... the lowest water seen: the sea */	/* the nearest water seen lately (world), when (the control port's "where") */
-	int w_copied;			/* this frame's scene copied for the water (colour: resolved, distance: dres) */
+	int w_copied;
+	float w_col_last[3];		/* the last water candidate's colour (for the log) */			/* this frame's scene copied for the water (colour: resolved, distance: dres) */
 	int wl_n, wl_big;		/* flat see-through pieces within 150 m, counted for the log over 10 s; of them 25 m2 or more */
 	float wl_maxa;
 	DWORD tick;
@@ -1267,6 +1269,16 @@ static int r11_read_level(LPDIRECTDRAWSURFACE7 s, uint32_t *out, DWORD w, DWORD 
 			o[x] = a << 24 | r << 16 | g << 8 | b;
 		}
 	}
+	if (s == t->s && w && h) {			/* the average colour, on a sparse grid */
+		double sr = 0, sg = 0, sb = 0;
+		DWORD n = 0, sx = w > 16 ? w / 16 : 1, sy = h > 16 ? h / 16 : 1;
+		for (y = 0; y < h; y += sy)
+			for (x = 0; x < w; x += sx) {
+				uint32_t c = out[y * w + x];
+				sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255; n++;
+			}
+		t->mean[0] = (float)(sr / n / 255); t->mean[1] = (float)(sg / n / 255); t->mean[2] = (float)(sb / n / 255);
+	}
 	if (g_nr11sf) ((R11Unlock_t)orig_in(g_r11sf, g_nr11sf, s, 32))(s, NULL);
 	else IDirectDrawSurface7_Unlock(s, NULL);
 	return 1;
@@ -1831,6 +1843,23 @@ static int r11_is_water(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, 
 		if (g_mlr_drawing || !tx || tx->w != 64 || tx->h != 64) return 0;
 	}
 	R.w_stage = 2;
+	{	/* not lava: water is not red or orange (Hotplate's lava pools are drawn like water) - the
+		 * texture's average colour times the vertices' (an alpha-only texture: the vertices' alone) */
+		struct r11_tex *tx = r11_texture(R.tex[0]);
+		float col[3] = { 0, 0, 0 };
+		DWORD j, m = nv < 3 ? nv : 3;
+		for (j = 0; j < m; j++) {
+			DWORD d = ((const DWORD *)q)[j * 8 + 4];
+			col[0] += ((d >> 16) & 255) / 255.0f / m; col[1] += ((d >> 8) & 255) / 255.0f / m; col[2] += (d & 255) / 255.0f / m;
+		}
+		if (tx && tx->mean[0] + tx->mean[1] + tx->mean[2] > 0.03f) { col[0] *= tx->mean[0]; col[1] *= tx->mean[1]; col[2] *= tx->mean[2]; }
+		R.w_col_last[0] = col[0]; R.w_col_last[1] = col[1]; R.w_col_last[2] = col[2];
+		if (col[0] > 0.15f && col[0] > 1.6f * col[2] + 0.04f) {
+			static DWORD lt;
+			if (GetTickCount() - lt > 20000) { lt = GetTickCount(); say("d3d11: water: not this one - red (%.2f %.2f %.2f): lava", col[0], col[1], col[2]); }
+			return 0;
+		}
+	}
 	r11_water_frame();
 	if (!R.w_ok) return 0;
 	R.w_stage = 3;
@@ -1853,6 +1882,12 @@ static int r11_is_water(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, 
 	R.w_stage = 5;
 	if (fabsf(n[0] * R.w_up[0] + n[1] * R.w_up[1] + n[2] * R.w_up[2]) / l <= 0.97f) return 0;
 	R.w_stage = 6;
+	{	/* (logged: the textures taken for water, their colour) */
+		static DWORD lt; static int nn;
+		struct r11_tex *tx = r11_texture(R.tex[0]);
+		if (GetTickCount() - lt > 20000) { lt = GetTickCount(); nn = 0; }
+		if (tx && nn++ < 3) say("d3d11: water: texture %p %lux%lu, its colour with the vertices' %.2f %.2f %.2f", (void *)R.tex[0], (unsigned long)tx->w, (unsigned long)tx->h, R.w_col_last[0], R.w_col_last[1], R.w_col_last[2]);
+	}
 	if (R.wl_want && (c = r11_view())) r11_water_keep(q, nv, ix, ni, c);
 	if (R.wl_want && (c = r11_view())) {	/* its level: the lowest big piece (25 m2) within 150 m across */
 		float dx = p[0][0] * c[0] + p[0][1] * c[1] + p[0][2] * c[2], dz = p[0][0] * c[8] + p[0][1] * c[9] + p[0][2] * c[10];
