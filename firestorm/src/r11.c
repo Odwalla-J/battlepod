@@ -631,6 +631,57 @@ static const char R11_HLSL[] =
 "  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
 "  return o;\n"
+"}\n"
+/* Grass from models ([d3d11] grass_model; d3d11\clutter: the pack's grass clumps): an instance per cell, the
+ * green clump where the ground is green, the dry one where it is straw or brown; tinted by the ground. */
+"StructuredBuffer<float4> GV : register(t10);\n"	/* per kind, per vertex: pos, u; normal, v; slice */
+"Texture2DArray GT : register(t11);\n"
+"cbuffer GK : register(b6) { float4 gk_par; float4 gk_tint[2]; };\n"	/* vertices a model, size, dry density, -; the kinds' colours */
+"struct GMV { float4 p : SV_Position; float3 uvs : TEXCOORD0; float3 c : COLOR0; float vz : TEXCOORD1; float3 n : NORMAL; };\n"
+"GMV vs_gmodel(uint vid : SV_VertexID, uint iid : SV_InstanceID) {\n"
+"  GMV o; o.p = float4(0, 0, -1, 1); o.uvs = 0; o.c = 0; o.vz = 0; o.n = float3(0, 1, 0);\n"
+"  uint N = (uint)gr_org.w;\n"
+"  int gx = (int)floor(gr_org.x / gr_org.z) + (int)(iid % N), gz = (int)floor(gr_org.y / gr_org.z) + (int)(iid / N);\n"
+"  uint s = ((uint)gx * 73856093u) ^ ((uint)gz * 19349663u);\n"
+"  float2 w = (float2(gx, gz) + float2(gh(s), gh(s + 1u))) * gr_org.z;\n"
+"  float dist = length(w - gr_cam.xz);\n"
+"  if (dist > gr_par.z) return o;\n"
+"  float2 m = (w - gr_map.xy) * gr_map.z;\n"
+"  if (any(abs(m) >= 0.995)) return o;\n"
+"  float4 g = GM.Load(int3(int((m.x * 0.5 + 0.5) * gr_map.w), int((0.5 - m.y * 0.5) * gr_map.w), 0));\n"
+"  if (g.a < -1e5) return o;\n"	/* water (drawn into the map): none in it - and no cut by a level, which a big flat decal could set */
+"  float green = g.g - max(g.r, g.b);\n"
+"  float far = saturate((gr_par.z - dist) / (gr_par.z * 0.25));\n"
+"  float kg = saturate((green - gr_par.w) * 40) * saturate((green / max(g.g, 0.05) - 0.08) * 10);\n"	/* green, not a pale tint of it */
+"  float hi = max(g.r, max(g.g, g.b)), lo = min(g.r, min(g.g, g.b)), straw = min(g.r, g.g) - g.b;\n"
+"  float kd = saturate((straw - 0.07) * 15) * saturate(((hi - lo) / max(hi, 0.05) - 0.3) * 8) * saturate(1 - green * 30) * saturate((0.6 - hi) * 8) * gk_par.z;\n"	/* straw or brown: saturated, not green, not pale */
+"  float r = gh(s + 2u);\n"
+"  uint kind = r < kg * far ? 0u : (r < (kg + kd) * far ? 1u : 2u);\n"	/* thinned out towards the radius */
+"  if (kind > 1u) return o;\n"
+"  float4 a = GV[(kind * (uint)gk_par.x + vid) * 3], b = GV[(kind * (uint)gk_par.x + vid) * 3 + 1], c = GV[(kind * (uint)gk_par.x + vid) * 3 + 2];\n"
+"  float yaw = gh(s + 3u) * 6.2832, cy = cos(yaw), sy = sin(yaw);\n"
+"  float sc = gk_par.y * (0.55 + 0.65 * gh(s + 4u)) * (0.5 + 0.5 * far);\n"	/* and smaller: no edge */
+"  float3 lp = a.xyz * sc;\n"
+"  float3 P = float3(w.x + cy * lp.x - sy * lp.z, g.a - 0.03 + lp.y, w.y + sy * lp.x + cy * lp.z);\n"
+"  P.xz += float2(sin(gr_cam.w * 1.7 + w.x * 0.21 + w.y * 0.13), cos(gr_cam.w * 1.3 + w.x * 0.17 - w.y * 0.11)) * 0.12 * lp.y;\n"	/* sway: the top, not the root */
+"  float3 d = P - gr_cam.xyz;\n"
+"  float3 v = float3(dot(d, gr_c0.xyz), dot(d, gr_c1.xyz), dot(d, gr_c2.xyz));\n"
+"  o.p = float4(v.x * gr_proj.x, v.y * gr_proj.y, gr_proj.z * v.z + gr_proj.w, v.z);\n"
+"  o.uvs = float3(a.w, b.w, c.x);\n"
+"  o.c = lerp(gk_tint[kind].rgb, g.rgb * 2.2, 0.6) * (0.85 + 0.3 * gh(s + 6u)) * lerp(0.7, 1.1, saturate(lp.y / max(sc, 0.01)));\n"	/* the ground's colour mostly; darker at the root */
+"  o.vz = v.z;\n"
+"  o.n = float3(gr_c0.y, gr_c1.y, gr_c2.y);\n"
+"  return o;\n"
+"}\n"
+"PO ps_gmodel(GMV i) {\n"
+"  PO o;\n"
+"  float4 t = GT.Sample(MS, i.uvs);\n"
+"  float lod = GT.CalculateLevelOfDetail(MS, i.uvs.xy);\n"
+"  clip(t.a * (1 + max(lod, 0) * 0.3) - 0.45);\n"	/* coverage kept as the mips average the blades' alpha away */
+"  float3 col = t.rgb * i.c * mlr_lit(i.n, mlr_vpos(i.p, i.vz));\n"
+"  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
+"  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
+"  return o;\n"
 "}\n";
 
 typedef HRESULT (WINAPI *D3DCompile_t)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,

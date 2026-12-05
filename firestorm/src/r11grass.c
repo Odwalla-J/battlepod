@@ -23,7 +23,127 @@ static struct {
 	float height, width, radius, green, spacing;
 	int cells;			/* the grid's cells a side */
 	int blades;			/* last frame's, for the log: drawn (the GPU keeps or drops each) */
+	/* grass from models ([d3d11] grass_model, d3d11\clutter): the pack's clumps, one an instance */
+	int model, mverts;		/* on; vertices a model (every kind padded to the most) */
+	float msize, mdry;		/* their size; the dry kind's density (a share of the green's) */
+	ID3D11VertexShader *vs_m;
+	ID3D11PixelShader *ps_m;
+	ID3D11Buffer *mv, *mcb;
+	ID3D11ShaderResourceView *mv_srv, *mt_srv;
+	ID3D11Texture2D *mt;
 } GR;
+
+#define GRASS_KINDS 2
+static const char *const g_grass_kind[GRASS_KINDS] = { "grass_green.mesh", "grass_dry.mesh" };
+static const float g_grass_tint[GRASS_KINDS][4] = { { 0.62f, 0.76f, 0.5f, 1 }, { 0.78f, 0.69f, 0.49f, 1 } };	/* the pack's materials' */
+
+/* The models (tools\fbx2mesh.py's .mesh: triangles in metres, y up) as one buffer of triangle-list
+ * vertices, 3 float4 each (pos, u; normal, v; texture slice), and their textures as one array. */
+static int r11_grass_models(const char *dir)
+{
+	char path[MAX_PATH], tex[4][64];
+	float *buf = NULL;
+	uint32_t *pic[4] = { 0 };
+	UINT w = 0, h = 0, pw, ph;
+	int ntex = 0, k, most = 0, ok = 0;
+	struct { float *v; int n; } kind[GRASS_KINDS];
+	D3D11_BUFFER_DESC bd;
+	D3D11_SUBRESOURCE_DATA sd;
+	D3D11_SHADER_RESOURCE_VIEW_DESC sv;
+	D3D11_TEXTURE2D_DESC td;
+	HRESULT hr;
+
+	memset(kind, 0, sizeof kind);
+	for (k = 0; k < GRASS_KINDS; k++) {
+		FILE *f;
+		char hdr[4];
+		uint32_t ver, nv, ni, nm, i;
+		int slot[16];
+		float *vv;
+		uint32_t *ix;
+		snprintf(path, sizeof path, "%s%s", dir, g_grass_kind[k]);
+		if (!(f = fopen(path, "rb"))) { say("d3d11: grass: no %s", path); goto out; }
+		if (fread(hdr, 1, 4, f) != 4 || memcmp(hdr, "M4MS", 4) || fread(&ver, 4, 1, f) != 1 || fread(&nv, 4, 1, f) != 1
+		    || fread(&ni, 4, 1, f) != 1 || fread(&nm, 4, 1, f) != 1 || nv > 65536 || ni > 196608 || nm > 16) {
+			fclose(f); say("d3d11: grass: %s unreadable", path); goto out;
+		}
+		vv = malloc((size_t)nv * 36);
+		ix = malloc((size_t)ni * 4);
+		for (i = 0; i < nm; i++) {
+			char nm64[64], tx[64];
+			int t;
+			if (fread(nm64, 1, 64, f) != 64 || fread(tx, 1, 64, f) != 64) break;
+			tx[63] = 0;
+			for (t = 0; t < ntex && strcmp(tex[t], tx); t++) ;
+			if (t == ntex && ntex < 4) strcpy(tex[ntex++], tx);
+			slot[i] = t < 4 ? t : 0;
+		}
+		if (!vv || !ix || i < nm || fread(vv, 36, nv, f) != nv || fread(ix, 4, ni, f) != ni) {
+			free(vv); free(ix); fclose(f); say("d3d11: grass: %s cut short", path); goto out;
+		}
+		fclose(f);
+		kind[k].v = malloc((size_t)ni * 48);
+		kind[k].n = (int)ni;
+		for (i = 0; kind[k].v && i < ni; i++) {
+			const float *a = vv + (ix[i] < nv ? ix[i] : 0) * 9;
+			float *o = kind[k].v + i * 12;
+			uint32_t mat;
+			memcpy(&mat, a + 8, 4);
+			o[0] = a[0]; o[1] = a[1]; o[2] = a[2]; o[3] = a[6];
+			o[4] = a[3]; o[5] = a[4]; o[6] = a[5]; o[7] = a[7];
+			o[8] = (float)(mat < nm ? slot[mat] : 0); o[9] = o[10] = o[11] = 0;
+		}
+		free(vv); free(ix);
+		if (!kind[k].v) goto out;
+		if (kind[k].n > most) most = kind[k].n;
+	}
+	if (!most || !ntex) goto out;
+	if (!(buf = calloc((size_t)GRASS_KINDS * most, 48))) goto out;	/* padded with nothing (degenerate) */
+	for (k = 0; k < GRASS_KINDS; k++) memcpy(buf + (size_t)k * most * 12, kind[k].v, (size_t)kind[k].n * 48);
+	memset(&bd, 0, sizeof bd);
+	bd.ByteWidth = GRASS_KINDS * most * 48;
+	bd.Usage = D3D11_USAGE_IMMUTABLE;
+	bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+	bd.StructureByteStride = 16;
+	sd.pSysMem = buf; sd.SysMemPitch = sd.SysMemSlicePitch = 0;
+	hr = ID3D11Device_CreateBuffer(R.dev, &bd, &sd, &GR.mv);
+	memset(&sv, 0, sizeof sv);
+	sv.Format = DXGI_FORMAT_UNKNOWN; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = GRASS_KINDS * most * 3;
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)GR.mv, &sv, &GR.mv_srv);
+	if (FAILED(hr)) { say("d3d11: grass: no model buffer (%08lX)", (unsigned long)hr); goto out; }
+	for (k = 0; k < ntex; k++) {
+		snprintf(path, sizeof path, "%s%s", dir, tex[k]);
+		if (!(pic[k] = r11_pic_load(path, &pw, &ph)) || (k && (pw != w || ph != h))) { say("d3d11: grass: %s unreadable or not %ux%u", path, w, h); goto out; }
+		w = pw; h = ph;
+	}
+	memset(&td, 0, sizeof td);
+	td.Width = w; td.Height = h; td.MipLevels = 0; td.ArraySize = ntex;
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &GR.mt);
+	memset(&sv, 0, sizeof sv);
+	sv.Format = td.Format; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+	sv.Texture2DArray.MipLevels = (UINT)-1; sv.Texture2DArray.ArraySize = ntex;
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)GR.mt, &sv, &GR.mt_srv);
+	if (FAILED(hr)) { say("d3d11: grass: no model textures (%08lX)", (unsigned long)hr); goto out; }
+	{
+		UINT mips = 1, s2 = w > h ? w : h;
+		while (s2 > 1) { s2 >>= 1; mips++; }
+		for (k = 0; k < ntex; k++) ID3D11DeviceContext_UpdateSubresource(R.ctx, (ID3D11Resource *)GR.mt, k * mips, NULL, pic[k], w * 4, 0);
+		ID3D11DeviceContext_GenerateMips(R.ctx, GR.mt_srv);
+	}
+	GR.mverts = most;
+	ok = 1;
+	say("d3d11: grass: models from %s, %d vertices each, %d textures of %ux%u", dir, most, ntex, w, h);
+out:
+	for (k = 0; k < GRASS_KINDS; k++) free(kind[k].v);
+	for (k = 0; k < 4; k++) free(pic[k]);
+	free(buf);
+	return ok;
+}
 
 static void r11_grass_init(void)
 {
@@ -40,6 +160,19 @@ static void r11_grass_init(void)
 	cfg_str("d3d11", "grass_radius", "80", v, sizeof v); GR.radius = (float)atof(v);
 	cfg_str("d3d11", "grass_green", "0.02", v, sizeof v); GR.green = (float)atof(v);
 	cfg_str("d3d11", "grass_spacing", "0.4", v, sizeof v); GR.spacing = (float)atof(v);
+	GR.model = cfg_int("d3d11", "grass_model", 1);
+	if (GR.model) {
+		char dir[MAX_PATH], p[MAX_PATH];
+		cfg_str("d3d11", "grass_model_dir", "d3d11\\clutter", p, sizeof p);
+		if (p[0] && p[1] == ':') snprintf(dir, sizeof dir, "%s\\", p);
+		else snprintf(dir, sizeof dir, "%s%s\\", g_dir, p);
+		cfg_str("d3d11", "grass_model_spacing", "0.9", v, sizeof v); GR.spacing = (float)atof(v);
+		cfg_str("d3d11", "grass_model_size", "0.8", v, sizeof v); GR.msize = (float)atof(v);
+		cfg_str("d3d11", "grass_model_dry", "0.5", v, sizeof v); GR.mdry = (float)atof(v);
+		if (GR.msize <= 0.05f || GR.msize > 5) GR.msize = 0.8f;
+		if (GR.mdry < 0 || GR.mdry > 1) GR.mdry = 0.5f;
+		GR.model = r11_grass_models(dir);
+	}
 	if (GR.height <= 0 || GR.height > 20) GR.height = 1.2f;
 	if (GR.width <= 0 || GR.width > 10) GR.width = 0.5f;
 	if (GR.radius < 5 || GR.radius > 150) GR.radius = 80;
@@ -82,6 +215,17 @@ static void r11_grass_init(void)
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 	if (SUCCEEDED(h)) h = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &GR.cb);
+	if (SUCCEEDED(h) && GR.model) {
+		ID3DBlob *mv = r11_compile("vs_gmodel", "vs_5_0"), *mp = r11_compile("ps_gmodel", "ps_5_0");
+		HRESULT hm = mv && mp ? S_OK : E_FAIL;
+		if (SUCCEEDED(hm)) hm = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(mv), ID3D10Blob_GetBufferSize(mv), NULL, &GR.vs_m);
+		if (SUCCEEDED(hm)) hm = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(mp), ID3D10Blob_GetBufferSize(mp), NULL, &GR.ps_m);
+		bd.ByteWidth = 3 * 16;
+		if (SUCCEEDED(hm)) hm = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &GR.mcb);
+		if (mv) ID3D10Blob_Release(mv);
+		if (mp) ID3D10Blob_Release(mp);
+		if (FAILED(hm)) { say("d3d11: grass: no model shaders (%08lX); blades instead", (unsigned long)hm); GR.model = 0; }
+	}
 
 	memset(&rd, 0, sizeof rd);
 	rd.FillMode = D3D11_FILL_SOLID;
@@ -92,8 +236,9 @@ static void r11_grass_init(void)
 	if (FAILED(h)) { say("d3d11: no grass (%08lX)", (unsigned long)h); return; }
 	GR.ready = 1;
 	R.wl_want = 1;			/* the water's level, to keep blades out of it */
-	say("d3d11: grass within %.0f m, %dx%d cells of %.2f m, blades %.2f m tall; the ground's map %dx%d over %.0f m",
-	    GR.radius, GR.cells, GR.cells, GR.spacing, GR.height, GRASS_MAP, GRASS_MAP, 2 * GR.half);
+	say("d3d11: grass within %.0f m, %dx%d cells of %.2f m, %s %.2f; the ground's map %dx%d over %.0f m",
+	    GR.radius, GR.cells, GR.cells, GR.spacing, GR.model ? "clumps (models) sized" : "blades tall", GR.model ? GR.msize : GR.height,
+	    GRASS_MAP, GRASS_MAP, 2 * GR.half);
 }
 
 /* At a frame's end: the frame's terrain patches from above - colour and height. */
@@ -247,11 +392,27 @@ static void r11_grass_draw(void)
 	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
 	ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
 	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-	ID3D11DeviceContext_VSSetShader(R.ctx, GR.vs, NULL, 0);
-	ID3D11DeviceContext_PSSetShader(R.ctx, GR.ps, NULL, 0);
 	ID3D11DeviceContext_VSSetConstantBuffers(R.ctx, 4, 1, &GR.cb);
 	ID3D11DeviceContext_VSSetShaderResources(R.ctx, 8, 1, &GR.map_srv);
-	ID3D11DeviceContext_Draw(R.ctx, GR.cells * GR.cells * 3, 0);
+	if (GR.model && SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)GR.mcb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+		float *k = m.pData;
+		k[0] = (float)GR.mverts; k[1] = GR.msize; k[2] = GR.mdry; k[3] = 0;
+		memcpy(k + 4, g_grass_tint, sizeof g_grass_tint);
+		ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)GR.mcb, 0);
+		ID3D11DeviceContext_VSSetShader(R.ctx, GR.vs_m, NULL, 0);
+		ID3D11DeviceContext_PSSetShader(R.ctx, GR.ps_m, NULL, 0);
+		ID3D11DeviceContext_VSSetConstantBuffers(R.ctx, 6, 1, &GR.mcb);
+		ID3D11DeviceContext_VSSetShaderResources(R.ctx, 10, 1, &GR.mv_srv);
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 11, 1, &GR.mt_srv);
+		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.smp_wrap);
+		ID3D11DeviceContext_DrawInstanced(R.ctx, GR.mverts, GR.cells * GR.cells, 0, 0);
+		ID3D11DeviceContext_VSSetShaderResources(R.ctx, 10, 1, &nul);
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 11, 1, &nul);
+	} else {
+		ID3D11DeviceContext_VSSetShader(R.ctx, GR.vs, NULL, 0);
+		ID3D11DeviceContext_PSSetShader(R.ctx, GR.ps, NULL, 0);
+		ID3D11DeviceContext_Draw(R.ctx, GR.cells * GR.cells * 3, 0);
+	}
 	ID3D11DeviceContext_VSSetShaderResources(R.ctx, 8, 1, &nul);
 	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
 	GR.blades = GR.cells * GR.cells;
