@@ -106,11 +106,27 @@ function pickSlot(i) {
 }
 
 function fillChassis() {
+  // by weight class, light to assault, and by tonnage in each
   const s = $("#ed-chassis"); s.innerHTML = "";
+  const stats = (c) => (cat.specs[c] && cat.specs[c].stats) || {};
+  const order = ["Light", "Medium", "Heavy", "Assault"];
+  const groups = new Map();
   for (const c of cat.chassis) {
-    const o = document.createElement("option");
-    o.value = c; o.textContent = c + (cat.models[c] ? "" : "  (no 3D yet)");
-    s.appendChild(o);
+    const k = stats(c).class || "Other";
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(c);
+  }
+  const keys = [...groups.keys()].sort((a, b) => (order.indexOf(a) + 1 || 9) - (order.indexOf(b) + 1 || 9));
+  for (const k of keys) {
+    const g = document.createElement("optgroup");
+    g.label = k;
+    for (const c of groups.get(k).sort((a, b) => (stats(a).tonnage || 0) - (stats(b).tonnage || 0) || a.localeCompare(b))) {
+      const o = document.createElement("option");
+      o.value = c;
+      o.textContent = c + (stats(c).tonnage ? "  · " + Math.round(stats(c).tonnage) + " t" : "") + (cat.models[c] ? "" : "  (no 3D yet)");
+      g.appendChild(o);
+    }
+    s.appendChild(g);
   }
 }
 function fillVariants() {
