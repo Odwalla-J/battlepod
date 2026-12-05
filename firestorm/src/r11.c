@@ -37,6 +37,7 @@ struct r11_tex {
 	DWORD upframe;				/* frame last uploaded */
 	float mean[3];				/* its top level's average colour (0..1), when read: water is not red (Hotplate's lava) */
 	char name[40];				/* its name (what it holds), when named: for the frame dump */
+	int hd;					/* drawn as a picture (d3d11\textures) */
 	ID3D11Texture2D *t;
 	ID3D11ShaderResourceView *srv;
 };
@@ -1481,6 +1482,7 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 		snprintf(t->name, sizeof t->name, "%s", name);
 		r11_tex_dump(name, px[0], t->w, t->h);
 		if (r11_tex_replace(t, name)) ok = 2;
+		t->hd = ok == 2;
 	}
 	if (ok == 2) {
 		t->upgen = t->gen;
@@ -2832,7 +2834,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				if (tf) {	/* the patch's texture: the ground it covers, and how much per texel */
 					const BYTE *tp = prims[k];
 					int dd;
-					fprintf(R.dump_f, "  surf %p (the game's %p)", (void *)surf, (void *)mlr_prim_surface(prims[k]));
+					fprintf(R.dump_f, "  surf %p (the game's %p) %s %s", (void *)surf, (void *)mlr_prim_surface(prims[k]), tex->name[0] ? tex->name : "-", tex->hd ? "HD" : "orig");
 					fprintf(R.dump_f, "  frame %.0f..%.0f x %.0f..%.0f uv/m %.5f %.5f -> %.2f m/texel; depths", tf[0], tf[2], tf[1], tf[3], tu, tv,
 						tu > 0 ? 1.0f / (tu * (float)tex->w) : 0.0f);
 					for (dd = 0; dd < 8 && (*(const DWORD *)(tp + 0xA8 + 4 * dd) & 0xFFFF); dd++) {
