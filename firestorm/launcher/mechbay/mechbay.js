@@ -177,6 +177,7 @@ function showTitle(m) {
   $("#mech-sub").textContent = (m.nickname ? m.chassis + " · " : "") + v;
   const spec = cat.specs[m.variant || m.chassis] || cat.specs[m.chassis];
   const st = spec ? spec.stats : null;
+  showLoadout(spec);
   const box = $("#stats"); box.innerHTML = "";
   if (!st) return;
   const rows = [["Tonnage", st.tonnage, 100, ""], ["Speed", st.speed, 160, ""], ["Armor", st.armor, 100, ""],
@@ -186,6 +187,44 @@ function showTitle(m) {
     if (v == null) continue;
     box.insertAdjacentHTML("beforeend",
       `<div class="stat"><span>${k}</span><div class="bar"><i style="width:${Math.min(100, (v / top) * 100)}%"></i></div><b>${Math.round(v)}</b></div>`);
+  }
+}
+
+// ---------------------------------------------------------------- loadout
+// The game's weapon names (CLANERLARGELASERREAR) made readable (Clan ER Large Laser, rear).
+const WORDS = [["HEAVYGAUSSRIFLE", "Heavy Gauss Rifle"], ["LIGHTGAUSSRIFLE", "Light Gauss Rifle"], ["GAUSSRIFLE", "Gauss Rifle"],
+  ["MACHINEGUN", "Machine Gun"], ["NARCBEACON", "NARC Beacon"], ["THUNDERBOLT", "Thunderbolt"], ["PULSE", "Pulse"],
+  ["LARGE", "Large"], ["MEDIUM", "Medium"], ["SMALL", "Small"], ["LASER", "Laser"], ["ULTRA", "Ultra "], ["LBX", "LB-X "],
+  ["SSRM", "Streak SRM "], ["SRM", "SRM "], ["MRM", "MRM "], ["LRM", "LRM "], ["PPC", "PPC"], ["AC", "AC/"], ["ER", "ER "]];
+function weaponName(w) {
+  let s = w, out = "", rear = false, clan = false;
+  if (s.startsWith("CLAN")) { clan = true; s = s.slice(4); }
+  if (s.endsWith("REAR")) { rear = true; s = s.slice(0, -4); }
+  while (s) {
+    const m = WORDS.find(([k]) => s.startsWith(k));
+    if (m) { out += (out && !/[ /]$/.test(out) ? " " : "") + m[1]; s = s.slice(m[0].length); continue; }
+    const d = s.match(/^\d+/);
+    if (d) { out += d[0]; s = s.slice(d[0].length); continue; }
+    out += s[0]; s = s.slice(1);
+  }
+  return (clan ? "Clan " : "") + out.trim() + (rear ? " (rear)" : "");
+}
+function showLoadout(spec) {
+  const box = $("#loadout");
+  box.innerHTML = "";
+  const ws = (spec && spec.weapons) || [];
+  if (!ws.length) { box.hidden = true; return; }
+  const count = new Map();
+  for (const w of ws) count.set(w.name, (count.get(w.name) || 0) + 1);
+  box.hidden = false;
+  box.insertAdjacentHTML("beforeend", '<div class="lo-head">Loadout</div>');
+  for (const [n, k] of count) {
+    const row = document.createElement("div");
+    row.className = "lo-row";
+    row.innerHTML = '<b></b><span></span>';
+    row.querySelector("b").textContent = k + "\u00d7";
+    row.querySelector("span").textContent = weaponName(n);
+    box.appendChild(row);
   }
 }
 
