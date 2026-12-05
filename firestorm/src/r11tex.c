@@ -40,10 +40,15 @@ static void r11_tex_name(char *out, size_t n, const uint32_t *px, DWORD w, DWORD
 
 /* ------------------------------------------------ the pictures there are */
 
-#define R11_PICS 8192
+#define R11_PICS 32768	/* (9,054 on 5 December: the list had stopped at 8,192) */
 static struct { char name[48]; char ext[8]; } g_pics[R11_PICS];
 static int g_npics, g_pics_read;
 static char g_picdir[MAX_PATH];
+
+static int r11_pic_cmp(const void *a, const void *b)
+{
+	return _stricmp((const char *)a, (const char *)b);	/* (the name is the struct's first member) */
+}
 
 static void r11_pics_read(void)
 {
@@ -70,18 +75,23 @@ static void r11_pics_read(void)
 		g_npics++;
 	} while (FindNextFileA(h, &f));
 	FindClose(h);
+	qsort(g_pics, g_npics, sizeof g_pics[0], r11_pic_cmp);	/* looked up by halves: thousands of them */
 	say("d3d11: %d texture pictures in %s", g_npics, g_picdir);
 }
 
 static int r11_pic_for(const char *name, char *path, size_t n)
 {
-	int i;
+	int lo = 0, hi;
 	if (!g_pics_read) r11_pics_read();
-	for (i = 0; i < g_npics; i++)
-		if (!_stricmp(g_pics[i].name, name)) {
+	hi = g_npics - 1;
+	while (lo <= hi) {
+		int i = (lo + hi) / 2, c = _stricmp(g_pics[i].name, name);
+		if (!c) {
 			snprintf(path, n, "%s%s%s", g_picdir, g_pics[i].name, g_pics[i].ext);
 			return 1;
 		}
+		if (c < 0) lo = i + 1; else hi = i - 1;
+	}
 	return 0;
 }
 

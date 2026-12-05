@@ -33,6 +33,14 @@ static int g_mlr_fresh;				/* asked afresh, not from the frame's regions: shapes
 						 * frames, whose memory the game may have freed since a region was found
 						 * this frame (a stale region let the shadow map read freed memory: Tline) */
 
+/* The regions found readable this frame, forgotten: at a frame's end the game may have freed what it drew
+ * (a destroyed object, a level swapped) - BigCity: the shadow map read a primitive freed since. */
+static void mlr_regions_forget(void)
+{
+	g_mlr_nok = 0;
+	g_mlr_last = 0;
+}
+
 static int mlr_readable(const void *p, size_t n)
 {
 	MEMORY_BASIC_INFORMATION mi;

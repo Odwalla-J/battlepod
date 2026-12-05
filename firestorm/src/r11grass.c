@@ -257,6 +257,7 @@ static void r11_grass_map(void)
 
 	GR.drawn = 0;
 	if (!GR.ready || !(c = r11_view())) return;
+	mlr_regions_forget();			/* (at the frame's end: some of its shapes may be gone) */
 	mx = floorf(c[3] / step) * step;		/* on the texel grid: the map does not swim */
 	mz = floorf(c[11] / step) * step;
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;

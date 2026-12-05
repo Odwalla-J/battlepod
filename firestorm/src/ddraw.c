@@ -1477,6 +1477,8 @@ static HRESULT fake_primary(struct dev *d, LPDDSURFACEDESC2 want, LPDIRECTDRAWSU
 		forget_surface(s[i]);
 		hook_surface(s[i]);
 	}
+	if (d->back) IDirectDrawSurface7_Release(d->back);	/* the last stand-in's: ours alone (the game's own references,
+							 * from GetAttachedSurface, keep it while it has them) */
 	d->prim = s[0];
 	d->back = s[1];
 	*out = s[0];
@@ -1493,6 +1495,20 @@ static HRESULT WINAPI h_CreateSurface(void *dd, LPDDSURFACEDESC2 sd, LPDIRECTDRA
 
 	DDSURFACEDESC2 own;
 
+	/* A primary that is also a texture: the game copies the primary's description (as our stand-in
+	 * reports it: primary, front buffer, flip, visible) and adds "texture" - for the MFD's picture of a
+	 * target, over and over. Real DirectDraw refuses it; a new stand-in pair each time ran the address
+	 * space out (2 GB in 30 s: the radar's surfaces, then the game's, failed and it crashed). */
+	if (d && d->emulated && (sd->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE) && (sd->ddsCaps.dwCaps & DDSCAPS_TEXTURE)) {
+		static DWORD n, told;
+		n++;
+		if (GetTickCount() - told > 10000) {
+			told = GetTickCount();
+			say("%s%d: a primary that is a texture (caps %08lX) refused, as DirectDraw does (%lu so far)",
+			    KIND[d->kind], d->serial, sd->ddsCaps.dwCaps, (unsigned long)n);
+		}
+		return DDERR_INVALIDCAPS;
+	}
 	if (d && d->emulated && (sd->ddsCaps.dwCaps & DDSCAPS_PRIMARYSURFACE))
 		return fake_primary(d, sd, out);
 	/* A surface asked for without a pixel format gets the display's - the

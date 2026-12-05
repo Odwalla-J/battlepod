@@ -2361,6 +2361,7 @@ static int r11_mlr_shadow(const float *rows)
 	if (!(c = r11_view())) return 0;
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
 	out = m.pData;
+	mlr_regions_forget();				/* (the frame's shapes, read again at its end: some may be gone) */
 	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++)
 		n = r11_mlr_shadow_shape(g_mlr_shapes[i].shape, g_mlr_shapes[i].m, c, rows, out, n, max);
 	for (i = 0; g_mlr_keep_on && i < g_mlr_nkeep && n + 3 <= max; i++) {	/* out of view lately: casters still */

@@ -29,8 +29,13 @@ FLAT = 1.0          # fine detail (RMS against a blur) below which a texture is 
 def pad(src, dst, names=None):
     os.makedirs(dst, exist_ok=True)
     fs = names or sorted(f for f in os.listdir(src) if f.lower().endswith('.png'))
+    bad = 0
     for f in fs:
-        im = Image.open(os.path.join(src, f)).convert('RGBA')
+        try:
+            im = Image.open(os.path.join(src, f)).convert('RGBA')
+        except Exception:               # (a dump cut short: the game stopped while it was written)
+            bad += 1
+            continue
         w, h = im.size
         p = min(PAD, w // 2, h // 2)
         big = Image.new('RGBA', (w + 2 * p, h + 2 * p))
@@ -38,7 +43,7 @@ def pad(src, dst, names=None):
             for dy in (-1, 0, 1):
                 big.paste(im, (p + dx * w, p + dy * h))
         big.save(os.path.join(dst, f))
-    print('padded', len(fs))
+    print('padded', len(fs) - bad, 'unreadable', bad)
 
 
 def trim(src, dst, scale):
