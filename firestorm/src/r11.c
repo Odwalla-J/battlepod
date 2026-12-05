@@ -73,6 +73,14 @@ static struct {
 	UINT w, h;			/* the game's pixels */
 	UINT rw, rh;			/* ours: w, h times scale */
 	UINT msaa, scale, aniso;
+	int terrain_fine;
+	int ground_light;		/* level ground lit to its map's colour (the game's own ground is unlit) */
+	float det_strength, det_fade, det_size;	/* the ground's detail: strength, distance it fades out by, tile (m) */
+	int det_n;			/* its materials (0: none) */
+	float det_ref[8][4];		/* their colours */
+	ID3D11Texture2D *det_tex;
+	ID3D11ShaderResourceView *det_srv;
+	ID3D11Buffer *cbd;		/* ps_mlr_ground's constants */		/* the ground from its finer depth (2.5 m a texel) where it has one */
 	ID3D11Texture2D *rt, *ds, *resolved;
 	ID3D11ShaderResourceView *ds_srv;	/* the depth, readable (multisampled): the water's copy of what is under it */
 	ID3D11PixelShader *ps_wdist;
@@ -148,9 +156,9 @@ static struct {
 	int mlr_in_runs, mlr_in_tris, mlr_in_notex;
 	int mlr_kept;			/* MLR's opaque draws left to the game: textures we did not draw with */	/* drawn into the scene this frame */
 	ID3D11Buffer *mlrf_vb;		/* the frame's in-scene vertices, copied as drawn: the G-buffer's */
-	struct r11_run { int first, n; ID3D11ShaderResourceView *srv; int ground, water; } frun[8192];
+	struct r11_run { int first, n; ID3D11ShaderResourceView *srv; int ground, water; float mu, mv; } frun[8192];
 	int nfrun, mlrf_n, frun_ok;
-	ID3D11PixelShader *ps_mlr_in, *ps_mlr_water;	/* ... and its water (a flat 64x64 mesh: Jungle's) */
+	ID3D11PixelShader *ps_mlr_in, *ps_mlr_water, *ps_mlr_ground;	/* ... and its water (a flat 64x64 mesh: Jungle's) */
 	ID3D11Buffer *cbf;		/* its fog: colour; a, b (fog = a + b * distance), on */
 	double fs[5];			/* the fog's fit this frame: n, sum z, sum f, sum zz, sum zf */
 	float fog_a, fog_b;
@@ -525,6 +533,40 @@ static const char R11_HLSL[] =
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
 "  return o;\n"
 "}\n"
+/* The ground ([d3d11] ground_detail, ground_light): its map's colour times the grain of the two materials
+ * (d3d11\detail) whose colour is nearest, at two sizes, fading with distance; lit so that level ground is its
+ * map's colour (the game's own ground is unlit), slopes lighter or darker by the sun. */
+"Texture2DArray DT : register(t9);\n"
+"cbuffer DC : register(b5) { float4 dc_par; float4 dc_up; float4 dc_run; float4 dc_ref[8]; };\n"
+	/* strength, fade (m), materials, light level ground to 1; view-space up; metres per u, per v, tile sizes; colours */
+"float3 dc_feat(float3 c) { return float3(c.rg / (dot(c, 1) + 0.05) * 6, dot(c, float3(0.3, 0.59, 0.11)) * 1.5); }\n"
+"PO ps_mlr_ground(MO i) {\n"
+"  PO o;\n"
+"  float4 c = MT.Sample(MS, i.t);\n"
+"  float3 v = mlr_vpos(i.p, i.vz);\n"
+"  float3 lit = mlr_lit(i.n, v);\n"
+"  if (dc_par.w > 0.5) lit = min(lit / max(mlr_lit(dc_up.xyz, v), 0.2), 1.4);\n"
+"  float3 base = c.rgb;\n"
+"  float fade = saturate(1 - i.vz / dc_par.y) * dc_par.x;\n"
+"  if (fade > 0 && dc_par.z > 0.5) {\n"
+"    float3 f = dc_feat(base);\n"
+"    int b0 = 0, b1 = 0; float s0 = -1e9, s1 = -1e9;\n"
+"    for (int k = 0; k < (int)dc_par.z; k++) {\n"
+"      float3 d = f - dc_feat(dc_ref[k].rgb); float s = -dot(d, d);\n"
+"      if (s > s0) { s1 = s0; b1 = b0; s0 = s; b0 = k; } else if (s > s1) { s1 = s; b1 = k; }\n"
+"    }\n"
+"    float a = 1 / (1 + exp((s1 - s0) * 6));\n"	/* the nearer's share: a half when both are as near */
+"    float2 m = i.t * dc_run.xy;\n"			/* metres */
+"    float3 d0 = DT.Sample(MS, float3(m / dc_run.z, b0)).rgb + DT.Sample(MS, float3(m / dc_run.w, b0)).rgb;\n"
+"    float3 d1 = DT.Sample(MS, float3(m / dc_run.z, b1)).rgb + DT.Sample(MS, float3(m / dc_run.w, b1)).rgb;\n"
+"    float3 d = max(lerp(d1, d0, a) * (255.0 / 256.0), 0.05);\n"	/* stored halved: the two sizes' sum is their mean */
+"    base *= exp2(clamp(log2(d), -2, 2) * fade);\n"			/* stronger than 1 without going below 0 */
+"  }\n"
+"  float3 col = base * lit;\n"
+"  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
+"  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
+"  return o;\n"
+"}\n"
 /* Water drawn as a mesh ([d3d11] water; Jungle's): ripples from its texture, the sky (the fog's colour) at a
  * glancing view, the sun's glint. */
 "PO ps_mlr_water(MO i) {\n"
@@ -781,6 +823,7 @@ static int r11_swapchain(void)
 }
 
 static void r11_grass_init(void);
+static void r11_detail_init(void);
 static int r11_sun_view(float *out);
 static int r11_surf_was_drawn(LPDIRECTDRAWSURFACE7 s);
 static const float *r11_view(void);
@@ -1024,6 +1067,18 @@ static int r11_init(void)
 			fb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			fb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 			if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateBuffer(R.dev, &fb, NULL, &R.cbf);
+			if (SUCCEEDED(h4) && (bi = r11_compile("ps_mlr_ground", "ps_5_0"))) {	/* the ground's own (not fatal) */
+				fb.ByteWidth = 16 * 11;
+				if (FAILED(ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bi), ID3D10Blob_GetBufferSize(bi), NULL, &R.ps_mlr_ground))
+				    || FAILED(ID3D11Device_CreateBuffer(R.dev, &fb, NULL, &R.cbd))) R.ps_mlr_ground = NULL;
+				ID3D10Blob_Release(bi);
+				R.ground_light = cfg_int("d3d11", "ground_light", 1);
+				R.det_strength = cfg_int("d3d11", "ground_detail", 250) / 100.0f;
+				R.det_fade = (float)cfg_int("d3d11", "ground_detail_fade", 250);
+				R.det_size = cfg_int("d3d11", "ground_detail_size", 400) / 100.0f;
+				if (R.det_size < 0.5f) R.det_size = 0.5f;
+				if (R.ps_mlr_ground) r11_detail_init();
+			}
 		}
 		if (FAILED(h4)) { say("d3d11: no MLR drawing (%08lX)", (unsigned long)h4); R.mlr_draw = R.mlr_gbuffer = R.mlr_replace = 0; }
 		else if (R.mlr_replace == 1 && cfg_int("d3d11", "grass", 0)) r11_grass_init();
@@ -1143,6 +1198,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.mlr_replace = cfg_int("d3d11", "mlr_replace", 0);
 			R.mlr_lights = cfg_int("d3d11", "mlr_lights", 1);
 			R.water_on = cfg_int("d3d11", "water", 0);
+			R.terrain_fine = cfg_int("d3d11", "terrain_fine", 1);
 			if (R.water_on) { mlr_install(); mlr_sort_install(); }
 			if (R.mlr_replace) { mlr_install(); mlr_tex_install(); R.mlr_draw = g_mlr_on; }
 			if (R.mlr_hide || R.mlr_replace || cfg_int("d3d11", "mlr_sort", 0)) mlr_sort_install();
@@ -2554,6 +2610,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			LPDIRECTDRAWSURFACE7 surf;
 			struct r11_tex *tex;
 			const float *tf = NULL;		/* a terrain patch's frame: min x, min z; its uv factors */
+			LPDIRECTDRAWSURFACE7 fine = NULL;	/* its finer depth's texture, drawn instead */
 			int isw;			/* water drawn as a mesh */
 			float tu = 0, tv = 0;
 			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
@@ -2581,8 +2638,31 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				tf = (const float *)(tp + 0xC8 + 16 * d);
 				tu = *(const float *)(tp + 0x148 + 4 * d);
 				tv = *(const float *)(tp + 0x168 + 4 * d);
+				/* A finer depth, when the patch has one and lies inside it: Firestorm's maps
+				 * have two (5 and 2.5 m a texel) and the game, whose terrain manager needs
+				 * compositing data they lack, never leaves the coarser. */
+				if (R.terrain_fine) {
+					int dd;
+					for (dd = 7; dd > d; dd--) {
+						DWORD h2 = *(const DWORD *)(tp + 0xA8 + 4 * dd) & 0xFFFF;
+						const float *f2 = (const float *)(tp + 0xC8 + 16 * dd);
+						LPDIRECTDRAWSURFACE7 s2;
+						int j;
+						if (!h2 || !(f2[2] > f2[0]) || !(f2[3] > f2[1])) continue;
+						for (j = 0; j < nv; j++) {
+							const float *P = pv + j * 3;
+							if (P[0] < f2[0] - 0.5f || P[0] > f2[2] + 0.5f || P[2] < f2[1] - 0.5f || P[2] > f2[3] + 0.5f) break;
+						}
+						if (j < nv || !(s2 = mlr_handle_surface(h2)) || !r11_texture(s2)) continue;
+						fine = s2;
+						tf = f2;
+						tu = *(const float *)(tp + 0x148 + 4 * dd);
+						tv = *(const float *)(tp + 0x168 + 4 * dd);
+						break;
+					}
+				}
 			} else if (nuv < nv || !mlr_readable(uv, (size_t)nv * 8)) continue;
-			if (!(surf = mlr_prim_surface(prims[k])) || !(tex = r11_texture(surf))) {
+			if (!(surf = fine ? fine : mlr_prim_surface(prims[k])) || !(tex = r11_texture(surf))) {
 				notex++;
 				continue;
 			}
@@ -2638,6 +2718,18 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				fprintf(R.dump_f, "%4d ours  shape %d prim vt %08lX nv %d ni %d tex %p %lux%lu terrain %d y0 %.1f%s", R.dump_n++, i,
 					*(const unsigned long *)prims[k], nv, ni, (void *)surf, (unsigned long)tex->w, (unsigned long)tex->h, tf != NULL, wy0, cov > 0 ? "  COVERS" : "");
 				if (cov > 0) fprintf(R.dump_f, " at %.1f m", cov);
+				if (tf) {	/* the patch's texture: the ground it covers, and how much per texel */
+					const BYTE *tp = prims[k];
+					int dd;
+					fprintf(R.dump_f, "  frame %.0f..%.0f x %.0f..%.0f uv/m %.5f %.5f -> %.2f m/texel; depths", tf[0], tf[2], tf[1], tf[3], tu, tv,
+						tu > 0 ? 1.0f / (tu * (float)tex->w) : 0.0f);
+					for (dd = 0; dd < 8 && (*(const DWORD *)(tp + 0xA8 + 4 * dd) & 0xFFFF); dd++) {
+						const float *f2 = (const float *)(tp + 0xC8 + 16 * dd);
+						float u2 = *(const float *)(tp + 0x148 + 4 * dd);
+						fprintf(R.dump_f, " [%d%s %04lX %.0f..%.0f x %.0f..%.0f %.2f m/tx]", dd, dd == (int)((tf - (const float *)(tp + 0xC8)) / 4) ? "*" : "",
+							(unsigned long)(*(const DWORD *)(tp + 0xA8 + 4 * dd) & 0xFFFF), f2[0], f2[2], f2[1], f2[3], u2 > 0 ? 1.0f / (u2 * 256.0f) : 0.0f);
+					}
+				}
 				fputc('\n', R.dump_f);
 			}
 			/* The vertices in view space once, and smooth normals: each vertex
@@ -2722,7 +2814,8 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				memcpy(out + n * 9, q, sizeof q);
 				n += 3;
 			}
-			if ((int)n > first) { run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv; run[nrun].ground = tf != NULL; run[nrun].water = isw; nrun++; }
+			if ((int)n > first) { run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv; run[nrun].ground = tf != NULL; run[nrun].water = isw;
+				run[nrun].mu = tf && tu > 0 ? 1.0f / tu : 0; run[nrun].mv = tf && tv > 0 ? 1.0f / tv : 0; nrun++; }
 		}
 	}
 	{ uint32_t tq2 = qpc_us(); R.tw[2] += tq2 - tq1; tq1 = tq2; }
@@ -2735,6 +2828,8 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	}
 	if (gbuffer == 2) {				/* into the scene's targets, with the game's depth */
 		ID3D11Buffer *cbs[2] = { R.cbp, R.cbf };
+		ID3D11PixelShader *prev_ps = NULL;
+		float dc_mu = -1, dc_mv = -1;
 		if (!n) return;
 		r11_bind_targets();
 		r11_mlr_consts();
@@ -2749,9 +2844,29 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 1, 1, &cbs[0]);
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 3, 1, &cbs[1]);
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.smp_wrap);
+		if (R.ps_mlr_ground) {
+			ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 5, 1, &R.cbd);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 9, 1, &R.det_srv);
+		}
 		for (i = 0; i < nrun; i++) {
-			if (R.ps_mlr_water && (!i || run[i].water != run[i - 1].water))
-				ID3D11DeviceContext_PSSetShader(R.ctx, run[i].water ? R.ps_mlr_water : R.ps_mlr_in, NULL, 0);
+			ID3D11PixelShader *ps = run[i].water && R.ps_mlr_water ? R.ps_mlr_water : run[i].ground && R.ps_mlr_ground ? R.ps_mlr_ground : R.ps_mlr_in;
+			if (!i || ps != prev_ps) ID3D11DeviceContext_PSSetShader(R.ctx, ps, NULL, 0);
+			prev_ps = ps;
+			if (ps == R.ps_mlr_ground && (run[i].mu != dc_mu || run[i].mv != dc_mv)) {	/* the ground's constants: its texture's metres per uv */
+				D3D11_MAPPED_SUBRESOURCE dm;
+				float d[44];
+				int e;
+				dc_mu = run[i].mu; dc_mv = run[i].mv;
+				memset(d, 0, sizeof d);
+				d[0] = R.det_n ? R.det_strength : 0; d[1] = R.det_fade; d[2] = (float)R.det_n; d[3] = R.ground_light ? 1.0f : 0.0f;
+				d[4] = c[4]; d[5] = c[5]; d[6] = c[6];		/* the world's up, in view space */
+				d[8] = dc_mu; d[9] = dc_mv; d[10] = R.det_size; d[11] = R.det_size * 2.7f;
+				for (e = 0; e < R.det_n; e++) memcpy(d + 12 + 4 * e, R.det_ref[e], 16);
+				if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbd, 0, D3D11_MAP_WRITE_DISCARD, 0, &dm))) {
+					memcpy(dm.pData, d, sizeof d);
+					ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cbd, 0);
+				}
+			}
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
 			ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
 		}

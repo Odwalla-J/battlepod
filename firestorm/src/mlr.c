@@ -443,14 +443,21 @@ static void mlr_tex_scan(void)
 }
 
 /* The DirectDraw surface of a primitive's texture, or NULL. */
+static LPDIRECTDRAWSURFACE7 mlr_handle_surface(DWORD h);
+
 static LPDIRECTDRAWSURFACE7 mlr_prim_surface(void *prim)
 {
-	DWORD h;
+	if (!mlr_readable((const BYTE *)prim + 0x24, 4)) return NULL;
+	return mlr_handle_surface(*(const DWORD *)((const BYTE *)prim + 0x24));
+}
+
+/* An MLR texture handle's surface (as GameOS's drawing finds it). */
+static LPDIRECTDRAWSURFACE7 mlr_handle_surface(DWORD h)
+{
 	void *gos = NULL;
 	LPDIRECTDRAWSURFACE7 s;
 	int k, at = -1;
-	if (!mlr_readable((const BYTE *)prim + 0x24, 4)) return NULL;
-	h = *(const DWORD *)((const BYTE *)prim + 0x24) & 0x7FFF;	/* bit 15 is a flag of the state's */
+	h &= 0x7FFF;			/* bit 15 is a flag of the state's */
 	if (!h) return NULL;
 	for (k = 0; k < g_nmlr_tex; k++)
 		if (g_mlr_tex[k].handle == h) { gos = g_mlr_tex[k].gos; at = k; break; }

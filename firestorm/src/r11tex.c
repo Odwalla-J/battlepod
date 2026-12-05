@@ -208,3 +208,61 @@ static int r11_tex_replace(struct r11_tex *t, const char *name)
 	free(px);
 	return t->srv != NULL;
 }
+
+/* The ground's detail ([d3d11] ground_detail): the materials' grain from d3d11\detail (tools\detail_prep.py),
+ * one texture array, mipmapped on the card; detail.txt lists them in order, each with its average colour. */
+static void r11_detail_init(void)
+{
+	char dir[MAX_PATH], path[MAX_PATH], line[256], file[64];
+	D3D11_TEXTURE2D_DESC td;
+	D3D11_SHADER_RESOURCE_VIEW_DESC sv;
+	uint32_t *px[8];
+	UINT w = 0, h = 0, pw, ph;
+	float rgb[3];
+	int n = 0, k;
+	FILE *f;
+	HRESULT hr;
+
+	R.det_n = 0;
+	if (!R.det_strength) return;
+	cfg_str("d3d11", "ground_detail_dir", "d3d11\\detail", path, sizeof path);
+	if (path[0] && path[1] == ':') snprintf(dir, sizeof dir, "%s\\", path);
+	else snprintf(dir, sizeof dir, "%s%s\\", g_dir, path);
+	snprintf(path, sizeof path, "%sdetail.txt", dir);
+	if (!(f = fopen(path, "r"))) { say("d3d11: no ground detail (%s not found)", path); return; }
+	while (n < 8 && fgets(line, sizeof line, f)) {
+		if (sscanf(line, "%63s %f %f %f", file, &rgb[0], &rgb[1], &rgb[2]) != 4) continue;
+		snprintf(path, sizeof path, "%s%s", dir, file);
+		if (!(px[n] = r11_pic_load(path, &pw, &ph))) { say("d3d11: ground detail: %s unreadable", path); continue; }
+		if (n && (pw != w || ph != h)) { say("d3d11: ground detail: %s is %ux%u, not %ux%u", path, pw, ph, w, h); free(px[n]); continue; }
+		w = pw; h = ph;
+		R.det_ref[n][0] = rgb[0]; R.det_ref[n][1] = rgb[1]; R.det_ref[n][2] = rgb[2]; R.det_ref[n][3] = 1;
+		n++;
+	}
+	fclose(f);
+	if (!n) return;
+	memset(&td, 0, sizeof td);
+	td.Width = w; td.Height = h; td.MipLevels = 0; td.ArraySize = n;
+	td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.det_tex);
+	if (SUCCEEDED(hr)) {
+		UINT mips = 1, s = w > h ? w : h;
+		while (s > 1) { s >>= 1; mips++; }
+		memset(&sv, 0, sizeof sv);
+		sv.Format = td.Format; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+		sv.Texture2DArray.MipLevels = (UINT)-1; sv.Texture2DArray.ArraySize = n;
+		hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.det_tex, &sv, &R.det_srv);
+		if (SUCCEEDED(hr)) {
+			for (k = 0; k < n; k++)
+				ID3D11DeviceContext_UpdateSubresource(R.ctx, (ID3D11Resource *)R.det_tex, k * mips, NULL, px[k], w * 4, 0);
+			ID3D11DeviceContext_GenerateMips(R.ctx, R.det_srv);
+			R.det_n = n;
+			say("d3d11: ground detail: %d materials of %ux%u from %s, strength %.2f, out to %.0f m, %.1f and %.1f m tiles",
+			    n, w, h, dir, R.det_strength, R.det_fade, R.det_size, R.det_size * 2.7f);
+		}
+	}
+	if (FAILED(hr)) say("d3d11: no ground detail texture (%08lX)", (unsigned long)hr);
+	for (k = 0; k < n; k++) free(px[k]);
+}
