@@ -235,8 +235,9 @@ def main():
         ai = len(accs) - 1
         base = None if name.endswith(('_64x64', '_32x32')) else base_skin(a.game, name)
         if base:                                    # the skin unpainted, its camo mask in alpha: the bay paints it
-            b = io.BytesIO()
-            Image.open(base).convert('RGBA').save(b, 'PNG', optimize=True)
+            hd = os.path.join(os.path.dirname(os.path.dirname(base)), 'bases_hd', os.path.basename(base))
+            b = io.BytesIO()                        # (mechbay_hd.py's, 1024 x 1024, where made)
+            Image.open(hd if os.path.exists(hd) else base).convert('RGBA').save(b, 'PNG', optimize=True)
             data, mime, hd, alpha = b.getvalue(), 'image/png', False, False
             print('skin %s: %s' % (name, os.path.basename(base)))
         else:

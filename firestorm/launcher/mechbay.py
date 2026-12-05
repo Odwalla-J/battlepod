@@ -59,7 +59,8 @@ class MechBay:
         self.game = game
         self.dir = os.path.join(game, "profiles")
         self.models = os.path.join(self.dir, "mechbay", "models")
-        self.livery = os.path.join(self.dir, "mechbay", "livery")     # tools\mechbay_livery.py: the game's camos and units
+        self.livery = os.path.join(self.dir, "mechbay", "livery")         # tools\mechbay_livery.py: the game's camos and units
+        self.livery_hd = os.path.join(self.dir, "mechbay", "livery_hd")   # tools\mechbay_hd.py: the camos at 1024
         self.catalog_fn, self.chassis, self.variant_ok, self.on_change = catalog, chassis, variant_ok, on_change
         self.lock = lock or threading.Lock()
         self.sessions = {}               # token -> (pilot id, expiry)
@@ -166,7 +167,8 @@ class MechBay:
                 self._write(r)
             elif not secrets.compare_digest(self._hash(pin, p["pin"]["salt"]), p["pin"]["hash"]):
                 f += 1
-                self.tries[key] = (f, time.time() + (30 if f >= 5 else 0))
+                # held off after 5 misses: 30 s, doubling each miss after, an hour at most
+                self.tries[key] = (f, time.time() + (min(3600, 30 * 2 ** (f - 5)) if f >= 5 else 0))
                 raise BayError("that PIN is not %s's" % p["name"], 403)
             self.tries.pop(key, None)
             return {"token": self._session(p["id"]), "pilot": self._view(p)}
@@ -256,7 +258,9 @@ class MechBay:
         for k, ext, n in (("camo", "jpg", CAMOS), ("unit", "png", UNITS)):
             for i in range(1, n + 1):
                 f = "%s_%02d.%s" % (k, i, ext)
-                if os.path.exists(os.path.join(self.livery, f)):
+                if os.path.exists(os.path.join(self.livery_hd, f)):
+                    paint[k][i] = "livery_hd/" + f
+                elif os.path.exists(os.path.join(self.livery, f)):
                     paint[k][i] = "livery/" + f
         c["paint"] = paint
         return c
@@ -273,6 +277,8 @@ class MechBay:
             return self._file(self.models, urllib.parse.unquote(rel[7:]))
         if rel.startswith("livery/"):
             return self._file(self.livery, urllib.parse.unquote(rel[7:]))
+        if rel.startswith("livery_hd/"):
+            return self._file(self.livery_hd, urllib.parse.unquote(rel[10:]))
         return self._file(WEB, rel or "index.html")
 
     def _file(self, root, rel):
