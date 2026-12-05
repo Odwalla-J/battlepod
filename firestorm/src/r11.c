@@ -2137,7 +2137,12 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 				}
 				if (g_mlr_nshapes > R.mlr_upto) { uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 2); R.t_us[0] += qpc_us() - t0; }
 				if (r11_surf_was_drawn(R.tex[0])) {
-					if (R.dump_now && R.dump_f) fprintf(R.dump_f, "       -> left out: ours drawn instead\n");
+					if (R.dump_now && R.dump_f) {
+						DWORD jj;
+						fprintf(R.dump_f, "       -> left out: ours drawn instead\n");
+						for (jj = 0; jj < nv && jj < 64; jj++)	/* research: the game's own ground, where and how textured */
+							fprintf(R.dump_f, "UVG %.1f %.1f %.5f %.5f %.5f\n", q[jj * 8], q[jj * 8 + 1], q[jj * 8 + 3], q[jj * 8 + 6], q[jj * 8 + 7]);
+					}
 					return;
 				}
 				R.mlr_kept++;			/* its texture is not one we drew with: the game's draw stays */
@@ -2898,10 +2903,17 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 					/* behind the camera too: the GPU clips the triangle (a big ground one must not go) */
 					q[e][0] = vv[e][0] * fx; q[e][1] = vv[e][1] * fy;
 					q[e][2] = zm * vv[e][2] + za; q[e][3] = vv[e][2];
-					if (tf) { q[e][4] = (P[0] - tf[0]) * tu; q[e][5] = 1.0f - (P[2] - tf[1]) * tv;	/* v runs the other way (the game's own ground draws, measured) */ }
+					if (tf) { q[e][4] = 1.0f - (P[0] - tf[0]) * tu; q[e][5] = 1.0f - (P[2] - tf[1]) * tv;	/* both run the other way: matched to the game's own ground draws vertex by vertex (u was not: the map mirrored in each frame) */ }
 					else { q[e][4] = uv[ix[t + e] * 2]; q[e][5] = uv[ix[t + e] * 2 + 1]; }
 				}
 				if (e < 3) continue;
+				if (tf && gbuffer == 2 && R.dump_now && R.dump_f)	/* research: ours, where and how textured */
+					for (e = 0; e < 3; e++) {
+						const float *P = pv + ix[t + e] * 3;
+						fprintf(R.dump_f, "UVO %.1f %.1f %.5f %.3f %.3f %.5f %.5f %.1f %.1f %.6f %.6f\n",
+							(q[e][0] / q[e][3] + 1) * R.w * 0.5f - 0.5f, (1 - q[e][1] / q[e][3]) * R.h * 0.5f - 0.5f, 1 / q[e][3],
+							P[0], P[2], q[e][4], q[e][5], tf[0], tf[1], tu, tv);
+					}
 				for (e = 0; e < 3; e++) { e1[e] = vv[1][e] - vv[0][e]; e2[e] = vv[2][e] - vv[0][e]; }
 				nn[0] = e1[1] * e2[2] - e1[2] * e2[1]; nn[1] = e1[2] * e2[0] - e1[0] * e2[2]; nn[2] = e1[0] * e2[1] - e1[1] * e2[0];
 				l = sqrtf(nn[0] * nn[0] + nn[1] * nn[1] + nn[2] * nn[2]);
@@ -2967,7 +2979,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				memset(d, 0, sizeof d);
 				d[0] = R.det_n ? R.det_strength : 0; d[1] = R.det_fade; d[2] = (float)R.det_n; d[3] = R.ground_light ? 1.0f : 0.0f;
 				d[4] = c[4]; d[5] = c[5]; d[6] = c[6];		/* the world's up, in view space */
-				d[8] = dc_mu; d[9] = dc_mv; d[10] = R.det_size; d[11] = R.det_size * 2.7f;
+				d[8] = dc_mu; d[9] = dc_mv; d[10] = R.det_size; d[11] = R.det_size * 2.5f;	/* (sizes that 640 m divides: no seam where frames meet) */
 				for (e = 0; e < R.det_n; e++) memcpy(d + 12 + 4 * e, R.det_ref[e], 16);
 				if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbd, 0, D3D11_MAP_WRITE_DISCARD, 0, &dm))) {
 					memcpy(dm.pData, d, sizeof d);

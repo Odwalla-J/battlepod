@@ -281,7 +281,7 @@ static void r11_detail_init(void)
 			ID3D11DeviceContext_GenerateMips(R.ctx, R.det_srv);
 			R.det_n = n;
 			say("d3d11: ground detail: %d materials of %ux%u from %s, strength %.2f, out to %.0f m, %.1f and %.1f m tiles",
-			    n, w, h, dir, R.det_strength, R.det_fade, R.det_size, R.det_size * 2.7f);
+			    n, w, h, dir, R.det_strength, R.det_fade, R.det_size, R.det_size * 2.5f);
 		}
 	}
 	if (FAILED(hr)) say("d3d11: no ground detail texture (%08lX)", (unsigned long)hr);
