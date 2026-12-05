@@ -2211,9 +2211,10 @@ static int r11_mlr_shadow(const float *rows)
 		float dx = M[3] - c[3], dy = M[7] - c[7], dz = M[11] - c[11];
 		if (dx * dx + dy * dy + dz * dz > (R.smap_range + 200.0f) * (R.smap_range + 200.0f)) continue;
 		for (j = 0; j < g_mlr_nshapes && g_mlr_shapes[j].shape != g_mlr_keep[i].shape; j++) ;
-		if (j < g_mlr_nshapes || !mlr_keep_ok(g_mlr_keep[i].shape)) continue;
-		n = r11_mlr_shadow_shape(g_mlr_keep[i].shape, M, c, rows, out, n, max);
-		kept++;
+		if (j < g_mlr_nshapes) continue;
+		g_mlr_fresh = 1;
+		if (mlr_keep_ok(g_mlr_keep[i].shape)) { n = r11_mlr_shadow_shape(g_mlr_keep[i].shape, M, c, rows, out, n, max); kept++; }
+		g_mlr_fresh = 0;
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlr_vb, 0);
 	R.mlr_tris = n / 3;

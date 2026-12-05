@@ -29,6 +29,9 @@ static BYTE *g_mlr_tramp;			/* DrawShape's first 6 bytes, then a jump back */
 static struct { const char *lo, *hi; } g_mlr_ok[64];
 static int g_mlr_nok, g_mlr_last;		/* the region that answered last: nearly every check is in it */
 static unsigned g_mlr_nread, g_mlr_nvq;		/* (counted, for the log) */
+static int g_mlr_fresh;				/* asked afresh, not from the frame's regions: shapes kept from earlier
+						 * frames, whose memory the game may have freed since a region was found
+						 * this frame (a stale region let the shadow map read freed memory: Tline) */
 
 static int mlr_readable(const void *p, size_t n)
 {
@@ -37,9 +40,11 @@ static int mlr_readable(const void *p, size_t n)
 	int i;
 	if (!p || (ULONG_PTR)p < 0x10000 || e < a) return 0;
 	g_mlr_nread++;
+	if (g_mlr_fresh) goto ask;
 	if (g_mlr_last < g_mlr_nok && a >= g_mlr_ok[g_mlr_last].lo && e <= g_mlr_ok[g_mlr_last].hi) return 1;
 	for (i = 0; i < g_mlr_nok; i++)
 		if (a >= g_mlr_ok[i].lo && e <= g_mlr_ok[i].hi) { g_mlr_last = i; return 1; }
+ask:
 	g_mlr_nvq++;
 	if (VirtualQuery(p, &mi, sizeof mi) != sizeof mi || mi.State != MEM_COMMIT) return 0;
 	if (!(mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_READ)) || (mi.Protect & PAGE_GUARD)) return 0;
