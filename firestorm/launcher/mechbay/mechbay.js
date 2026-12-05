@@ -19,6 +19,8 @@ async function api(method, what, body) {
   return j;
 }
 const gamePic = (p) => (p ? "/game/" + p.split("/").map(encodeURIComponent).join("/") : "");
+// a camo's or unit's picture: the game's own (tools\mechbay_livery.py), else the console's small one
+const liveryPic = (k, i) => (cat.paint && cat.paint[k][i]) || gamePic(cat.livery[k][i]);
 
 // ---------------------------------------------------------------- signing in
 let creating = false;
@@ -82,9 +84,9 @@ function renderSlots() {
     if (m && pilot.primary === i) d.querySelector(".name").insertAdjacentHTML("beforeend", '<span class="star">★ PRIMARY</span>');
     d.querySelector(".var").textContent = m ? (m.nickname ? m.chassis + " · " : "") + variantLabel(m) : "";
     if (m) {
-      const camo = cat.livery.camo[m.camo], unit = cat.livery.unit[m.unit];
-      if (camo) d.querySelector(".liv").insertAdjacentHTML("beforeend", `<img src="${gamePic(camo)}" alt="">`);
-      if (unit) d.querySelector(".liv").insertAdjacentHTML("beforeend", `<img src="${gamePic(unit)}" alt="">`);
+      const camo = liveryPic("camo", m.camo), unit = liveryPic("unit", m.unit);
+      if (camo) d.querySelector(".liv").insertAdjacentHTML("beforeend", `<img src="${camo}" alt="">`);
+      if (unit) d.querySelector(".liv").insertAdjacentHTML("beforeend", `<img src="${unit}" alt="">`);
     }
     d.onclick = () => pickSlot(i);
     box.appendChild(d);
@@ -116,12 +118,13 @@ function fillVariants() {
   }
   s.value = draft.variant || "";
 }
-function swatches(box, n, pics, cur, set) {
+function swatches(box, n, kind, cur, set) {
   box.innerHTML = "";
   for (let i = 1; i <= n; i++) {
     const b = document.createElement("button");
     b.className = i === cur ? "on" : ""; b.title = String(i);
-    b.innerHTML = pics[i] ? `<img src="${gamePic(pics[i])}" alt="${i}">` : `<span class="num">${i}</span>`;
+    const pic = liveryPic(kind, i);
+    b.innerHTML = pic ? `<img src="${pic}" alt="${i}">` : `<span class="num">${i}</span>`;
     b.onclick = () => set(i);
     box.appendChild(b);
   }
@@ -132,8 +135,8 @@ function renderEditor() {
   $("#ed-primary").hidden = !(m && pilot.primary === sel);
   $("#ed-chassis").value = draft.chassis;
   fillVariants();
-  swatches($("#ed-camo"), cat.livery.camos, cat.livery.camo, draft.camo, (i) => { draft.camo = i; renderEditor(); applyLivery(); });
-  swatches($("#ed-unit"), cat.livery.units, cat.livery.unit, draft.unit, (i) => { draft.unit = i; renderEditor(); applyLivery(); });
+  swatches($("#ed-camo"), cat.livery.camos, "camo", draft.camo, (i) => { draft.camo = i; renderEditor(); applyLivery(); });
+  swatches($("#ed-unit"), cat.livery.units, "unit", draft.unit, (i) => { draft.unit = i; renderEditor(); applyLivery(); });
   $("#ed-camo-n").textContent = "#" + draft.camo;
   $("#ed-unit-n").textContent = "#" + draft.unit;
   $("#ed-nick").value = draft.nickname || "";
@@ -250,9 +253,8 @@ async function show(m) {
     if (!o.isMesh) return;
     const mat = o.material;
     if (mat.userData && mat.userData.role === "decal") decals.push(mat);
-    else if (mat.map) skins.push(mat);
+    else if (mat.userData && mat.userData.role === "skin" && mat.map) { mat.userData.skin = mat.map.image; skins.push(mat); }
   });
-  for (const mat of skins) camoShader(mat);
   const box = new THREE.Box3().setFromObject(model);
   frame(box.max.y - box.min.y);
   turn.add(model);
@@ -260,60 +262,73 @@ async function show(m) {
 }
 
 // ---------------------------------------------------------------- camo and unit on the model
-// The game paints the camo into the skin when the 'Mech loads; until that is worked out, a preview:
-// the skin's coloured (camo) parts take the chosen pattern, its grey and metal parts stay.
-const camoTex = {};
-function camoTexture(i) {
-  if (camoTex[i]) return camoTex[i];
-  const p = cat.livery.camo[i];
-  if (!p) return null;
-  const t = texLoader.load(gamePic(p));
-  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.magFilter = THREE.LinearFilter;
-  return (camoTex[i] = t);
+// As the game paints a 'Mech: the skin (in the model, unpainted) carries in its alpha how much of it shows
+// over the camo, the camo tiled 1:1 on it -  painted = a * skin + (1 - a) * camo  - done here on a canvas
+// (tools\mechbay_livery.py has the camos and units out of the game). A model without that (role "skin")
+// keeps the paint it was captured in.
+const pics = {};
+function picture(url) {
+  if (!pics[url]) pics[url] = new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = url; });
+  return pics[url];
 }
-function camoShader(mat) {
-  mat.userData.camo = { value: null }, mat.userData.camoOn = { value: 0 };
-  mat.onBeforeCompile = (sh) => {
-    sh.uniforms.camoMap = mat.userData.camo; sh.uniforms.camoOn = mat.userData.camoOn;
-    sh.fragmentShader = "uniform sampler2D camoMap; uniform float camoOn;\n" + sh.fragmentShader.replace(
-      "#include <map_fragment>",
-      `#include <map_fragment>
-      if (camoOn > 0.5) {
-        vec3 c = diffuseColor.rgb;
-        float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-        float m = smoothstep(0.035, 0.11, chroma);
-        float lum = dot(c, vec3(0.299, 0.587, 0.114));
-        vec3 pat = texture2D(camoMap, vMapUv * 6.0).rgb;
-        diffuseColor.rgb = mix(c, pat * clamp(lum / 0.22, 0.35, 1.6), m * 0.9);
-      }`);
-  };
-  mat.needsUpdate = true;
+function pixels(img, w, h) {
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+  const g = cv.getContext("2d", { willReadFrequently: true });
+  g.drawImage(img, 0, 0, w, h);
+  return g.getImageData(0, 0, w, h);
+}
+const skinPixels = new WeakMap();
+function paintSkin(mat, camoImg) {
+  const src = mat.userData.skin;
+  const w = src.width, h = src.height;
+  let base = skinPixels.get(mat);
+  if (!base) { base = pixels(src, w, h); skinPixels.set(mat, base); }
+  const camo = pixels(camoImg, w, h).data, b = base.data;
+  let tex = mat.userData.painted;
+  if (!tex) {
+    const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+    tex = new THREE.CanvasTexture(cv);
+    tex.flipY = false; tex.colorSpace = THREE.SRGBColorSpace; tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    mat.userData.painted = tex;
+  }
+  const g = tex.image.getContext("2d"), out = g.createImageData(w, h), o = out.data;
+  for (let k = 0; k < o.length; k += 4) {
+    const a = b[k + 3] / 255, c = 1 - a;
+    o[k] = b[k] * a + camo[k] * c; o[k + 1] = b[k + 1] * a + camo[k + 1] * c; o[k + 2] = b[k + 2] * a + camo[k + 2] * c; o[k + 3] = 255;
+  }
+  g.putImageData(out, 0, 0);
+  tex.needsUpdate = true;
+  mat.map = tex; mat.needsUpdate = true;
 }
 const unitTex = {};
 function unitTexture(i) {
-  if (unitTex[i]) return unitTex[i];
-  const p = cat.livery.unit[i];
-  if (!p) return null;
-  const img = new Image(), cv = document.createElement("canvas"), t = new THREE.CanvasTexture(cv);
-  img.onload = () => {                    // the console's picture: black around the emblem, made clear
-    cv.width = img.width; cv.height = img.height;
-    const g = cv.getContext("2d"); g.drawImage(img, 0, 0);
-    const d = g.getImageData(0, 0, cv.width, cv.height);
-    for (let k = 0; k < d.data.length; k += 4) if (d.data[k] + d.data[k + 1] + d.data[k + 2] < 40) d.data[k + 3] = 0;
-    g.putImageData(d, 0, 0); t.needsUpdate = true;
-  };
-  img.src = gamePic(p);
-  t.colorSpace = THREE.SRGBColorSpace; t.flipY = false;
-  return (unitTex[i] = t);
+  const url = cat.paint && cat.paint.unit[i];
+  if (!url) return null;
+  if (!unitTex[i]) {
+    const t = texLoader.load(url);
+    t.colorSpace = THREE.SRGBColorSpace; t.flipY = false;
+    unitTex[i] = t;
+  }
+  return unitTex[i];
 }
-function applyLivery() {
+let paintSeq = 0;
+async function applyLivery() {
   if (!model || !draft) return;
-  const ct = camoTexture(draft.camo);
-  for (const mat of skins) { mat.userData.camo.value = ct; mat.userData.camoOn.value = ct ? 1 : 0; }
-  const ut = unitTexture(draft.unit);
+  const seq = ++paintSeq, want = draft;
+  const ut = unitTexture(want.unit);
   for (const mat of decals) if (ut) { mat.map = ut; mat.needsUpdate = true; }
-  $("#model-note").hidden = false;
-  $("#model-note").textContent = "Camo shown as a preview; the pod paints it as the game does";
+  const url = cat.paint && cat.paint.camo[want.camo];
+  const note = $("#model-note");
+  if (!skins.length || !url) {
+    note.hidden = false;
+    note.textContent = skins.length ? "No camo pictures yet (tools\\mechbay_livery.py)" : "This model shows the paint it was captured in";
+    return;
+  }
+  note.hidden = true;
+  const img = await picture(url);
+  if (seq !== paintSeq) return;
+  for (const mat of skins) paintSkin(mat, img);
 }
 
 // ---------------------------------------------------------------- start

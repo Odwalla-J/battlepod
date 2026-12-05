@@ -59,6 +59,7 @@ class MechBay:
         self.game = game
         self.dir = os.path.join(game, "profiles")
         self.models = os.path.join(self.dir, "mechbay", "models")
+        self.livery = os.path.join(self.dir, "mechbay", "livery")     # tools\mechbay_livery.py: the game's camos and units
         self.catalog_fn, self.chassis, self.variant_ok, self.on_change = catalog, chassis, variant_ok, on_change
         self.lock = threading.Lock()
         self.sessions = {}               # token -> (pilot id, expiry)
@@ -251,6 +252,13 @@ class MechBay:
                 if f.lower().endswith(".glb"):
                     have[f[:-4]] = "models/" + urllib.parse.quote(f)
         c["models"] = {ch: have[model_name(ch)] for ch in self.chassis if model_name(ch) in have}
+        paint = {"camo": {}, "unit": {}}
+        for k, ext, n in (("camo", "jpg", CAMOS), ("unit", "png", UNITS)):
+            for i in range(1, n + 1):
+                f = "%s_%02d.%s" % (k, i, ext)
+                if os.path.exists(os.path.join(self.livery, f)):
+                    paint[k][i] = "livery/" + f
+        c["paint"] = paint
         return c
 
     # ---- HTTP
@@ -263,6 +271,8 @@ class MechBay:
             return self._api(method, rel[4:], headers, body)
         if rel.startswith("models/"):
             return self._file(self.models, urllib.parse.unquote(rel[7:]))
+        if rel.startswith("livery/"):
+            return self._file(self.livery, urllib.parse.unquote(rel[7:]))
         return self._file(WEB, rel or "index.html")
 
     def _file(self, root, rel):

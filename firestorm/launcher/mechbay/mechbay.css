@@ -72,7 +72,7 @@ main { flex: 1; display: grid; grid-template-columns: minmax(340px, 430px) 1fr; 
 .slot .var { color: var(--muted); font-size: 12px; }
 .slot.empty .name { color: var(--muted); font-weight: 400; font-style: italic; }
 .slot .liv { display: flex; gap: 4px; align-items: center; }
-.slot .liv img { width: 24px; height: 24px; border-radius: 3px; border: 1px solid #000; image-rendering: pixelated; }
+.slot .liv img { width: 24px; height: 24px; border-radius: 3px; border: 1px solid #000; object-fit: cover; background: #000; }
 .star { color: var(--accent); font-size: 11px; letter-spacing: 1px; font-weight: 700; margin-left: 6px; }
 
 /* the editor */
@@ -82,7 +82,7 @@ main { flex: 1; display: grid; grid-template-columns: minmax(340px, 430px) 1fr; 
 .lbl .pick { color: var(--text); text-transform: none; }
 .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 6px; }
 .swatches button { padding: 0; aspect-ratio: 1; border: 2px solid #000; border-radius: 4px; overflow: hidden; background: #000; }
-.swatches button img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+.swatches button img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .swatches button.on { border-color: var(--accent2); box-shadow: 0 0 0 2px rgba(255, 201, 112, .35); }
 .swatches button .num { font-size: 12px; color: var(--muted); }
 
