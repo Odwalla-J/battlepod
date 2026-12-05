@@ -3530,3 +3530,91 @@ static int r11_d3d7_draws(void *dev7)
 {
 	return !r11_mine(dev7) || R.d3d7_draws;
 }
+
+/* ------------------------------------------------ the shapes captured (the control port's "mlrcap")
+ * For the Mech Bay's models: every shape MLR draws for 0.4 s, in every view (the radar's turning 'Mech
+ * among them), to <game>\mlrcap\cap-<tick>.txt - per shape its view (clipper, and the clipper's camera),
+ * its matrix (3x4, rows), per primitive its vertices (local), uv, 8-bit indices and texture; the textures
+ * to mlrcap\tex\<name>.png, named as d3d11\textures' pictures are (so an HD one can stand in). */
+static FILE *g_cap_f;
+static DWORD g_cap_shapes;
+
+static void r11_cap_texture(LPDIRECTDRAWSURFACE7 s, char *name, size_t n)
+{
+	DDSURFACEDESC2 sd;
+	struct r11_tex tt;
+	uint32_t *px;
+	char path[MAX_PATH];
+
+	memset(&sd, 0, sizeof sd);
+	sd.dwSize = sizeof sd;
+	if (FAILED(IDirectDrawSurface7_GetSurfaceDesc(s, &sd)) || (sd.ddpfPixelFormat.dwFlags & DDPF_FOURCC)) return;
+	if (!sd.dwWidth || !sd.dwHeight || sd.dwWidth > 4096 || sd.dwHeight > 4096) return;
+	memset(&tt, 0, sizeof tt);
+	tt.w = sd.dwWidth; tt.h = sd.dwHeight; tt.bits = sd.ddpfPixelFormat.dwRGBBitCount;
+	tt.rm = sd.ddpfPixelFormat.dwRBitMask; tt.gm = sd.ddpfPixelFormat.dwGBitMask; tt.bm = sd.ddpfPixelFormat.dwBBitMask;
+	tt.am = (sd.ddpfPixelFormat.dwFlags & DDPF_ALPHAPIXELS) ? sd.ddpfPixelFormat.dwRGBAlphaBitMask : 0;
+	if (!(px = malloc((size_t)tt.w * tt.h * 4))) return;
+	if (r11_read_level(s, px, tt.w, tt.h, &tt)) {
+		r11_tex_name(name, n, px, tt.w, tt.h);
+		snprintf(path, sizeof path, "%smlrcap\\tex\\%s.png", g_dir, name);
+		if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) r11_pic_save(path, px, tt.w, tt.h);
+	}
+	free(px);
+}
+
+static void r11_mlr_capture(void *clipper, DWORD *info)
+{
+	const float *M, *cam;
+	void **prims;
+	int np, k;
+
+	if (GetTickCount() >= g_mlr_cap_until) {		/* over */
+		if (g_cap_f) { fprintf(g_cap_f, "end %lu shapes\n", (unsigned long)g_cap_shapes); fclose(g_cap_f); g_cap_f = NULL; say("mlrcap: %lu shapes", (unsigned long)g_cap_shapes); }
+		g_mlr_cap_until = 0;
+		return;
+	}
+	if (!g_cap_f) {
+		char path[MAX_PATH];
+		int i;
+		snprintf(path, sizeof path, "%smlrcap", g_dir); CreateDirectoryA(path, NULL);
+		snprintf(path, sizeof path, "%smlrcap\\tex", g_dir); CreateDirectoryA(path, NULL);
+		snprintf(path, sizeof path, "%smlrcap\\cap-%lu.txt", g_dir, (unsigned long)GetTickCount());
+		if (!(g_cap_f = fopen(path, "w"))) { g_mlr_cap_until = 0; return; }
+		g_cap_shapes = 0;
+		if (!g_mlr_pool) {				/* the textures' pool, found now (the menus do not look for it) */
+			if (!g_mlr_tscan) g_mlr_tscan = (char *)0x10000;
+			for (i = 0; i < 400 && g_mlr_tscan; i++) mlr_tex_scan();
+		}
+		fprintf(g_cap_f, "mlrcap 1 pool %p\n", (const void *)g_mlr_pool);
+	}
+	if (!info || !info[0] || !mlr_readable((const void *)info[8], 48)) return;
+	M = (const float *)info[8];
+	np = mlr_shape_prims((void *)info[0], &prims);
+	cam = mlr_readable((const BYTE *)clipper + 0x44, 48) ? (const float *)((const BYTE *)clipper + 0x44) : NULL;
+	fprintf(g_cap_f, "shape %p clipper %p prims %d\nm", (void *)info[0], clipper, np);
+	for (k = 0; k < 12; k++) fprintf(g_cap_f, " %g", M[k]);
+	fprintf(g_cap_f, "\ncam");
+	for (k = 0; k < 12; k++) fprintf(g_cap_f, " %g", cam ? cam[k] : 0.0f);
+	fputc('\n', g_cap_f);
+	g_cap_shapes++;
+	for (k = 0; k < np; k++) {
+		const float *pv, *uv;
+		const BYTE *ix;
+		int nv, ni, nuv, j;
+		char name[48] = "-";
+		LPDIRECTDRAWSURFACE7 surf;
+		if (!mlr_readable(prims[k], 0x50) || !mlr_prim(prims[k], &pv, &nv, &ix, &ni)) continue;
+		uv = *(const float **)((const BYTE *)prims[k] + 0x1C);
+		nuv = *(const int *)((const BYTE *)prims[k] + 0x20);
+		if (nuv < nv || !mlr_readable(uv, (size_t)nv * 8)) nuv = 0;
+		if ((surf = mlr_prim_surface(prims[k]))) r11_cap_texture(surf, name, sizeof name);
+		fprintf(g_cap_f, "prim vt %08lX nv %d ni %d uv %d tex %s handle %lX\n", *(const unsigned long *)prims[k], nv, ni, nuv ? 1 : 0, name,
+			(unsigned long)(*(const DWORD *)((const BYTE *)prims[k] + 0x24) & 0xFFFF));
+		for (j = 0; j < nv; j++) fprintf(g_cap_f, "v %g %g %g\n", pv[j * 3], pv[j * 3 + 1], pv[j * 3 + 2]);
+		for (j = 0; nuv && j < nv; j++) fprintf(g_cap_f, "t %g %g\n", uv[j * 2], uv[j * 2 + 1]);
+		fprintf(g_cap_f, "i");
+		for (j = 0; j < ni; j++) fprintf(g_cap_f, " %u", ix[j]);
+		fputc('\n', g_cap_f);
+	}
+}

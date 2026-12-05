@@ -43,6 +43,7 @@ import career  # noqa: E402
 import bt3  # noqa: E402
 import gpu  # noqa: E402
 import podagent  # noqa: E402
+import mechbay  # noqa: E402
 START = int(time.time())
 # What the page may borrow from the game folder: its fonts and pictures.
 GAME_FILES = re.compile(r"^(hsh/(Mechs/[^/\\]+\.bmp|radar/hud/[^/\\]+\.bmp|fonts/[^/\\]+\.ttf|logo\.bmp|mr_background\.bmp)"
@@ -692,6 +693,8 @@ class Launcher:
         self.bye = None                 # the window said it was closing (/api/bye)
         self.message = ""
         self.pilots = Pilots(game)
+        self.mechbay = mechbay.MechBay(game, self.pilots.mechs, CHASSIS,
+                                       lambda c, v: bool(self.pilots.index_of(c, v)), self._mechbay_changed)
         self.careers = career.Careers(game)
         self.bt3 = bt3.BT3(os.path.dirname(os.path.dirname(game)))
         self.mfd_boards = []
@@ -739,6 +742,13 @@ class Launcher:
             raise ValueError(json.loads(e.read() or b"{}").get("error", str(e)))
         except OSError as e:
             raise ValueError("cannot reach the console's launcher at %s (%s)" % (addr, getattr(e, "reason", e)))
+
+    def _mechbay_changed(self, prof):
+        """A pilot's primary 'Mech changed in the Mech Bay: a pod they sit in flies it next match."""
+        with self.pilots.lock:
+            for ip, s in self.pilots.seats().items():
+                if s["profile"] == prof["id"]:
+                    self.pilots._seat(ip, prof)
 
     def pilots_view(self):
         if self.role() == "pod":
@@ -2494,8 +2504,23 @@ def make_handler(app):
             self.end_headers()
             self.wfile.write(data)
 
+        def bay(self, method, raw=b""):
+            r = app.mechbay.handle(method, self.path.split("?")[0], self.headers, raw)
+            if r is None:
+                return False
+            code, data, ctype = r
+            self.send(code, data, ctype)
+            return True
+
+        def do_PUT(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 65536 or not self.bay("PUT", self.rfile.read(n)):
+                return self.send(404, {"error": "not found"})
+
         def do_GET(self):
             path = self.path.split("?")[0]
+            if path.startswith("/mechbay"):        # the Mech Bay (mechbay.py)
+                return self.bay("GET")
             if path == "/api/alive":            # the launcher asking itself (watch_server): not the window
                 return self.send(200, {"pid": os.getpid()})
             app.last_ping = time.time()
@@ -2578,6 +2603,8 @@ def make_handler(app):
                 return self.send(403, {"error": "forbidden"})
             n = int(self.headers.get("Content-Length") or 0)
             raw = self.rfile.read(n)
+            if self.path.startswith("/mechbay"):
+                return self.bay("POST", raw)
             if self.path == "/api/bye":         # the window closing (navigator.sendBeacon)
                 app.bye = time.time()
                 return self.send(200, {"ok": True})

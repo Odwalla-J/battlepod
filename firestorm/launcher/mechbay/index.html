@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mech Bay</title>
+<link rel="stylesheet" href="mechbay.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.min.js" } }</script>
+</head>
+<body>
+<div id="signin" class="screen">
+  <div class="card signin-card">
+    <div class="brand">MECH&nbsp;BAY</div>
+    <div class="sub">Firestorm pilot hangar</div>
+    <label>Pilot name<input id="si-name" maxlength="15" autocomplete="username" spellcheck="false"></label>
+    <label>PIN<input id="si-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
+    <label id="si-pin2-row" hidden>PIN again<input id="si-pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"></label>
+    <div class="msg" id="si-msg"></div>
+    <div class="row">
+      <button id="si-go" class="primary">Sign in</button>
+      <button id="si-new" class="ghost">New pilot</button>
+    </div>
+    <div class="hint" id="si-hint">First time here with a pilot made on the launcher? Sign in with the PIN you want to use.</div>
+  </div>
+</div>
+
+<div id="bay" class="screen" hidden>
+  <header>
+    <div class="brand small">MECH&nbsp;BAY</div>
+    <div class="who"><span id="pilot-name"></span><button id="signout" class="ghost small">Sign out</button></div>
+  </header>
+  <main>
+    <section class="viewport">
+      <canvas id="view"></canvas>
+      <div class="plate">
+        <div class="mech-title" id="mech-title">—</div>
+        <div class="mech-sub" id="mech-sub"></div>
+      </div>
+      <div class="stats" id="stats"></div>
+      <div class="drag-hint">drag to turn</div>
+      <div class="badge" id="model-note" hidden></div>
+    </section>
+    <section class="side">
+      <div class="slots" id="slots"></div>
+      <div class="card editor" id="editor">
+        <div class="ed-head"><span id="ed-title">Slot 1</span><span class="primary-tag" id="ed-primary" hidden>PRIMARY</span></div>
+        <label>'Mech<select id="ed-chassis"></select></label>
+        <label>Variant<select id="ed-variant"></select></label>
+        <div class="lbl">Camo <span class="pick" id="ed-camo-n"></span></div>
+        <div class="swatches" id="ed-camo"></div>
+        <div class="lbl">Unit <span class="pick" id="ed-unit-n"></span></div>
+        <div class="swatches units" id="ed-unit"></div>
+        <label>Nickname (optional)<input id="ed-nick" maxlength="20" spellcheck="false"></label>
+        <div class="msg" id="ed-msg"></div>
+        <div class="row wrap">
+          <button id="ed-save" class="primary">Save to slot</button>
+          <button id="ed-primary-btn" class="ghost">Make primary</button>
+          <button id="ed-clear" class="ghost danger">Empty slot</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<script type="module" src="mechbay.js"></script>
+</body>
+</html>

@@ -72,9 +72,14 @@ static int g_mlr_nlight;
 static DWORD *g_mlr_flight[64];		/* every light of the frame's shapes */
 static int g_mlr_nflight;
 
+static DWORD g_mlr_cap_until;		/* the control port's "mlrcap": every shape drawn till then, to mlrcap\ */
+static volatile LONG g_cap_sd, g_cap_ds;		/* (research: during a capture, MLR's sorted draws and DrawShape calls) */
+static void r11_mlr_capture(void *clipper, DWORD *info);
+
 static void __fastcall mlr_DrawShape(void *clipper, void *edx, DWORD *info)
 {
 	g_mlr_clipper = clipper;
+	if (g_mlr_cap_until) { g_cap_ds++; r11_mlr_capture(clipper, info); }
 	if (info && info[10] && (int)info[11] > 0 && (int)info[11] <= 8 && mlr_readable((const void *)info[10], info[11] * 4)) {
 		int j, k;
 		memcpy(g_mlr_light, (const void *)info[10], info[11] * 4);
@@ -123,7 +128,7 @@ static void mlr_install(void)
 typedef void (__thiscall *mlr_sd_fn)(void *);
 static mlr_sd_fn g_mlr_sd[5];
 static int g_mlr_drawing;		/* inside one of MLR's sorted draws */
-#define MLR_SD(k) static void __fastcall mlr_sd##k(void *self, void *edx) { (void)edx; g_mlr_drawing = 1; g_mlr_sd[k](self); g_mlr_drawing = 0; }
+#define MLR_SD(k) static void __fastcall mlr_sd##k(void *self, void *edx) { (void)edx; g_mlr_drawing = 1; if (g_mlr_cap_until) g_cap_sd++; g_mlr_sd[k](self); g_mlr_drawing = 0; }
 MLR_SD(0) MLR_SD(1) MLR_SD(2) MLR_SD(3) MLR_SD(4)
 
 static void mlr_sort_install(void)

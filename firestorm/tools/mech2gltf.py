@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""mech2gltf: a 'Mech's model (glTF binary, .glb) from tools/mechcap.py's captures.
+
+Of the captures (mlrcap\\<tag>-NN.txt) it takes the one with the bot nearest the camera: the shapes
+within --radius metres of the nearest object's shape (terrain patches and the sky dome left out), each
+moved to the world by its matrix, the lot set on the origin (its lowest point at y = 0, centred in x
+and z), x turned round (the game's left-handed world, glTF's right-handed), each texture once - the
+HD picture standing in for it where d3d11\\textures has one, else the game's (mlrcap\\tex).
+
+usage: mech2gltf.py --game C:\\path\\to\\MW4 --tag Mad_Cat-c1-u1 --out madcat.glb [--radius 9] [--max-tex 1024]
+"""
+import argparse
+import glob
+import io
+import json
+import math
+import os
+import struct
+import sys
+
+from PIL import Image
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from mlrcap_read import read  # noqa: E402
+
+TERRAIN = '006F7544'
+
+
+def objects(shapes):
+    cam = shapes[0]['cam']
+    c = (cam[3], cam[7], cam[11])
+    out = []
+    seen = set()
+    for s in shapes:
+        if s['shape'] in seen or not s['prims'] or any(p['vt'] == TERRAIN for p in s['prims']):
+            continue
+        seen.add(s['shape'])
+        m = s['m']
+        d = math.dist((m[3], m[7], m[11]), c)
+        if d < 1:                                   # the sky dome, the cockpit
+            continue
+        out.append((d, s))
+    return sorted(out, key=lambda x: x[0])
+
+
+def pick(game, tag):
+    best = None
+    for f in sorted(glob.glob(os.path.join(game, 'mlrcap', tag + '-[0-9]*.txt'))):
+        ob = objects(read(f))
+        if ob and (best is None or ob[0][0] < best[0]):
+            best = (ob[0][0], f, ob)
+    return best
+
+
+def texture(game, name, max_tex):
+    hd = [p for p in glob.glob(os.path.join(game, 'd3d11', 'textures', name + '.*')) if not p.endswith('.txt')]
+    src = hd[0] if hd else os.path.join(game, 'mlrcap', 'tex', name + '.png')
+    im = Image.open(src)
+    alpha = im.mode in ('RGBA', 'LA') or 'transparency' in im.info
+    im = im.convert('RGBA' if alpha else 'RGB')
+    if max(im.size) > max_tex:
+        k = max_tex / max(im.size)
+        im = im.resize((int(im.size[0] * k), int(im.size[1] * k)), Image.LANCZOS)
+    b = io.BytesIO()
+    if alpha:
+        im.save(b, 'PNG', optimize=True)
+        return b.getvalue(), 'image/png', bool(hd), True
+    im.save(b, 'JPEG', quality=90)
+    return b.getvalue(), 'image/jpeg', bool(hd), False
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    ap.add_argument('--game', required=True)
+    ap.add_argument('--tag', required=True)
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--radius', type=float, default=9.0)
+    ap.add_argument('--max-tex', type=int, default=1024)
+    a = ap.parse_args()
+    best = pick(a.game, a.tag)
+    if not best:
+        sys.exit('no captures of %s' % a.tag)
+    d0, f, ob = best
+    root = ob[0][1]['m']
+    rx, ry, rz = root[3], root[7], root[11]
+    parts = [s for d, s in ob if math.dist((s['m'][3], s['m'][7], s['m'][11]), (rx, ry, rz)) < a.radius]
+    print('%s: the bot %.1f m away, %d shapes' % (os.path.basename(f), d0, len(parts)))
+    # every primitive in world space, grouped by texture
+    groups = {}
+    for s in parts:
+        m = s['m']
+        for p in s['prims']:
+            if not p['v'] or not p['i'] or not p['t'] or p['tex'] in ('-', None):
+                continue
+            g = groups.setdefault(p['tex'], {'pos': [], 'uv': [], 'idx': []})
+            base = len(g['pos'])
+            for x, y, z in p['v']:
+                g['pos'].append((m[0] * x + m[1] * y + m[2] * z + m[3], m[4] * x + m[5] * y + m[6] * z + m[7],
+                                 m[8] * x + m[9] * y + m[10] * z + m[11]))
+            g['uv'] += p['t']
+            ii = p['i']
+            for k in range(0, len(ii) - 2, 3):
+                g['idx'] += [base + ii[k], base + ii[k + 2], base + ii[k + 1]]   # (x turned round: the winding too)
+    # facing the viewer (+z, glTF's): the largest part's (the torso's) forward axis, its matrix's z column
+    big = max(parts, key=lambda s: sum(len(p['v']) for p in s['prims']))['m']
+    ang = math.atan2(-big[2], big[10]) + math.pi  # (x turned round below); the front to +z, towards a viewer
+    ca, sa = math.cos(ang), math.sin(ang)
+    for g in groups.values():
+        g['pos'] = [(x * ca - z * sa, y, x * sa + z * ca) for x, y, z in g['pos']]
+    allp = [q for g in groups.values() for q in g['pos']]
+    lo = [min(q[i] for q in allp) for i in range(3)]
+    hi = [max(q[i] for q in allp) for i in range(3)]
+    cx, cz = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2
+    print('size %.1f x %.1f x %.1f m, %d textures, %d triangles' % (hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2], len(groups),
+          sum(len(g['idx']) for g in groups.values()) // 3))
+    # glTF binary
+    bin_ = bytearray()
+    views, accs, meshes_prims, images, textures, materials = [], [], [], [], [], []
+
+    def view(data, target=None):
+        while len(bin_) % 4:
+            bin_.append(0)
+        v = {'buffer': 0, 'byteOffset': len(bin_), 'byteLength': len(data)}
+        if target:
+            v['target'] = target
+        bin_.extend(data)
+        views.append(v)
+        return len(views) - 1
+
+    for name, g in groups.items():
+        pos = [(-(x - cx), y - lo[1], z - cz) for x, y, z in g['pos']]
+        pb = struct.pack('<%df' % (len(pos) * 3), *[c for q in pos for c in q])
+        ub = struct.pack('<%df' % (len(g['uv']) * 2), *[c for q in g['uv'] for c in q])
+        ib = struct.pack('<%dI' % len(g['idx']), *g['idx'])
+        accs.append({'bufferView': view(pb, 34962), 'componentType': 5126, 'count': len(pos), 'type': 'VEC3',
+                     'min': [min(q[i] for q in pos) for i in range(3)], 'max': [max(q[i] for q in pos) for i in range(3)]})
+        ap_ = len(accs) - 1
+        accs.append({'bufferView': view(ub, 34962), 'componentType': 5126, 'count': len(g['uv']), 'type': 'VEC2'})
+        au = len(accs) - 1
+        accs.append({'bufferView': view(ib, 34963), 'componentType': 5125, 'count': len(g['idx']), 'type': 'SCALAR'})
+        ai = len(accs) - 1
+        data, mime, hd, alpha = texture(a.game, name, a.max_tex)
+        images.append({'bufferView': view(data), 'mimeType': mime, 'name': name + (' (HD)' if hd else '')})
+        textures.append({'source': len(images) - 1, 'sampler': 0})
+        mat = {'name': name, 'pbrMetallicRoughness': {'baseColorTexture': {'index': len(textures) - 1},
+               'metallicFactor': 0.3, 'roughnessFactor': 0.7}, 'doubleSided': True}
+        if alpha:
+            mat['alphaMode'] = 'MASK'
+            mat['alphaCutoff'] = 0.5
+            if name.endswith('_64x64') or name.endswith('_32x32'):
+                mat['extras'] = {'role': 'decal'}           # the unit's emblem: the Mech Bay puts the pilot's in
+        materials.append(mat)
+        meshes_prims.append({'attributes': {'POSITION': ap_, 'TEXCOORD_0': au}, 'indices': ai,
+                             'material': len(materials) - 1})
+    gltf = {'asset': {'version': '2.0', 'generator': 'firestorm mech2gltf'}, 'scene': 0,
+            'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0, 'name': a.tag}],
+            'meshes': [{'primitives': meshes_prims}], 'accessors': accs, 'bufferViews': views,
+            'buffers': [{'byteLength': len(bin_)}], 'images': images, 'textures': textures,
+            'samplers': [{'magFilter': 9729, 'minFilter': 9987, 'wrapS': 10497, 'wrapT': 10497}],
+            'materials': materials}
+    js = json.dumps(gltf, separators=(',', ':')).encode()
+    js += b' ' * ((4 - len(js) % 4) % 4)
+    while len(bin_) % 4:
+        bin_.append(0)
+    with open(a.out, 'wb') as o:
+        o.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(bin_)))
+        o.write(struct.pack('<II', len(js), 0x4E4F534A) + js)
+        o.write(struct.pack('<II', len(bin_), 0x004E4942) + bytes(bin_))
+    print('%s: %d KB' % (a.out, os.path.getsize(a.out) // 1024))
+
+
+if __name__ == '__main__':
+    main()

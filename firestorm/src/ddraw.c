@@ -3843,6 +3843,16 @@ static void ctl_poll(void)
 			R.dump_x = v[0]; R.dump_y = v[1]; R.dump_req = 1;
 			rio_tell("dump next frame");
 		}
+		else if (!strncmp(buf, "mlrcap", 6)) {	/* every MLR shape drawn in the next 0.4 s - geometry, uv, textures - to mlrcap\ */
+			mlr_install();
+			mlr_tex_install();
+			g_cap_sd = g_cap_ds = 0;
+			mlr_sort_install();
+			g_mlr_cap_until = GetTickCount() + 400;
+			rio_tell("mlrcap");
+			Sleep(600);
+			say("mlrcap: in 0.4 s %ld DrawShape calls, %ld MLR sorted draws", (long)g_cap_ds, (long)g_cap_sd);
+		}
 		else if (!strncmp(buf, "where", 5)) {	/* the camera: place, heading (degrees, 0 = +z, 90 = +x); the nearest water seen */
 			const float *c = r11_view();
 			if (!c) rio_tell("where none");
