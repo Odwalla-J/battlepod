@@ -36,6 +36,7 @@ struct r11_tex {
 	DWORD used;				/* frame last used */
 	DWORD upframe;				/* frame last uploaded */
 	float mean[3];				/* its top level's average colour (0..1), when read: water is not red (Hotplate's lava) */
+	char name[40];				/* its name (what it holds), when named: for the frame dump */
 	ID3D11Texture2D *t;
 	ID3D11ShaderResourceView *srv;
 };
@@ -1477,6 +1478,7 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 	if (ok && t->nlv && !t->rendered && t->gen == 1) {	/* named by what it holds (not ones the game rewrites, like the HUD's text) */
 		char name[48];
 		r11_tex_name(name, sizeof name, px[0], t->w, t->h);
+		snprintf(t->name, sizeof t->name, "%s", name);
 		r11_tex_dump(name, px[0], t->w, t->h);
 		if (r11_tex_replace(t, name)) ok = 2;
 	}
@@ -2086,6 +2088,7 @@ static void r11_dump_draw(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv
 		(unsigned long)R.rs[D3DRENDERSTATE_ALPHATESTENABLE], (unsigned long)R.tss[0][D3DTSS_COLOROP], (unsigned long)R.tss[1][D3DTSS_COLOROP],
 		lx, hx, ly, hy, hr > 0 ? 1 / hr : 0, lr > 0 ? 1 / lr : 0, cov > 0 ? "  COVERS" : "");
 	if (cov > 0) fprintf(R.dump_f, " at %.1f m", cov);
+	if (cov > 0 && tx && tx->name[0]) fprintf(R.dump_f, " [%s]", tx->name);
 	{
 		int wt;
 		R.w_stage = 1; R.w_lastup = -1;
@@ -2555,7 +2558,9 @@ static void r11_mlr_consts(void)
  * we could not draw (a primitive whose texture is not in MLR's pool) stays
  * the game's. */
 #define R11_SURFS 1024
-static LPDIRECTDRAWSURFACE7 g_drawn_surf[R11_SURFS];
+#define R11_SURF_GENS 4
+static LPDIRECTDRAWSURFACE7 g_drawn_surf[R11_SURFS], g_drawn_old[R11_SURF_GENS][R11_SURFS];	/* this frame's; the last few's */
+static int g_drawn_gen;
 static int g_ndrawn_surf;
 
 static void r11_surf_drawn(LPDIRECTDRAWSURFACE7 s)
@@ -2573,7 +2578,20 @@ static int r11_surf_was_drawn(LPDIRECTDRAWSURFACE7 s)
 	if (!s) return 0;
 	for (k = 0; k < R11_SURFS; k++, h = (h + 1) & (R11_SURFS - 1)) {
 		if (g_drawn_surf[h] == s) return 1;
-		if (!g_drawn_surf[h]) return 0;
+		if (!g_drawn_surf[h]) break;
+	}
+	/* or drawn with in the last few frames: the game draws some of the ground's textures early in a frame,
+	 * before the shapes that carry them are known to us (Firestorm's default map: the patch under the
+	 * camera, some far ones); and a frame's end comes for the other displays too (their sets are empty) */
+	{
+		int g;
+		for (g = 0; g < R11_SURF_GENS; g++) {
+			h = ((unsigned)(ULONG_PTR)s >> 4) & (R11_SURFS - 1);
+			for (k = 0; k < R11_SURFS; k++, h = (h + 1) & (R11_SURFS - 1)) {
+				if (g_drawn_old[g][h] == s) return 1;
+				if (!g_drawn_old[g][h]) break;
+			}
+		}
 	}
 	return 0;
 }
@@ -2779,7 +2797,11 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 					if (e == 3 && r11_wtri_near(g_wtri[g_nwtri], c)) g_nwtri++;
 				}
 			}
-			if (gbuffer == 2) r11_surf_drawn(surf);
+			if (gbuffer == 2) {
+				LPDIRECTDRAWSURFACE7 drawn = fine ? mlr_prim_surface(prims[k]) : NULL;
+				r11_surf_drawn(surf);
+				if (drawn) r11_surf_drawn(drawn);	/* the game's own draw of the patch is by its coarser depth's texture: */
+			}						/* left out as ours (else it lay over ours: low-res patches over the fine) */
 			if (gbuffer == 2 && R.dump_now && R.dump_f) {	/* the frame dump: our primitive, and whether it covers the point */
 				float cov = 0, wy0 = M[4] * pv[1 * 0] + M[5] * pv[1] + M[6] * pv[2] + M[7];
 				int tt;
@@ -2805,6 +2827,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				if (tf) {	/* the patch's texture: the ground it covers, and how much per texel */
 					const BYTE *tp = prims[k];
 					int dd;
+					fprintf(R.dump_f, "  surf %p (the game's %p)", (void *)surf, (void *)mlr_prim_surface(prims[k]));
 					fprintf(R.dump_f, "  frame %.0f..%.0f x %.0f..%.0f uv/m %.5f %.5f -> %.2f m/texel; depths", tf[0], tf[2], tf[1], tf[3], tu, tv,
 						tu > 0 ? 1.0f / (tu * (float)tex->w) : 0.0f);
 					for (dd = 0; dd < 8 && (*(const DWORD *)(tp + 0xA8 + 4 * dd) & 0xFFFF); dd++) {
@@ -3328,6 +3351,10 @@ static int r11_present(struct dev *d)
 			R.w_n = 0;
 		}
 		R.nfrun = R.mlrf_n = 0;
+		if (g_ndrawn_surf) {			/* (a display's that drew none of ours: not a generation) */
+			memcpy(g_drawn_old[g_drawn_gen], g_drawn_surf, sizeof g_drawn_surf);
+			g_drawn_gen = (g_drawn_gen + 1) % R11_SURF_GENS;
+		}
 		memset(g_drawn_surf, 0, sizeof g_drawn_surf);
 		if (R.w_copied) {		/* the copies are the frame end's own targets: let go of them */
 			ID3D11ShaderResourceView *none[2] = { NULL, NULL };
