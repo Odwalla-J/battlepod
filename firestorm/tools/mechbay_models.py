@@ -46,7 +46,9 @@ def main():
             if r.returncode:
                 continue
         if a.sheet:
-            prims = glbview.load(glb)
+            camo = os.path.join(a.game, 'profiles', 'mechbay', 'livery', 'camo_04.jpg')
+            camo = np.asarray(Image.open(camo).convert('RGB'), np.float32) / 255 if os.path.exists(camo) else None
+            prims = glbview.load(glb, camo)
             v = np.concatenate([glbview.render(prims, y, 160) for y in (0, math.pi * 0.25)], 1)
             im = Image.fromarray(v)
             ImageDraw.Draw(im).text((4, 2), ch, fill=(255, 200, 110))

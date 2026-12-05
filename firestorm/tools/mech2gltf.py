@@ -86,7 +86,7 @@ def base_skin(game, name):
             continue
         b = np.asarray(im.resize((64, 64), Image.BOX), np.float32)
         m = b[..., 3] > 230
-        if m.sum() < 100:
+        if m.sum() < 20:                            # (some skins show through little: the Avatar, 1%)
             continue
         e = float(np.mean((b[..., :3][m] - c[m]) ** 2))
         if best is None or e < best[0]:

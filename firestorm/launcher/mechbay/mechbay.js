@@ -4,7 +4,12 @@ import { GLTFLoader } from "./vendor/three/examples/jsm/loaders/GLTFLoader.js";
 
 const $ = (s) => document.querySelector(s);
 const SLOTS = 5;
-let token = sessionStorage.getItem("mechbay-token") || "";
+// the session's token, kept for a reload of the page; storage may be refused (a private window, a frame)
+const store = {
+  get() { try { return sessionStorage.getItem("mechbay-token") || ""; } catch (e) { return ""; } },
+  set(t) { try { t ? sessionStorage.setItem("mechbay-token", t) : sessionStorage.removeItem("mechbay-token"); } catch (e) { /* kept in memory only */ } },
+};
+let token = store.get();
 let pilot = null, cat = null, sel = 0, draft = null;
 
 // ---------------------------------------------------------------- the API
@@ -38,13 +43,13 @@ async function signin() {
   $("#si-go").disabled = true;
   try {
     const j = await api("POST", creating ? "pilots" : "signin", { name, pin });
-    token = j.token; sessionStorage.setItem("mechbay-token", token);
+    token = j.token; store.set(token);
     pilot = j.pilot; enterBay();
   } catch (e) { $("#si-msg").textContent = e.message; }
   $("#si-go").disabled = false;
 }
 function signedOut(msg) {
-  token = ""; sessionStorage.removeItem("mechbay-token"); pilot = null;
+  token = ""; store.set(""); pilot = null;
   $("#bay").hidden = true; $("#signin").hidden = false;
   $("#si-pin").value = ""; $("#si-msg").textContent = msg || "";
 }
@@ -176,7 +181,7 @@ function showTitle(m) {
   if (!st) return;
   const rows = [["Tonnage", st.tonnage, 100, ""], ["Speed", st.speed, 160, ""], ["Armor", st.armor, 100, ""],
     ["Firepower", st.firepower, 100, ""], ["Heat eff.", st.heat_efficiency, 100, ""]];
-  box.insertAdjacentHTML("beforeend", `<div class="stat"><span>Class</span><span></span><b>${(st.class || "").slice(0, 7)}</b></div>`);
+  box.insertAdjacentHTML("beforeend", `<div class="stat"><span>Class</span><b class="wide">${st.class || ""}</b></div>`);
   for (const [k, v, top] of rows) {
     if (v == null) continue;
     box.insertAdjacentHTML("beforeend",
@@ -211,10 +216,14 @@ function resize() {
 }
 addEventListener("resize", resize);
 
-function frame(h = 10) {
-  const dist = h * 1.9 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / 2.0;
-  camera.position.set(0, h * 0.62, dist);
-  camera.lookAt(0, h * 0.46, 0);
+let fit = { h: 10, r: 5 };            // the model's height, and the radius it turns within
+function frame(f = fit) {
+  fit = f;
+  const v = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));          // half the view, up and down
+  const hz = v * camera.aspect;                                           // and across
+  const dist = Math.max((f.h * 0.56) / v, (f.r * 1.08) / hz) + f.r;      // all of it in view, either way
+  camera.position.set(0, f.h * 0.62, dist);
+  camera.lookAt(0, f.h * 0.46, 0);
 }
 
 // drag to turn (mouse and touch alike), with a little coasting
@@ -256,7 +265,13 @@ async function show(m) {
     else if (mat.userData && mat.userData.role === "skin" && mat.map) { mat.userData.skin = mat.map.image; skins.push(mat); }
   });
   const box = new THREE.Box3().setFromObject(model);
-  frame(box.max.y - box.min.y);
+  let r = 0;
+  model.traverse((o) => {
+    if (!o.isMesh) return;
+    const p = o.geometry.attributes.position;
+    for (let k = 0; k < p.count; k++) r = Math.max(r, Math.hypot(p.getX(k), p.getZ(k)));
+  });
+  frame({ h: box.max.y - box.min.y, r });
   turn.add(model);
   applyLivery();
 }
@@ -335,7 +350,7 @@ async function applyLivery() {
 (async () => {
   signinMode(false);
   const h = location.hash.match(/^#t=([\w-]+)/);   // a session handed in the address (a kiosk, a test)
-  if (h) { token = h[1]; sessionStorage.setItem("mechbay-token", token); history.replaceState(null, "", location.pathname); }
+  if (h) { token = h[1]; store.set(token); history.replaceState(null, "", location.pathname); }
   if (token) {
     try { pilot = (await api("GET", "me")).pilot; enterBay(); return; } catch (e) { /* signed out */ }
   }

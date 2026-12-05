@@ -13,7 +13,8 @@ import numpy as np
 from PIL import Image
 
 
-def load(path):
+def load(path, camo=None):
+    """camo - a camo picture (numpy, 0-1 RGB) to paint the skins with (mech2gltf's role 'skin')."""
     d = open(path, 'rb').read()
     jl = struct.unpack_from('<I', d, 12)[0]
     js = json.loads(d[20:20 + jl])
@@ -32,6 +33,11 @@ def load(path):
         img = js['images'][js['textures'][js['materials'][p['material']]['pbrMetallicRoughness']['baseColorTexture']['index']]['source']]
         v = js['bufferViews'][img['bufferView']]
         tex = np.asarray(Image.open(io.BytesIO(binb[v['byteOffset']:v['byteOffset'] + v['byteLength']])).convert('RGBA'), dtype=np.float32) / 255
+        mat = js['materials'][p['material']]
+        if camo is not None and mat.get('extras', {}).get('role') == 'skin':
+            c = np.asarray(Image.fromarray((camo * 255).astype(np.uint8)).resize(tex.shape[1::-1]), np.float32) / 255
+            a = tex[..., 3:4]
+            tex = np.concatenate([a * tex[..., :3] + (1 - a) * c, np.ones_like(a)], -1)
         out.append((acc(p['attributes']['POSITION']), acc(p['attributes']['TEXCOORD_0']), acc(p['indices']).reshape(-1, 3), tex))
     return out
 
