@@ -29,7 +29,7 @@ def main():
     a = ap.parse_args()
     game = os.path.abspath(a.game)
     pilots = Pilots(game)
-    bay = mechbay.MechBay(game, pilots.mechs, CHASSIS, lambda c, v: bool(pilots.index_of(c, v)))
+    bay = mechbay.MechBay(game, pilots.mechs, CHASSIS, lambda c, v: bool(pilots.index_of(c, v)), lock=pilots.lock)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *x):

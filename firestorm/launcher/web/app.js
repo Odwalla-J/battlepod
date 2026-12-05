@@ -1029,6 +1029,7 @@ function edit(p) {
   fillVariants(p ? p.variant : "");
   $("#ed-notes").value = p ? p.notes || "" : "";
   $("#ed-delete").disabled = !p;
+  $("#ed-pin").disabled = !(p && p.has_pin);
   renderCareer(p);
 }
 function wirePilots() {
@@ -1043,6 +1044,12 @@ function wirePilots() {
     if (!r.ok) return status("Error: " + r.error, true);
     selected = r.profile.id;
     status(`Saved ${r.profile.name}.`, false);
+    loadPilots();
+  });
+  $("#ed-pin").addEventListener("click", async () => {
+    if (!selected || !confirm("Clear this pilot's Mech Bay PIN? The next PIN they sign in with becomes theirs.")) return;
+    const r = await api("/api/pilot/pin-reset", { id: selected });
+    status(r.ok ? r.message : "Error: " + r.error, !r.ok);
     loadPilots();
   });
   $("#ed-delete").addEventListener("click", async () => {

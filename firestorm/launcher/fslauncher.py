@@ -694,7 +694,8 @@ class Launcher:
         self.message = ""
         self.pilots = Pilots(game)
         self.mechbay = mechbay.MechBay(game, self.pilots.mechs, CHASSIS,
-                                       lambda c, v: bool(self.pilots.index_of(c, v)), self._mechbay_changed)
+                                       lambda c, v: bool(self.pilots.index_of(c, v)), self._mechbay_changed,
+                                       self.pilots.lock)
         self.careers = career.Careers(game)
         self.bt3 = bt3.BT3(os.path.dirname(os.path.dirname(game)))
         self.mfd_boards = []
@@ -756,7 +757,8 @@ class Launcher:
             v.update(local=False, console=self.console_addr())
             return v
         teslas = [t for t in self.state_teslas()]
-        roster = self.pilots.roster()
+        roster = [dict({k: v for k, v in x.items() if k != "pin"}, has_pin=bool(x.get("pin")))   # (a PIN's hash stays here)
+                  for x in self.pilots.roster()]
         return {"local": True, "roster": roster, "seats": self.pilots.seats(),
                 "mechs": self.pilots.mechs(), "pods": teslas, "you": None, "careers": self.career_of(roster)}
 
@@ -870,7 +872,22 @@ class Launcher:
     def pilot_save(self, body):
         if self.role() == "pod":
             return self.remote("/pod/profile", body)
-        return {"profile": self.pilots.save_profile(body)}
+        prof = self.pilots.save_profile(body)
+        return {"profile": {k: v for k, v in prof.items() if k != "pin"}}
+
+    def pilot_pin_reset(self, body):
+        """A pilot forgot their Mech Bay PIN: the next one they sign in with is theirs."""
+        if self.role() == "pod":
+            raise ValueError("PINs are reset at the console")
+        with self.pilots.lock:
+            r = self.pilots.roster()
+            p = next((x for x in r if x["id"] == body.get("id")), None)
+            if not p:
+                raise ValueError("no such pilot")
+            p.pop("pin", None)
+            self.pilots._write_roster(r)
+        self.mechbay.sessions = {t: v for t, v in self.mechbay.sessions.items() if v[0] != p["id"]}
+        return {"message": "%s's PIN is cleared: the next PIN they sign in to the Mech Bay with is theirs." % p["name"]}
 
     def pilot_delete(self, body):
         if self.role() == "pod":
@@ -2443,6 +2460,14 @@ class Pilots:
                 return v
             cur.update(name=name, chassis=chassis, variant=variant, notes=(p.get("notes") or "")[:200],
                        camo=number("camo", CAMOS), unit=number("unit", UNITS))
+            # The Mech Bay's roster: the 'Mech here is the primary's.
+            slots = cur.get("mechs")
+            if isinstance(slots, list) and slots:
+                pr = cur.get("primary", 0) if isinstance(cur.get("primary"), int) and 0 <= cur.get("primary", 0) < len(slots) else 0
+                old = slots[pr] or {}
+                slots[pr] = {"chassis": chassis, "variant": variant, "camo": cur["camo"], "unit": cur["unit"],
+                             "nickname": old.get("nickname", "")}
+                cur["primary"] = pr
             self._write_roster(r)
             # A pilot already seated takes their new 'Mech into the next match.
             for ip, s in self.seats().items():
@@ -2667,9 +2692,9 @@ def make_handler(app):
                         app.bridge_stop()
                         return self.send(200, {"ok": True, "message": "The battle is over: the pods show Ready."})
                     return self.send(404, {"error": "not found"})
-                elif self.path in ("/api/pilot", "/api/pilot/delete", "/api/seat"):
+                elif self.path in ("/api/pilot", "/api/pilot/delete", "/api/seat", "/api/pilot/pin-reset"):
                     fn = {"/api/pilot": app.pilot_save, "/api/pilot/delete": app.pilot_delete,
-                          "/api/seat": app.pilot_seat}[self.path]
+                          "/api/seat": app.pilot_seat, "/api/pilot/pin-reset": app.pilot_pin_reset}[self.path]
                     out = fn(body)
                     out["ok"] = True
                     return self.send(200, out)

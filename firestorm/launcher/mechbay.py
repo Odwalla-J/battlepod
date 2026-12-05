@@ -52,16 +52,16 @@ class BayError(Exception):
 
 
 class MechBay:
-    def __init__(self, game, catalog, chassis, variant_ok, on_change=None):
+    def __init__(self, game, catalog, chassis, variant_ok, on_change=None, lock=None):
         """catalog() -> the launcher's Pilots.mechs() (chassis, variants, images, specs, livery);
         chassis - the 65 names; variant_ok(chassis, variant) -> bool; on_change(profile) after the
-        primary changed (the launcher seats the pilot again)."""
+        primary changed (the launcher seats the pilot again); lock - the one the roster's other writers hold."""
         self.game = game
         self.dir = os.path.join(game, "profiles")
         self.models = os.path.join(self.dir, "mechbay", "models")
         self.livery = os.path.join(self.dir, "mechbay", "livery")     # tools\mechbay_livery.py: the game's camos and units
         self.catalog_fn, self.chassis, self.variant_ok, self.on_change = catalog, chassis, variant_ok, on_change
-        self.lock = threading.Lock()
+        self.lock = lock or threading.Lock()
         self.sessions = {}               # token -> (pilot id, expiry)
         self.tries = {}                  # name -> (failures, until): a PIN guessed at is held off a while
 
