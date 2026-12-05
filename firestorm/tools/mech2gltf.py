@@ -44,11 +44,22 @@ def objects(shapes):
     return sorted(out, key=lambda x: x[0])
 
 
+def mechlike(ob, s, radius=9.0, parts=8):
+    """Whether the object s is a 'Mech's: many shapes about it (a prop, a crate, is one or two)."""
+    c = (s['m'][3], s['m'][7], s['m'][11])
+    return sum(1 for d, t in ob if math.dist((t['m'][3], t['m'][7], t['m'][11]), c) < radius) >= parts
+
+
 def pick(game, tag):
+    """(distance, capture file, objects - the bot's first) of the capture with the bot nearest."""
     best = None
     for f in sorted(glob.glob(os.path.join(game, 'mlrcap', tag + '-[0-9]*.txt'))):
         ob = objects(read(f))
-        if ob and (best is None or ob[0][0] < best[0]):
+        k = next((i for i, (d, s) in enumerate(ob) if mechlike(ob, s)), None)
+        if k is None:
+            continue
+        ob = ob[k:] + ob[:k]
+        if best is None or ob[0][0] < best[0]:
             best = (ob[0][0], f, ob)
     return best
 
