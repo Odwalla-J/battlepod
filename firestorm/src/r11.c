@@ -79,6 +79,7 @@ static struct {
 	int terrain_fine;
 	int ground_light;		/* level ground lit to its map's colour (the game's own ground is unlit) */
 	float det_strength, det_fade, det_size;	/* the ground's detail: strength, distance it fades out by, tile (m) */
+	float det_sharpen;		/* the map's soft patches: their edges' contrast raised by this, ragged by the grain */
 	int det_n;			/* its materials (0: none) */
 	float det_ref[8][4];		/* their colours */
 	ID3D11Texture2D *det_tex;
@@ -566,6 +567,11 @@ static const char R11_HLSL[] =
 "  if (dc_par.w > 0.5) lit = min(lit / max(mlr_lit(dc_up.xyz, v), 0.2), 1.4);\n"
 "  float3 base = c.rgb;\n"
 "  float fade = saturate(1 - i.vz / dc_par.y) * dc_par.x;\n"
+"  if (dc_up.w != 0 && fade > 0 && dc_par.z > 6.5 && (dc_up.w > 0 || i.p.x > out_size.x * cam.z * 0.5)) {\n"	/* ground_sharpen: the map's soft patches given crisp, ragged edges (< 0: the right half only, to compare) */
+"    float3 mean = MT.SampleBias(MS, i.t, 2.5).rgb;\n"		/* the colour around (some texels wide) */
+"    float nz = dot(DT.Sample(MS, float3(i.t * dc_run.xy / (dc_run.z * 0.75), 6)).rgb, 0.667) - 1.0;\n"	/* grain, about +-0.3 */
+"    base = max(mean + (base - mean) * (1 + abs(dc_up.w) * saturate(fade) * (1 + 2.5 * nz)), 0);\n"
+"  }\n"
 "  if (fade > 0 && dc_par.z > 0.5) {\n"
 "    float3 f = dc_feat(base);\n"
 "    int b0 = 0, b1 = 0; float s0 = -1e9, s1 = -1e9;\n"
@@ -1146,6 +1152,7 @@ static int r11_init(void)
 				R.det_strength = cfg_int("d3d11", "ground_detail", 250) / 100.0f;
 				R.det_fade = (float)cfg_int("d3d11", "ground_detail_fade", 250);
 				R.det_size = cfg_int("d3d11", "ground_detail_size", 400) / 100.0f;
+				R.det_sharpen = cfg_int("d3d11", "ground_sharpen", 0) / 100.0f;
 				if (R.det_size < 0.5f) R.det_size = 0.5f;
 				if (R.ps_mlr_ground) r11_detail_init();
 				if (R.water_on) r11_ripples_init();	/* (the device made: here, not where the settings are read) */
@@ -2981,6 +2988,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				memset(d, 0, sizeof d);
 				d[0] = R.det_n ? R.det_strength : 0; d[1] = R.det_fade; d[2] = (float)R.det_n; d[3] = R.ground_light ? 1.0f : 0.0f;
 				d[4] = c[4]; d[5] = c[5]; d[6] = c[6];		/* the world's up, in view space */
+				d[7] = R.det_n ? R.det_sharpen : 0;
 				d[8] = dc_mu; d[9] = dc_mv; d[10] = R.det_size; d[11] = R.det_size * 2.5f;	/* (sizes that 640 m divides: no seam where frames meet) */
 				for (e = 0; e < R.det_n; e++) memcpy(d + 12 + 4 * e, R.det_ref[e], 16);
 				if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbd, 0, D3D11_MAP_WRITE_DISCARD, 0, &dm))) {
