@@ -167,6 +167,13 @@ static void r11_tex_dump(const char *name, const uint32_t *px, DWORD w, DWORD h)
 	r11_pic_save(path, px, w, h);
 }
 
+/* Small pictures, kept on the card once made: the game rewrites some textures over and over with a few
+ * contents (an effect's frames: 64x64 fire, smoke), and each would be read from disk again (Grassland:
+ * 1,164 reads in 150 s, a stutter in every explosion). Up to 256x256, 1024 of them (256 MB at most). */
+#define R11_PIC_CACHE 1024
+static struct { char name[40]; ID3D11Texture2D *t; ID3D11ShaderResourceView *srv; } g_pic_cache[R11_PIC_CACHE];
+static int g_npic_cache;
+
 /* A picture in a texture's place: a texture of its size with every mipmap
  * level, made on the card. 1 if it took the texture's place. */
 static int r11_tex_replace(struct r11_tex *t, const char *name)
@@ -177,7 +184,15 @@ static int r11_tex_replace(struct r11_tex *t, const char *name)
 	uint32_t *px;
 	UINT w, h;
 	HRESULT hr;
+	int k;
 
+	for (k = 0; k < g_npic_cache; k++)
+		if (!strcmp(g_pic_cache[k].name, name)) {	/* made before: the same again */
+			r11_tex_free(t);
+			t->t = g_pic_cache[k].t; ID3D11Texture2D_AddRef(t->t);
+			t->srv = g_pic_cache[k].srv; ID3D11ShaderResourceView_AddRef(t->srv);
+			return 1;
+		}
 	if (!r11_pic_for(name, path, sizeof path)) return 0;
 	if (!(px = r11_pic_load(path, &w, &h))) return 0;
 	memset(&td, 0, sizeof td);
@@ -201,6 +216,12 @@ static int r11_tex_replace(struct r11_tex *t, const char *name)
 		ID3D11DeviceContext_UpdateSubresource(R.ctx, (ID3D11Resource *)t->t, 0, NULL, px, w * 4, 0);
 		ID3D11DeviceContext_GenerateMips(R.ctx, t->srv);
 		say("d3d11: texture %s (%lux%lu) drawn as %s, %ux%u", name, (unsigned long)t->w, (unsigned long)t->h, path, w, h);
+		if (w * h <= 256 * 256 && g_npic_cache < R11_PIC_CACHE && strlen(name) < sizeof g_pic_cache[0].name) {
+			strcpy(g_pic_cache[g_npic_cache].name, name);
+			g_pic_cache[g_npic_cache].t = t->t; ID3D11Texture2D_AddRef(t->t);
+			g_pic_cache[g_npic_cache].srv = t->srv; ID3D11ShaderResourceView_AddRef(t->srv);
+			g_npic_cache++;
+		}
 	} else {
 		say("d3d11: %s: no texture of %ux%u (%08lX)", path, w, h, (unsigned long)hr);
 		r11_tex_free(t);
@@ -265,4 +286,59 @@ static void r11_detail_init(void)
 	}
 	if (FAILED(hr)) say("d3d11: no ground detail texture (%08lX)", (unsigned long)hr);
 	for (k = 0; k < n; k++) free(px[k]);
+}
+
+/* The water's ripples ([d3d11] water_ripples, default d3d11\water\ocean.bin): mw4hook's FFT ocean - a 72-byte
+ * header ("MW4O", 1; per cascade: metres a tile, seconds a loop, frames, texels a side; ...) then the waves'
+ * cascade (frames x n x n x RGBA16F displacement) and the ripples' (frames x n x n x RG8 slopes). The
+ * ripples' frames go into one texture array, mipmapped on the card. */
+static void r11_ripples_init(void)
+{
+	char path[MAX_PATH], p[MAX_PATH];
+	unsigned char hdr[72];
+	float h[16];
+	FILE *f;
+	BYTE *px = NULL;
+	long skip;
+	int n, frames, k;
+	D3D11_TEXTURE2D_DESC td;
+	D3D11_SHADER_RESOURCE_VIEW_DESC sv;
+	HRESULT hr;
+
+	R.wr_strength = cfg_int("d3d11", "water_ripples", 100) / 100.0f;
+	if (R.wr_strength <= 0) return;
+	cfg_str("d3d11", "water_ripples_file", "d3d11\\water\\ocean.bin", p, sizeof p);
+	if (p[0] && p[1] == ':') snprintf(path, sizeof path, "%s", p);
+	else snprintf(path, sizeof path, "%s%s", g_dir, p);
+	if (!(f = fopen(path, "rb"))) { say("d3d11: water: no ripples (%s not found)", path); return; }
+	if (fread(hdr, 1, 72, f) != 72 || memcmp(hdr, "MW4O", 4)) { fclose(f); say("d3d11: water: %s is not an MW4O ocean", path); return; }
+	memcpy(h, hdr + 8, sizeof h);
+	n = (int)h[11]; frames = (int)h[10];
+	skip = (long)h[2] * (long)h[3] * (long)h[3] * 8;	/* the waves' cascade: not used (our water is the game's, flat) */
+	if (n < 16 || n > 1024 || frames < 1 || frames > 512 || h[8] <= 0 || h[9] <= 0 || skip <= 0 || fseek(f, 72 + skip, SEEK_SET)
+	    || !(px = malloc((size_t)frames * n * n * 2)) || fread(px, (size_t)n * n * 2, frames, f) != (size_t)frames) {
+		fclose(f); free(px); say("d3d11: water: %s unreadable", path); return;
+	}
+	fclose(f);
+	memset(&td, 0, sizeof td);
+	td.Width = td.Height = n; td.MipLevels = 0; td.ArraySize = frames;
+	td.Format = DXGI_FORMAT_R8G8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+	td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.wr_tex);
+	memset(&sv, 0, sizeof sv);
+	sv.Format = td.Format; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+	sv.Texture2DArray.MipLevels = (UINT)-1; sv.Texture2DArray.ArraySize = frames;
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.wr_tex, &sv, &R.wr_srv);
+	if (SUCCEEDED(hr)) {
+		UINT mips = 1, s = n;
+		while (s > 1) { s >>= 1; mips++; }
+		for (k = 0; k < frames; k++)
+			ID3D11DeviceContext_UpdateSubresource(R.ctx, (ID3D11Resource *)R.wr_tex, k * mips, NULL, px + (size_t)k * n * n * 2, n * 2, 0);
+		ID3D11DeviceContext_GenerateMips(R.ctx, R.wr_srv);
+		R.wr_tile = h[8]; R.wr_period = h[9]; R.wr_frames = frames;
+		R.wr_strength *= h[12] > 0 && h[12] < 4 ? h[12] : 0.33f;	/* its slopes' scale */
+		say("d3d11: water: ripples from %s: %d frames of %dx%d over %.0f m, a %.0f s loop", path, frames, n, n, h[8], h[9]);
+	} else say("d3d11: water: no ripples texture (%08lX)", (unsigned long)hr);
+	free(px);
 }

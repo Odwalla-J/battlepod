@@ -59,6 +59,7 @@ struct r11_consts {
 	float wx[4];		/* the world's x and z axes in view space */
 	float wz[4];
 	float wf[4];		/* the scene's size (render pixels), its colour and distance copied for the water, - */
+	float wr[4];		/* the water's ripples (the pack's ocean.bin): metres a tile, frames, the frame now, strength (0: none) */
 };
 
 static struct {
@@ -80,7 +81,11 @@ static struct {
 	float det_ref[8][4];		/* their colours */
 	ID3D11Texture2D *det_tex;
 	ID3D11ShaderResourceView *det_srv;
-	ID3D11Buffer *cbd;		/* ps_mlr_ground's constants */		/* the ground from its finer depth (2.5 m a texel) where it has one */
+	ID3D11Buffer *cbd;		/* ps_mlr_ground's constants */
+	ID3D11ShaderResourceView *wr_srv;	/* the water's ripples ([d3d11] water_ripples; the pack's ocean.bin) */
+	ID3D11Texture2D *wr_tex;
+	float wr_tile, wr_period, wr_strength;
+	int wr_frames;		/* the ground from its finer depth (2.5 m a texel) where it has one */
 	ID3D11Texture2D *rt, *ds, *resolved;
 	ID3D11ShaderResourceView *ds_srv;	/* the depth, readable (multisampled): the water's copy of what is under it */
 	ID3D11PixelShader *ps_wdist;
@@ -215,10 +220,11 @@ static void r11_save(ID3D11Texture2D *src, struct dev *d, const char *what);
 static const char R11_HLSL[] =
 "cbuffer C : register(b0) {\n"
 "  float4 vp; uint4 st0; uint4 st0b; uint4 st1; uint4 st1b; float4 tfactor; float4 fog; uint4 misc; uint4 misc2;\n"
-"  float4 wa; float4 wb; float4 wc; float4 wd; float4 we; float4 wx; float4 wz; float4 wf;\n"
+"  float4 wa; float4 wb; float4 wc; float4 wd; float4 we; float4 wx; float4 wz; float4 wf; float4 wr;\n"
 "};\n"
 "Texture2D T0 : register(t0); Texture2D T1 : register(t1);\n"
-"Texture2D WC : register(t10); Texture2D<float> WD : register(t11);\n"	/* the scene so far, its distance: under and around the water */
+"Texture2D WC : register(t10); Texture2D<float> WD : register(t11);\n"
+"Texture2DArray<float2> WR : register(t14); SamplerState WS : register(s2);\n"	/* the ripples' slopes, frames of an FFT ocean (8 m, 5 s) */	/* the scene so far, its distance: under and around the water */
 "SamplerState S0 : register(s0); SamplerState S1 : register(s1);\n"
 "struct VI { float4 p : POSITION; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0; };\n"
 "struct VO { float4 p : SV_Position; float4 d : COLOR0; float4 s : COLOR1; float2 t : TEXCOORD0;\n"
@@ -288,6 +294,16 @@ static const char R11_HLSL[] =
 "  if (wa.w > 0.5) {\n"	/* water: ripples from its texture, the sun's glint, the sky at a glancing view */
 "    float h0 = dot(T0.Sample(S0, i.t).rgb, 0.333), hu = dot(T0.Sample(S0, i.t + float2(we.z, 0)).rgb, 0.333), hv = dot(T0.Sample(S0, i.t + float2(0, we.w)).rgb, 0.333);\n"
 "    float3 N = normalize(wa.xyz - (hu - h0) * wc.w * wx.xyz - (hv - h0) * wc.w * wz.xyz);\n"
+"    if (wr.w > 0) {\n"	/* the pack's ripples, at the water's place in the world, at two sizes (no repeat to see), animated */
+"      float2 wp = float2(wx.w + dot(i.vv, wx.xyz), wz.w + dot(i.vv, wz.xyz));\n"
+"      float f0 = floor(wr.z), fb = wr.z - f0, f1 = f0 + 1 >= wr.y ? 0 : f0 + 1;\n"
+"      float2 g0 = wp / wr.x, g1 = wp / (wr.x * 3.7) + 0.37;\n"
+"      float g2 = fmod(f0 + floor(wr.y * 0.5), wr.y), g3 = fmod(f1 + floor(wr.y * 0.5), wr.y);\n"
+"      float2 sl = lerp(WR.Sample(WS, float3(g0, f0)), WR.Sample(WS, float3(g0, f1)), fb) * 2 - 1;\n"
+"      sl += (lerp(WR.Sample(WS, float3(g1, g2)), WR.Sample(WS, float3(g1, g3)), fb) * 2 - 1) * 0.8;\n"
+"      sl *= wr.w * saturate(1.5 - i.vv.z / 400);\n"	/* calmer far away (what the mips leave is the roughness) */
+"      N = normalize(N - sl.x * wx.xyz - sl.y * wz.xyz);\n"
+"    }\n"
 "    float3 V = normalize(-i.vv);\n"
 "    float fr = 0.02 + 0.98 * pow(1 - saturate(dot(N, V)), 5);\n"
 "    float sp = pow(saturate(dot(N, normalize(wb.xyz + V))), 90) * wb.w;\n"
@@ -875,6 +891,7 @@ static int r11_swapchain(void)
 
 static void r11_grass_init(void);
 static void r11_detail_init(void);
+static void r11_ripples_init(void);
 static int r11_sun_view(float *out);
 static int r11_surf_was_drawn(LPDIRECTDRAWSURFACE7 s);
 static const float *r11_view(void);
@@ -1129,6 +1146,7 @@ static int r11_init(void)
 				R.det_size = cfg_int("d3d11", "ground_detail_size", 400) / 100.0f;
 				if (R.det_size < 0.5f) R.det_size = 0.5f;
 				if (R.ps_mlr_ground) r11_detail_init();
+				if (R.water_on) r11_ripples_init();	/* (the device made: here, not where the settings are read) */
 			}
 		}
 		if (FAILED(h4)) { say("d3d11: no MLR drawing (%08lX)", (unsigned long)h4); R.mlr_draw = R.mlr_gbuffer = R.mlr_replace = 0; }
@@ -1739,6 +1757,17 @@ static int r11_prepare(void)
 		c->wx[0] = R.w_x[0]; c->wx[1] = R.w_x[1]; c->wx[2] = R.w_x[2];
 		c->wz[0] = R.w_z[0]; c->wz[1] = R.w_z[1]; c->wz[2] = R.w_z[2];
 		c->wf[0] = (float)R.rw; c->wf[1] = (float)R.rh; c->wf[2] = R.w_copied ? 1.0f : 0.0f;
+		c->wr[3] = 0;
+		if (R.wr_srv) {			/* the ripples: the camera's place in the world, the frame now */
+			const float *cv = r11_view();
+			if (cv) {
+				double t = (GetTickCount() % 3600000) / 1000.0;
+				c->wx[3] = cv[3]; c->wz[3] = cv[11];
+				c->wr[0] = R.wr_tile; c->wr[1] = (float)R.wr_frames;
+				c->wr[2] = (float)(fmod(t / R.wr_period, 1.0) * R.wr_frames);
+				c->wr[3] = R.wr_strength;
+			}
+		}
 	}
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
 	memcpy(m.pData, c, sizeof *c);
@@ -2142,6 +2171,10 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 		if (R.w_copied) {
 			ID3D11ShaderResourceView *ws[2] = { R.resolved_srv, R.dres_srv };
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 10, 2, ws);
+		}
+		if (R.wr_srv) {
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 14, 1, &R.wr_srv);
+			ID3D11DeviceContext_PSSetSamplers(R.ctx, 2, 1, &R.smp_wrap);
 		}
 	} else if (!r11_prepare()) { R.wnow = 0; return; }
 	R.wnow = 0;
