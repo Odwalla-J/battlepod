@@ -173,7 +173,8 @@ static struct {
 	double fs[5];			/* the fog's fit this frame: n, sum z, sum f, sum zz, sum zf */
 	float fog_a, fog_b;
 	int ground_fog;
-	float layer_bias;		/* [d3d11] layer_bias, per mille of the distance (r11_update_consts) */			/* [d3d11] ground_fog: the game's own fog where the ground is (r11_fog_*) */
+	float layer_bias;
+	int ground_tint, gtint_ok; float gtint[3]; DWORD gtint_at;	/* [d3d11] ground_tint: the game's ground vertex colour on ours */		/* [d3d11] layer_bias, per mille of the distance (r11_update_consts) */			/* [d3d11] ground_fog: the game's own fog where the ground is (r11_fog_*) */
 	ID3D11Texture2D *fg_tex; ID3D11ShaderResourceView *fg_srv; ID3D11SamplerState *fg_smp;
 	int mlr_n[4], mlr_t[4];		/* MLR's draws this frame: [0] opaque, [1] blended, [2] no z-write, [3] not MLR's */		/* [d3d11] mlr_gbuffer: exact normals and distances for the passes */
 	ID3D11Texture2D *gb;
@@ -577,7 +578,7 @@ static const char R11_HLSL[] =
  * (d3d11\detail) whose colour is nearest, at two sizes, fading with distance; lit so that level ground is its
  * map's colour (the game's own ground is unlit), slopes lighter or darker by the sun. */
 "Texture2DArray DT : register(t9);\n"
-"cbuffer DC : register(b5) { float4 dc_par; float4 dc_up; float4 dc_run; float4 dc_ref[8]; };\n"
+"cbuffer DC : register(b5) { float4 dc_par; float4 dc_up; float4 dc_run; float4 dc_ref[8]; float4 dc_tint; };\n"
 	/* strength, fade (m), materials, light level ground to 1; view-space up; metres per u, per v, tile sizes; colours */
 "float3 dc_feat(float3 c) { return float3(c.rg / (dot(c, 1) + 0.05) * 6, dot(c, float3(0.3, 0.59, 0.11)) * 1.5); }\n"
 "float vhash(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }\n"
@@ -622,7 +623,7 @@ static const char R11_HLSL[] =
 "    float3 d = max(lerp(d1, d0, a) * (255.0 / 256.0), 0.05);\n"	/* stored halved: the two sizes' sum is their mean */
 "    base *= exp2(clamp(log2(d), -2, 2) * fade);\n"			/* stronger than 1 without going below 0 */
 "  }\n"
-"  float3 col = base * lit;\n"
+"  float3 col = base * lit * dc_tint.rgb;\n"
 "  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, mlr_fog(i.p, i.vz));\n"
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
 "  return o;\n"
@@ -1182,7 +1183,7 @@ static int r11_init(void)
 			fb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 			if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateBuffer(R.dev, &fb, NULL, &R.cbf);
 			if (SUCCEEDED(h4) && (bi = r11_compile("ps_mlr_ground", "ps_5_0"))) {	/* the ground's own (not fatal) */
-				fb.ByteWidth = 16 * 11;
+				fb.ByteWidth = 16 * 12;
 				if (FAILED(ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(bi), ID3D10Blob_GetBufferSize(bi), NULL, &R.ps_mlr_ground))
 				    || FAILED(ID3D11Device_CreateBuffer(R.dev, &fb, NULL, &R.cbd))) R.ps_mlr_ground = NULL;
 				ID3D10Blob_Release(bi);
@@ -1300,6 +1301,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.shadowlight_turn = cfg_int("d3d11", "shadowlight_turn", 1);
 			R.ground_fog = cfg_int("d3d11", "ground_fog", 1);
 			R.layer_bias = cfg_int("d3d11", "layer_bias", 10) / 1000.0f;
+			R.ground_tint = cfg_int("d3d11", "ground_tint", 1);
 			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
 			if (!(R.fog_scale >= 0.25f && R.fog_scale <= 10.0f)) R.fog_scale = 1.0f;
@@ -1974,6 +1976,7 @@ static const float *r11_view(void)
 static float g_fg_s[FG_N * FG_N], g_fg_w[FG_N * FG_N], g_fg_out[FG_N * FG_N];	/* this frame's sums; the grid uploaded */
 static float g_fg_x0, g_fg_z0, g_fg_ux0, g_fg_uz0;	/* the corner being gathered for; the uploaded one's */
 static int g_fg_n, g_fg_set;
+static double g_gd[4];			/* this frame's ground vertex colours: r, g, b sums, count */
 static unsigned long g_fg_at;				/* the frame it was uploaded */
 static struct { LPDIRECTDRAWSURFACE7 s; unsigned long f; } g_gsurf[512];
 
@@ -2001,7 +2004,11 @@ static void r11_fog_gather(const float *q, DWORD nv)
 	const float *c, *P;
 	float fx, fy, X0 = 0, Y0 = 0, W = (float)R.w, H = (float)R.h;
 	DWORD j;
-	if (!g_fg_set || !(R.fog_b < 0) || !(c = r11_view()) || !r11_main_clipper()) return;
+	for (j = 0; j < nv; j++) {		/* the game's colour for its ground (ground_tint): white by day, darker at night */
+		DWORD d = ((const DWORD *)q)[j * 8 + 4];
+		g_gd[0] += (d >> 16) & 255; g_gd[1] += (d >> 8) & 255; g_gd[2] += d & 255; g_gd[3] += 1;
+	}
+	if (!R.ground_fog || !g_fg_set || !(R.fog_b < 0) || !(c = r11_view()) || !r11_main_clipper()) return;
 	P = (const float *)((const BYTE *)r11_main_clipper() + 0x74);
 	if (!(P[0] > 0.1f && P[5] > 0.1f)) return;
 	fx = 2 * P[0]; fy = 2 * P[5];
@@ -2032,6 +2039,13 @@ static void r11_fog_end(void)
 	static float ls[FG_LV][FG_N * FG_N / 4], lw[FG_LV][FG_N * FG_N / 4], lv[FG_LV][FG_N * FG_N / 4], lc[FG_LV][FG_N * FG_N / 4];
 	const float *c;
 	int l, x, z, n;
+	if (g_gd[3] > 50) {	/* ground_tint: the game's own ground colour, smoothed over a few frames */
+		int k;
+		for (k = 0; k < 3; k++) R.gtint[k] += (float)(g_gd[k] / g_gd[3] / 255.0 - R.gtint[k]) * (R.gtint_ok ? 0.1f : 1.0f);
+		R.gtint_ok = 1;
+		R.gtint_at = R.frame;
+		memset(g_gd, 0, sizeof g_gd);
+	}
 	if (g_fg_n > 50 && R.ground_fog) {
 		/* level 0 is the grid itself; levels 1.. its halvings (sums) */
 		for (l = 1; l < FG_LV; l++) {
@@ -2089,7 +2103,8 @@ static void r11_fog_end(void)
 				int cells = 0;
 				told = GetTickCount();
 				for (x = 0; x < FG_N * FG_N; x++) if (g_fg_w[x] > 0) { sa += g_fg_s[x] / g_fg_w[x]; cells++; }
-				say("d3d11: ground fog: %d samples in %d cells, the game's fog %+.3f from the line on average", g_fg_n, cells, cells ? sa / cells : 0.0);
+				say("d3d11: ground fog: %d samples in %d cells, the game's fog %+.3f from the line on average; the game's ground colour %.2f %.2f %.2f",
+				    g_fg_n, cells, cells ? sa / cells : 0.0, R.gtint[0], R.gtint[1], R.gtint[2]);
 			}
 		}
 	}
@@ -2391,7 +2406,7 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 				}
 				if (g_mlr_nshapes > R.mlr_upto) { uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 2); R.t_us[0] += qpc_us() - t0; }
 				if (r11_surf_was_drawn(R.tex[0])) {
-					if (R.ground_fog && r11_gsurf_is(R.tex[0])) r11_fog_gather(q, nv);
+					if ((R.ground_fog || R.ground_tint) && r11_gsurf_is(R.tex[0])) r11_fog_gather(q, nv);
 					if (R.dump_now && R.dump_f) {
 						DWORD jj;
 						fprintf(R.dump_f, "       -> left out: ours drawn instead\n");
@@ -2588,6 +2603,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "detail") && v >= 0) R.det_strength = v / 100.0f;	/* ground_detail, percent */
 	else if (!strcmp(name, "groundlight")) R.ground_light = v != 0;
 	else if (!strcmp(name, "layerbias") && v >= 0) R.layer_bias = v / 1000.0f;
+	else if (!strcmp(name, "groundtint")) R.ground_tint = v != 0;
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
 	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 3) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's */	/* every view's shapes cast, as before 5 December */
@@ -3323,7 +3339,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			prev_ps = ps;
 			if (ps == R.ps_mlr_ground && (run[i].mu != dc_mu || run[i].mv != dc_mv)) {	/* the ground's constants: its texture's metres per uv */
 				D3D11_MAPPED_SUBRESOURCE dm;
-				float d[44];
+				float d[48];
 				int e;
 				dc_mu = run[i].mu; dc_mv = run[i].mv;
 				memset(d, 0, sizeof d);
@@ -3332,6 +3348,8 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				d[7] = R.det_n ? R.det_sharpen : 0;
 				d[8] = dc_mu; d[9] = dc_mv; d[10] = R.det_size; d[11] = R.det_size * 2.5f;	/* (sizes that 640 m divides: no seam where frames meet) */
 				for (e = 0; e < R.det_n; e++) memcpy(d + 12 + 4 * e, R.det_ref[e], 16);
+				d[44] = d[45] = d[46] = 1;
+				if (R.ground_tint && R.gtint_ok && R.frame - R.gtint_at < 30) { d[44] = R.gtint[0]; d[45] = R.gtint[1]; d[46] = R.gtint[2]; }
 				if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbd, 0, D3D11_MAP_WRITE_DISCARD, 0, &dm))) {
 					memcpy(dm.pData, d, sizeof d);
 					ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cbd, 0);
