@@ -1425,13 +1425,100 @@ static HRESULT WINAPI h_GetSurfaceDesc(void *s, LPDDSURFACEDESC2 sd)
 	return hr;
 }
 
+/* [probe] radar = 1 (research): how the radar's picture reaches its back buffer - every Blt, BltFast,
+ * Lock and GetDC on the radar device's surfaces, the first 60 in full and then counts every 10 s. */
+enum { SF_Blt = 5, SF_BltFast = 7, SF_GetDC = 17, SF_Lock = 25 };
+typedef HRESULT (WINAPI *Blt_t)(void *, LPRECT, LPDIRECTDRAWSURFACE7, LPRECT, DWORD, LPDDBLTFX);
+typedef HRESULT (WINAPI *BltFast_t)(void *, DWORD, DWORD, LPDIRECTDRAWSURFACE7, LPRECT, DWORD);
+typedef HRESULT (WINAPI *GetDC_t)(void *, HDC *);
+typedef HRESULT (WINAPI *Lock_t)(void *, LPRECT, LPDDSURFACEDESC2, DWORD, HANDLE);
+static struct { void *s; DWORD w, h, caps; unsigned n[4]; } g_rs[16];
+static int g_nrs, g_rprobe = -1, g_rlogged;
+
+static int rs_of(void *s)
+{
+	int i;
+	struct dev *d;
+	for (i = 0; i < g_nrs; i++) if (g_rs[i].s == s) return i;
+	for (i = 0; i < MAX_DEVS; i++) {
+		d = &g_dev[i];
+		if (d->dd && d->kind == K_RADAR && (s == d->prim || s == d->back) && g_nrs < 16) {
+			g_rs[g_nrs].s = s; g_rs[g_nrs].w = d->w; g_rs[g_nrs].h = d->h; g_rs[g_nrs].caps = s == d->prim ? 1 : 2;
+			return g_nrs++;
+		}
+	}
+	return -1;
+}
+
+static void rs_note(int k, int what, const char *fmt, ...)
+{
+	static DWORD told;
+	char b[400];
+	va_list a;
+	if (k >= 0) g_rs[k].n[what]++;
+	if (g_rlogged < 60) {
+		g_rlogged++;
+		va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
+		say("radar probe: %s", b);
+	}
+	if (GetTickCount() - told > 10000) {
+		int i;
+		told = GetTickCount();
+		for (i = 0; i < g_nrs; i++)
+			say("radar probe: surface %p %lux%lu (%s): blt %u bltfast %u getdc %u lock %u", g_rs[i].s, g_rs[i].w, g_rs[i].h,
+			    g_rs[i].caps == 1 ? "primary" : g_rs[i].caps == 2 ? "back" : "made", g_rs[i].n[0], g_rs[i].n[1], g_rs[i].n[2], g_rs[i].n[3]);
+	}
+}
+
+static HRESULT WINAPI h_Blt(void *s, LPRECT dr, LPDIRECTDRAWSURFACE7 src, LPRECT sr, DWORD fl, LPDDBLTFX fx)
+{
+	int k = rs_of(s), j = src ? rs_of(src) : -1;
+	if (k >= 0 || j >= 0)
+		rs_note(k >= 0 ? k : j, 0, "Blt %p [%ld,%ld %ldx%ld] <- %p [%ld,%ld %ldx%ld] flags %08lX fx %08lX", s,
+			dr ? dr->left : -1, dr ? dr->top : -1, dr ? dr->right - dr->left : 0, dr ? dr->bottom - dr->top : 0, (void *)src,
+			sr ? sr->left : -1, sr ? sr->top : -1, sr ? sr->right - sr->left : 0, sr ? sr->bottom - sr->top : 0, fl,
+			fx && (fl & DDBLT_DDFX) ? fx->dwDDFX : 0);
+	return ((Blt_t)SF_ORIG(s, SF_Blt))(s, dr, src, sr, fl, fx);
+}
+
+static HRESULT WINAPI h_BltFast(void *s, DWORD x, DWORD y, LPDIRECTDRAWSURFACE7 src, LPRECT sr, DWORD fl)
+{
+	int k = rs_of(s), j = src ? rs_of(src) : -1;
+	if (k >= 0 || j >= 0)
+		rs_note(k >= 0 ? k : j, 1, "BltFast %p at %lu,%lu <- %p [%ld,%ld %ldx%ld] flags %08lX", s, x, y, (void *)src,
+			sr ? sr->left : -1, sr ? sr->top : -1, sr ? sr->right - sr->left : 0, sr ? sr->bottom - sr->top : 0, fl);
+	return ((BltFast_t)SF_ORIG(s, SF_BltFast))(s, x, y, src, sr, fl);
+}
+
+static HRESULT WINAPI h_GetDC(void *s, HDC *dc)
+{
+	int k = rs_of(s);
+	if (k >= 0) rs_note(k, 2, "GetDC %p", s);
+	return ((GetDC_t)SF_ORIG(s, SF_GetDC))(s, dc);
+}
+
+static HRESULT WINAPI h_Lock(void *s, LPRECT r, LPDDSURFACEDESC2 sd, DWORD fl, HANDLE h)
+{
+	int k = rs_of(s);
+	HRESULT hr = ((Lock_t)SF_ORIG(s, SF_Lock))(s, r, sd, fl, h);
+	if (k >= 0) rs_note(k, 3, "Lock %p [%ld,%ld %ldx%ld] flags %08lX -> %08lX", s, r ? r->left : -1, r ? r->top : -1,
+			   r ? r->right - r->left : 0, r ? r->bottom - r->top : 0, fl, (unsigned long)hr);
+	return hr;
+}
+
 static void hook_surface(void *s)
 {
 	static const int slots[] = { SF_EnumAttachedSurfaces, SF_Flip, SF_GetAttachedSurface,
 				     SF_GetCaps, SF_GetSurfaceDesc };
 	static void *const fns[] = { h_EnumAttachedSurfaces, h_Flip, h_GetAttachedSurface,
 				     h_GetCaps, h_GetSurfaceDesc };
-	hook_vtable(g_sfvt, &g_nsfvt, s, 5, slots, fns, "IDirectDrawSurface7");
+	static const int pslots[] = { SF_EnumAttachedSurfaces, SF_Flip, SF_GetAttachedSurface,
+				      SF_GetCaps, SF_GetSurfaceDesc, SF_Blt, SF_BltFast, SF_GetDC, SF_Lock };
+	static void *const pfns[] = { h_EnumAttachedSurfaces, h_Flip, h_GetAttachedSurface,
+				      h_GetCaps, h_GetSurfaceDesc, h_Blt, h_BltFast, h_GetDC, h_Lock };
+	if (g_rprobe < 0) g_rprobe = cfg_int("probe", "radar", 0);
+	if (g_rprobe) hook_vtable(g_sfvt, &g_nsfvt, s, 9, pslots, pfns, "IDirectDrawSurface7");
+	else hook_vtable(g_sfvt, &g_nsfvt, s, 5, slots, fns, "IDirectDrawSurface7");
 }
 
 /* ------------------------------------------------ IDirectDraw7 */
@@ -1542,6 +1629,9 @@ static HRESULT WINAPI h_CreateSurface(void *dd, LPDDSURFACEDESC2 sd, LPDIRECTDRA
 	}
 	hr = ((CreateSurface_t)DD_ORIG(dd, DD_CreateSurface))(dd, sd, out, u);
 	if (SUCCEEDED(hr)) { forget_surface(*out); hook_surface(*out); }
+	if (SUCCEEDED(hr) && g_rprobe > 0 && d && d->kind == K_RADAR && g_nrs < 16) {	/* ([probe] radar) */
+		g_rs[g_nrs].s = *out; g_rs[g_nrs].w = sd->dwWidth; g_rs[g_nrs].h = sd->dwHeight; g_rs[g_nrs].caps = sd->ddsCaps.dwCaps; g_nrs++;
+	}
 	if (g_ncreate++ < 60 || FAILED(hr))
 		say("dd %p CreateSurface flags %08lX caps %08lX %lux%lu -> %08lX", dd, sd->dwFlags,
 		    sd->ddsCaps.dwCaps, sd->dwWidth, sd->dwHeight, (unsigned long)hr);
