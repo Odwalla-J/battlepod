@@ -156,7 +156,7 @@ static struct {
 	ID3D11Buffer *mlrd_vb;
 	ID3D11Texture2D *mlr_ds;
 	ID3D11DepthStencilView *mlr_dsv;
-	ID3D11SamplerState *smp_wrap;
+	ID3D11SamplerState *smp_wrap, *smp_clamp;	/* (clamp: the ground patches' pictures) */
 	ID3D11DepthStencilState *ds_less;
 	int mlr_gbuffer;
 	int mlr_hide;			/* [d3d11] mlr_hide (research): MLR's own draws left out */
@@ -535,6 +535,7 @@ static const char R11_HLSL[] =
 "struct MO { float4 p : SV_Position; float2 t : TEXCOORD0; float3 n : NORMAL; float vz : TEXCOORD1; };\n"
 "MO vs_mlr(MV i) { MO o; o.p = i.p; o.t = i.t; o.n = i.n; o.vz = i.p.w; return o; }\n"
 "Texture2D MT : register(t0); SamplerState MS : register(s0);\n"
+"SamplerState MSC : register(s4);\n"	/* clamped: a ground patch's own picture, which ends at its patch (wrapped, its far edge bled in: seams) */
 "cbuffer MF : register(b3) { float4 mf_fog; float4 mf_fp; float4 mf_amb; float4 mf_sun;\n"	/* fog colour; fog a, b, on; MLR's ambient and sun colours */
 "  float4 mf_vp; float4 mf_nl; float4 mf_lp[16]; float4 mf_lc[16]; float4 mf_ld[16];\n"
 "  float4 mf_fw0; float4 mf_fw1; float4 mf_fw2; };\n"	/* view -> world x, z; the ground fog grid's corner, 1 / its size, on */	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
@@ -587,7 +588,7 @@ static const char R11_HLSL[] =
 "  return lerp(lerp(vhash(i), vhash(i + float2(1, 0)), f.x), lerp(vhash(i + float2(0, 1)), vhash(i + float2(1, 1)), f.x), f.y); }\n"
 "PO ps_mlr_ground(MO i) {\n"
 "  PO o;\n"
-"  float4 c = MT.Sample(MS, i.t);\n"
+"  float4 c = MT.Sample(MSC, i.t);\n"
 "  float3 v = mlr_vpos(i.p, i.vz);\n"
 "  float3 lit = mlr_lit(i.n, v);\n"
 "  if (dc_par.w > 0.5) lit = min(dot(lit, 0.333) / max(dot(mlr_lit(dc_up.xyz, v), 0.333), 0.2), 1.4);\n"
@@ -1153,6 +1154,8 @@ static int r11_init(void)
 		sw.AddressU = sw.AddressV = sw.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
 		sw.MaxLOD = D3D11_FLOAT32_MAX;
 		if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateSamplerState(R.dev, &sw, &R.smp_wrap);
+		sw.AddressU = sw.AddressV = sw.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+		if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateSamplerState(R.dev, &sw, &R.smp_clamp);
 		memset(&dd, 0, sizeof dd);
 		dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dd.DepthFunc = D3D11_COMPARISON_LESS;
 		if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.ds_less);
@@ -2024,6 +2027,40 @@ static void r11_gsurf_mark(LPDIRECTDRAWSURFACE7 s)
 		if (g_gsurf[h].s == s || !g_gsurf[h].s || R.frame - g_gsurf[h].f > 8) { g_gsurf[h].s = s; g_gsurf[h].f = R.frame; return; }
 }
 
+/* MLR's textures the game draws blended (its own draw of them has alpha blending on): Coliseum's light
+ * glows (SRCALPHA/ONE), drawn by our pass as opaque squares - black, with the glow over them - under
+ * the game's own blended draw (6 December). Ours leaves them to the game. Learnt from the game's draws:
+ * at most a frame of them opaque. */
+static LPDIRECTDRAWSURFACE7 g_blendtex[1024];
+static int g_nblendtex;
+
+static void r11_blendtex_mark(LPDIRECTDRAWSURFACE7 s)
+{
+	unsigned h = ((unsigned)(ULONG_PTR)s >> 4) & 1023, k;
+	if (!s) return;
+	for (k = 0; k < 1024; k++, h = (h + 1) & 1023) {
+		if (g_blendtex[h] == s) return;
+		if (!g_blendtex[h]) {
+			if (g_nblendtex < 768) {
+				g_blendtex[h] = s;
+				if (g_nblendtex++ < 40) say("mlr: texture %p is drawn blended by the game: ours leaves it to the game", (void *)s);
+			}
+			return;
+		}
+	}
+}
+
+static int r11_blendtex_is(LPDIRECTDRAWSURFACE7 s)
+{
+	unsigned h = ((unsigned)(ULONG_PTR)s >> 4) & 1023, k;
+	if (!s || !g_nblendtex) return 0;
+	for (k = 0; k < 1024; k++, h = (h + 1) & 1023) {
+		if (g_blendtex[h] == s) return 1;
+		if (!g_blendtex[h]) return 0;
+	}
+	return 0;
+}
+
 static int r11_gsurf_is(LPDIRECTDRAWSURFACE7 s)
 {
 	unsigned h = ((unsigned)(ULONG_PTR)s >> 4) & 511, k;
@@ -2429,6 +2466,8 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	if (R.bigwatch) r11_bigwatch(t, fvf, v, nv, ix, ni);
 	if (g_mlr_sd[0]) {
 		int kind = !g_mlr_drawing ? 3 : !R.rs[D3DRENDERSTATE_ZWRITEENABLE] ? 2 : R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] ? 1 : 0;
+		if (kind < 3 && R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] && R.mlr_replace == 1 && R.tex[0] && !r11_gsurf_is(R.tex[0]))
+			r11_blendtex_mark(R.tex[0]);	/* (blended, depth written or not - Coliseum's glows write none; not the ground's) */
 		R.mlr_n[kind]++;
 		R.mlr_t[kind] += (ix ? ni : nv) / 3;
 		if (R.mlr_hide && kind < 3) return;
@@ -3158,6 +3197,13 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 					}
 				}
 			} else if (nuv < nv || !mlr_readable(uv, (size_t)nv * 8)) continue;
+			/* not ours to draw solid: a primitive that writes no depth (its render state's 0x00080000 clear) -
+			 * Coliseum's light glows (state 0CE4xxxx; the game draws them SRCALPHA/ONE, ours had drawn them
+			 * as black squares under them); the flat water is the exception (its own shader) - nor one whose
+			 * texture the game was seen drawing blended */
+			if (!tf && mlr_readable((const BYTE *)prims[k] + 0x24, 4) && !(*(const DWORD *)((const BYTE *)prims[k] + 0x24) & 0x00080000) &&
+			    *(const DWORD *)prims[k] != MLR_WATER_VT) continue;
+			if (!tf && r11_blendtex_is(mlr_prim_surface(prims[k]))) continue;
 			if (!(surf = fine ? fine : mlr_prim_surface(prims[k])) || !(tex = r11_texture(surf))) {
 				notex++;
 				continue;
@@ -3363,6 +3409,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 1, 1, &cbs[0]);
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 3, 1, &cbs[1]);
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.smp_wrap);
+		ID3D11DeviceContext_PSSetSamplers(R.ctx, 4, 1, &R.smp_clamp);
 		if (R.fg_srv) {
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 15, 1, &R.fg_srv);
 			ID3D11DeviceContext_PSSetSamplers(R.ctx, 3, 1, &R.fg_smp);

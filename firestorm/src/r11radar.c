@@ -40,6 +40,11 @@ static struct {
 	ID3D11PixelShader *ps_blit, *ps_quad;
 	ID3D11VertexShader *vs_blit, *vs_quad;
 	ID3D11Buffer *cbq;		/* r11r_blit's rectangles */
+	ID3D11Buffer *cbg;		/* rr_ring's circle */
+	ID3D11PixelShader *ps_ring;
+	ID3D11ShaderResourceView *bg_srv;	/* the panels' picture last copied into a render texture, and where */
+	int bg_target, bg_w, bg_h, ring_done;
+	float ring[4];			/* [d3d11] radar_ring: the outer ring's centre and radii (game pixels) */
 	int drawn;			/* drawn into the back buffer since the last present */
 	unsigned draws, frames;
 } RR;
@@ -55,7 +60,10 @@ static const char RR_HLSL[] =
 "cbuffer RQ : register(b1) { float4 qd; float4 qs; };\n"	/* a copy's rectangles: where (clip space), from (uv) */
 "BO vs_rq(uint id : SV_VertexID) { BO o; float2 t = float2(id & 1, id >> 1);\n"
 "  o.p = float4(lerp(qd.x, qd.z, t.x), lerp(qd.y, qd.w, t.y), 0, 1); o.t = lerp(qs.xy, qs.zw, t); return o; }\n"
-"float4 ps_rq(BO i) : SV_Target { return float4(RT0.Sample(RS0, i.t).rgb, 1); }\n";
+"float4 ps_rq(BO i) : SV_Target { return float4(RT0.Sample(RS0, i.t).rgb, 1); }\n"
+"cbuffer RG : register(b2) { float4 rg; };\n"	/* the ring: centre, inner and outer radius (target pixels) */
+"float4 ps_ring(BO i) : SV_Target { float r = length(i.p.xy - rg.xy); if (r < rg.z || r > rg.w) discard;\n"
+"  return float4(RT0.Sample(RS0, i.t).rgb, 1); }\n";
 
 static int r11r_is(void *dev7) { return dev7 && dev7 == RR.dev7; }
 
@@ -90,6 +98,11 @@ static void r11r_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 		RR.scale = cfg_int("d3d11", "radar_scale", 2);
 		RR.msaa = cfg_int("d3d11", "radar_msaa", 4);
 		RR.flip = cfg_int("d3d11", "radar_flip", 0);
+		{	/* the outer ring (measured off its picture, 6 December: centre 239.4,185.5, green 148..166.5) */
+			char v[64];
+			cfg_str("d3d11", "radar_ring", "239.4 185.5 147 168", v, sizeof v);
+			if (sscanf(v, "%f %f %f %f", &RR.ring[0], &RR.ring[1], &RR.ring[2], &RR.ring[3]) != 4) RR.ring[3] = 0;
+		}
 		if (RR.scale < 1) RR.scale = 1;
 		if (RR.scale > 4) RR.scale = 4;
 	}
@@ -186,6 +199,11 @@ static int r11r_ready(void)
 	if (FAILED(ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &RR.cbq))) goto fail;
 	if (!(b = r11_compile_src(RR_HLSL, sizeof RR_HLSL - 1, "vs_rq", "vs_5_0"))) goto fail;
 	if (FAILED(ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &RR.vs_quad))) { ID3D10Blob_Release(b); goto fail; }
+	ID3D10Blob_Release(b);
+	bd.ByteWidth = 16;
+	if (FAILED(ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &RR.cbg))) goto fail;
+	if (!(b = r11_compile_src(RR_HLSL, sizeof RR_HLSL - 1, "ps_ring", "ps_5_0"))) goto fail;
+	if (FAILED(ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &RR.ps_ring))) { ID3D10Blob_Release(b); goto fail; }
 	ID3D10Blob_Release(b);
 	if (!(b = r11_compile_src(RR_HLSL, sizeof RR_HLSL - 1, "ps_rq", "ps_5_0"))) goto fail;
 	if (FAILED(ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &RR.ps_quad))) { ID3D10Blob_Release(b); goto fail; }
@@ -329,6 +347,8 @@ static DWORD rr_lines(D3DPRIMITIVETYPE t, const float *v, DWORD nv, const WORD *
 	return nq;
 }
 
+static void rr_ring(int k);
+
 static void r11r_draw(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
 	static float lv[8 * 4 * 2048];
@@ -357,6 +377,13 @@ static void r11r_draw(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, co
 	mlrd = g_mlr_drawing;
 	g_mlr_drawing = 0;
 	rr_swap(1);
+	{	/* the ring back over its render texture, before that is drawn into the radar */
+		int i2;
+		for (i2 = 0; i2 < 2; i2++) {
+			int k3 = RR.tex[i2] ? rr_target_of(RR.tex[i2]) : -1;
+			if (k3 > 0 && k3 != RR.cur) rr_ring(k3);
+		}
+	}
 	{	/* a texture the radar renders into: ours in its place - and the game's never read back (a lock of
 		 * its render target each radar frame stalled the main view: 52 fps against 60) */
 		int i;
@@ -441,7 +468,11 @@ static int r11r_present(struct dev *d, int snap)
 	RR.drawn = 0;
 	rr_resolve(t);
 	t->dirty = 1;		/* (resolved again, should a draw sample it before the next frame) */
-	if (snap) { r11_save(t->res, d, "d3d11"); return 0; }
+	if (snap) {
+		r11_save(t->res, d, "d3d11");
+		if (RR.nt > 1 && RR.t[1].res) { rr_resolve(&RR.t[1]); r11_save(RR.t[1].res, d, "d3d11rt"); }	/* (its render texture too) */
+		return 0;
+	}
 	GetClientRect(d->hwnd, &rc);
 	if (rc.right < 8 || rc.bottom < 8) return 0;
 	if (!RR.sc || RR.scw != (UINT)rc.right || RR.sch != (UINT)rc.bottom) {
@@ -580,4 +611,47 @@ static void r11r_blit(void *dst, LPRECT dr, LPDIRECTDRAWSURFACE7 src, LPRECT sr,
 	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &none);
 	t->dirty = 1;
 	if (k == 0) RR.drawn = 1;
+	if (k > 0 && j < 0 && !d.left && !d.top) {	/* the panels' picture, whole, into a render texture: kept for rr_ring */
+		RR.bg_srv = srv; RR.bg_target = k; RR.bg_w = sw; RR.bg_h = sh; RR.ring_done = 0;
+	}
+}
+
+/* The outer ring over what was drawn on it (the red and orange lines of the view's edges): the panels'
+ * picture again, only within the ring's annulus, before the render texture is drawn into the radar -
+ * the game's own draws them over it. [d3d11] radar_ring = "cx cy r_in r_out" (game pixels; r_out 0: off). */
+static void rr_ring(int k)
+{
+	struct rr_target *t = &RR.t[k];
+	D3D11_VIEWPORT v;
+	D3D11_MAPPED_SUBRESOURCE m;
+	ID3D11ShaderResourceView *none = NULL;
+	if (RR.ring_done || !RR.bg_srv || RR.bg_target != k || RR.ring[3] <= 0 || !RR.ps_ring || !t->rtv) return;
+	RR.ring_done = 1;
+	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)(t->w * RR.scale); v.Height = (float)(t->h * RR.scale); v.MinDepth = 0; v.MaxDepth = 1;
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &t->rtv, NULL);
+	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, NULL, 0);
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+	ID3D11DeviceContext_VSSetShader(R.ctx, RR.vs_quad, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, RR.ps_ring, NULL, 0);
+	if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)RR.cbq, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+		float q[8] = { -1, 1, RR.bg_w * 2.0f / t->w - 1, 1 - RR.bg_h * 2.0f / t->h, 0, 0, 1, 1 };
+		memcpy(m.pData, q, sizeof q);
+		ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)RR.cbq, 0);
+	}
+	if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)RR.cbg, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
+		float g[4] = { RR.ring[0] * RR.scale, RR.ring[1] * RR.scale, RR.ring[2] * RR.scale, RR.ring[3] * RR.scale };
+		memcpy(m.pData, g, sizeof g);
+		ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)RR.cbg, 0);
+	}
+	ID3D11DeviceContext_VSSetConstantBuffers(R.ctx, 1, 1, &RR.cbq);
+	ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 2, 1, &RR.cbg);
+	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &RR.bg_srv);
+	ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.blit_sampler);
+	ID3D11DeviceContext_Draw(R.ctx, 4, 0);
+	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &none);
+	t->dirty = 1;
 }
