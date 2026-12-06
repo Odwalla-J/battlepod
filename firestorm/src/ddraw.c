@@ -973,6 +973,8 @@ static LARGE_INTEGER g_t_freq;
  * the clock instead, at max_fps (default 120; 0: no cap); with vsync max_fps
  * is only a ceiling, for when the desktop composes nothing (minimised).
  * [shim] frame_stats = 1 logs the frame rate and frame times every 10 s. */
+static void far_adapt(double frame_ms);
+
 static void frame_cap(void)
 {
 	static LARGE_INTEGER freq, next, prev, t_stat, done;	/* done: when the last frame was let go */
@@ -1017,6 +1019,11 @@ static void frame_cap(void)
 		}
 	}
 	QueryPerformanceCounter(&done);
+	{	/* the view distance kept within what the frame rate allows ([d3d11] far_clip_adaptive) */
+		static LARGE_INTEGER lastf;
+		if (lastf.QuadPart) far_adapt((double)(done.QuadPart - lastf.QuadPart) * 1000 / freq.QuadPart);
+		lastf = done;
+	}
 	if (!stats) return;
 	QueryPerformanceCounter(&now);
 	{
@@ -2733,16 +2740,61 @@ static void *g_cam_obj;			/* the main view's camera (for d3d11's camera dump) */
 /* [d3d11] far_clip (metres; 0, the default: the mission's own, about 1 km): the cockpit's view sees
  * that far - MLR then sends the terrain and objects out to it. Its fog is stretched to match by
  * [d3d11] fog_scale (r11.c). */
+static float g_far_want = -1, g_far_now;	/* far_clip; the far clip in use (adaptive), 0 till the first */
+static struct { void *cam; float n, f_game, fov, h2w; int ok; } g_persp;	/* the cockpit camera's last SetPerspective */
+
 static float far_clip_for(DWORD from, float f)
 {
-	static float want = -1;
-	if (want < 0) {
+	if (g_far_want < 0) {
 		char v[32];
 		cfg_str("d3d11", "far_clip", "0", v, sizeof v);
-		want = (float)atof(v);
-		if (want > 0) say("main view: far clip %.0f m (the mission's %.0f)", want, f);
+		g_far_want = (float)atof(v);
+		if (g_far_want > 0) say("main view: far clip %.0f m (the mission's %.0f)", g_far_want, f);
 	}
-	return (from == 0x514710 || from == 0x57AE86) && want > f ? want : f;
+	if (!(from == 0x514710 || from == 0x57AE86) || !(g_far_want > f)) return f;
+	if (g_far_now < f || g_far_now > g_far_want) g_far_now = g_far_want;
+	return g_far_now;
+}
+
+/* [d3d11] far_clip_adaptive (default 1, with far_clip): a map that cannot keep up at the full view
+ * distance (GBait: 57 fps at the mission's 1.1 km, 38-46 at 2 km - the game's own work grows) has it
+ * drawn in, 250 m a step, down to the mission's own, while the frame rate is under 54; and let out
+ * again after it has held 59 for 10 s, not within 30 s of a step in (it see-sawed). The camera is set again with the game's own SetPerspective; the fog
+ * follows (r11.c, fog_scale). */
+static void far_adapt(double frame_ms)
+{
+	static int on = -1, n, good;
+	static double sum, worst;
+	static DWORD held, down;
+	float to;
+	double fps;
+	if (on < 0) on = cfg_int("d3d11", "far_clip_adaptive", 1);
+	if (!on || !g_persp.ok || g_far_want <= g_persp.f_game || frame_ms <= 0 || frame_ms > 500) return;
+	sum += frame_ms; n++;
+	if (frame_ms > worst) worst = frame_ms;
+	if (sum < 1000) return;
+	fps = n * 1000 / sum; sum = 0; n = 0;
+	if (worst > 100) { worst = 0; good = 0; return; }	/* a stall (loading, the mission starting): not the view's doing */
+	worst = 0;
+	good = fps >= 59 ? good + 1 : 0;
+	if (GetTickCount() - held < 3000) return;		/* (let a change settle) */
+	if (fps < 54 && g_far_now > g_persp.f_game) { to = g_far_now - 250; down = GetTickCount(); }
+	else if (good >= 10 && g_far_now < g_far_want && GetTickCount() - down > 30000) to = g_far_now + 250;	/* (steady, and not just after a step in: no see-sawing) */
+	else return;
+	good = 0;
+	if (to < g_persp.f_game) to = g_persp.f_game;
+	if (to > g_far_want) to = g_far_want;
+	held = GetTickCount();
+	say("main view: %.1f fps - far clip %.0f m (was %.0f)", fps, to, g_far_now);
+	g_far_now = to;
+	((SetPersp_t)SET_PERSPECTIVE)(g_persp.cam, 0, g_persp.n, to, &g_persp.fov, g_persp.h2w);
+}
+
+/* How far the view reaches now against far_clip (0..1; 1 if not adaptive): the fog's stretch follows. */
+static float far_share(void)
+{
+	if (!(g_far_want > 0) || !g_persp.ok || g_far_want <= g_persp.f_game) return 1.0f;
+	return (g_far_now - g_persp.f_game) / (g_far_want - g_persp.f_game);
 }
 
 static void __fastcall h_SetPerspective(void *cam, void *edx, float n, float f, const float *fov, float h2w)
@@ -2750,7 +2802,15 @@ static void __fastcall h_SetPerspective(void *cam, void *edx, float n, float f, 
 	DWORD from = (DWORD)__builtin_return_address(0);
 	float want = (float)g_main_h / (float)g_main_w, nf;
 
-	f = far_clip_for(from, f);
+	/* the cockpit's camera: set up at 4:3 (0x5146F0), then zoomed (0x57AE81) - not the other cameras
+	 * set up there (one at 800 m took the view distance with it) */
+	int is_main = (from == 0x514710 && fov && fabsf(h2w - 0.75f) < 0.001f) || (from == 0x57AE86 && cam == g_persp.cam);
+	if (from == 0x514710) {
+		static int told;
+		if (told++ < 12) say("main view: camera %p set up: near %.2f far %.0f, h/w %.3f%s", cam, n, f, h2w, is_main ? " (the cockpit's)" : "");
+	}
+	if (is_main && from == 0x514710 && (cam != g_persp.cam || g_persp.f_game <= 0)) g_persp.f_game = f;	/* the mission's own */
+	if (is_main) f = far_clip_for(from, f);
 
 	if (fov && fabsf(h2w - 0.75f) < 0.001f && !wide_cam(cam) && g_nwide_cam < 8) {
 		int mask = cfg_int("main", "widen_mask", 2);
@@ -2761,11 +2821,17 @@ static void __fastcall h_SetPerspective(void *cam, void *edx, float n, float f, 
 		nf = 2.0f * atanf(tanf(*fov * 0.5f) * 0.75f / want);
 		say("main view: camera %p widened, %.1f degrees across instead of %.1f", cam,
 		    nf * 57.29578f, *fov * 57.29578f);
-		if (from == 0x514710 || from == 0x57AE86) { g_cam_fov = nf; g_cam_obj = cam; }
+		if (from == 0x514710 || from == 0x57AE86) {
+			g_cam_fov = nf; g_cam_obj = cam;
+			g_persp.cam = cam; g_persp.n = n; g_persp.fov = nf; g_persp.h2w = want; g_persp.ok = 1;
+		}
 		((SetPersp_t)SET_PERSPECTIVE)(cam, 0, n, f, &nf, want);
 		return;
 	}
-	if (fov && from == 0x514710 && fabsf(h2w - 0.75f) < 0.001f) { g_cam_fov = *fov; g_cam_obj = cam; }
+	if (fov && from == 0x514710 && fabsf(h2w - 0.75f) < 0.001f) {
+		g_cam_fov = *fov; g_cam_obj = cam;
+		g_persp.cam = cam; g_persp.n = n; g_persp.fov = *fov; g_persp.h2w = h2w; g_persp.ok = 1;
+	}
 	((SetPersp_t)SET_PERSPECTIVE)(cam, 0, n, f, fov, h2w);
 }
 

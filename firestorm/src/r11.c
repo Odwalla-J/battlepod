@@ -576,7 +576,7 @@ static const char R11_HLSL[] =
 "  float4 c = MT.Sample(MS, i.t);\n"
 "  float3 v = mlr_vpos(i.p, i.vz);\n"
 "  float3 lit = mlr_lit(i.n, v);\n"
-"  if (dc_par.w > 0.5) lit = min(lit / max(mlr_lit(dc_up.xyz, v), 0.2), 1.4);\n"
+"  if (dc_par.w > 0.5) lit = min(dot(lit, 0.333) / max(dot(mlr_lit(dc_up.xyz, v), 0.333), 0.2), 1.4);\n"
 "  float3 base = c.rgb;\n"
 "  float fade = saturate(1 - i.vz / dc_par.y) * dc_par.x;\n"
 "  if (dc_up.w != 0 && fade > 0 && dc_par.z > 1.5 && (dc_up.w > 0 || i.p.x > out_size.x * cam.z * 0.5)) {\n"	/* ground_sharpen: the map's soft patches (snow and grass, sand and rock) given crisp, ragged edges (< 0: the right half only, to compare) */
@@ -2659,7 +2659,7 @@ static void r11_mlr_consts(void)
 	UINT nvp = 1;
 	float fx = 1, fy = 1;
 	float f[24 + 16 * 12] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
-			R.fog_a, R.fog_b / R.fog_scale, R.fog_b < 0 ? 1.0f : 0.0f, 0,	/* (fog_scale: its distances stretched) */
+			R.fog_a, R.fog_b / (1.0f + (R.fog_scale - 1.0f) * far_share()), R.fog_b < 0 ? 1.0f : 0.0f, 0,	/* (fog_scale: its distances stretched) */
 			0.6f, 0.6f, 0.6f, 0, 0.5f, 0.5f, 0.5f, 0 };
 	int j, sun = 0, amb = 0;
 	for (j = 0; j < g_mlr_nlight; j++) {

@@ -172,8 +172,9 @@
               <option value="high">High (4x MSAA)</option><option value="fast">Fast (no MSAA)</option></select></div>
           <div class="row"><label>View distance</label>
             <select id="d3d11_view"><option value="game">The map's own (about 1 km)</option>
-              <option value="far">Far (1.5 km)</option><option value="farther">Farther (2 km)</option>
-              <option value="max">Maximum (3 km: slower on big maps)</option></select></div>
+              <option value="far">Far (up to 1.5 km)</option><option value="farther">Farther (up to 2 km)</option>
+              <option value="max">Maximum (up to 3 km)</option></select></div>
+          <div class="row"><label></label><span class="hint">Drawn in again, step by step, on maps that cannot keep the frame rate at that distance - never nearer than the map's own.</span></div>
           <div class="row"><label>Ground patches</label><input type="range" id="d3d11_ground_sharpen" min="0" max="120" step="10"><span class="hint" id="d3d11_ground_sharpen_v"></span></div>
           <div class="row"><label></label><span class="hint">Crisp, ragged edges for the map's soft colour patches (snow, grass, sand). 60% looks natural; higher brings out a third ground colour.</span></div>
           <div class="row"><label>Grass distance</label>
