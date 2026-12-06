@@ -118,7 +118,7 @@ static struct {
 	/* sun shadows: MLR's sun (an MLRInfiniteLight, found by its vtable) and the camera */
 	int sun_on, sh_water, bigwatch, mlr_unlit;
 	float fog_scale, lookup_sun;
-	float lt[8]; int lt_ok, shadow_relight;	/* the frame's MLR ambient (0..2) and sun (4..6) colours, for the post's shadows */		/* [d3d11] fog_scale: the fog's clear and full distances times this (with far_clip) */
+	float lt[8]; int lt_ok, shadow_relight, shadowlight_turn;	/* the frame's MLR ambient (0..2) and sun (4..6) colours, for the post's shadows */		/* [d3d11] fog_scale: the fog's clear and full distances times this (with far_clip) */
 	float sun_strength, sun_len, sun_thick, sun_flip, sun_flipz;
 	DWORD *sun_obj;			/* the light, once found */
 	char *sun_scan;			/* the scan's place in memory; NULL when done */
@@ -1285,6 +1285,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.bigwatch = cfg_int("d3d11", "bigwatch", 0);
 			R.mlr_unlit = cfg_int("d3d11", "mlr_unlit", 1);
 			R.shadow_relight = cfg_int("d3d11", "shadow_relight", 1);
+			R.shadowlight_turn = cfg_int("d3d11", "shadowlight_turn", 1);
 			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
 			if (!(R.fog_scale >= 0.25f && R.fog_scale <= 10.0f)) R.fog_scale = 1.0f;
@@ -2370,7 +2371,8 @@ static int r11_sun_view(float *out)
 	float tx, ty, tz;
 	if (!R.sun_obj || !r11_sun_ok(R.sun_obj) || !(c = r11_view())) return 0;
 	l = (const float *)R.sun_obj + 6;
-	tx = l[2]; ty = -l[6]; tz = l[10];	/* its height from the light's z axis, its bearing the other way round: the sky's
+	tx = l[2]; ty = -l[6]; tz = l[10];
+	if (*(const DWORD *)R.sun_obj == SHADOW_LIGHT_VTABLE && R.shadowlight_turn) { tx = -tx; tz = -tz; }	/* a shadow light's bearing runs the other way (ICity: the game's sunlit faces were our shaded ones, 6 December) */	/* its height from the light's z axis, its bearing the other way round: the sky's
 						 * glow, the lit fronts and the shaded slopes of the game's own picture agree
 						 * (3 December, with the world no longer mirrored) */
 	out[0] = (tx * c[0] + ty * c[4] + tz * c[8]) * R.sun_flip;
@@ -2401,7 +2403,8 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "groundsharpen")) R.det_sharpen = v / 100.0f;
 	else if (!strcmp(name, "unlit")) R.mlr_unlit = v != 0;
 	else if (!strcmp(name, "lookupsun")) R.lookup_sun = v;
-	else if (!strcmp(name, "relight")) R.shadow_relight = v != 0;	/* the game's unlit primitives drawn white (0: lit, as before) */	/* ground_sharpen, percent (< 0: the right half only) */
+	else if (!strcmp(name, "relight")) R.shadow_relight = v != 0;
+	else if (!strcmp(name, "sunturn")) R.shadowlight_turn = v != 0;	/* the game's unlit primitives drawn white (0: lit, as before) */	/* ground_sharpen, percent (< 0: the right half only) */
 	else if (!strcmp(name, "shadows")) R.mlr_shadows = v != 0;
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
