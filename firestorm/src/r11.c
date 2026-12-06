@@ -117,6 +117,7 @@ static struct {
 	float bloom, bloom_thr;
 	/* sun shadows: MLR's sun (an MLRInfiniteLight, found by its vtable) and the camera */
 	int sun_on, sh_water;
+	float fog_scale;		/* [d3d11] fog_scale: the fog's clear and full distances times this (with far_clip) */
 	float sun_strength, sun_len, sun_thick, sun_flip, sun_flipz;
 	DWORD *sun_obj;			/* the light, once found */
 	char *sun_scan;			/* the scan's place in memory; NULL when done */
@@ -1256,6 +1257,8 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			cfg_str("d3d11", "bloom", "0.12", v, sizeof v); R.bloom = (float)atof(v);
 			cfg_str("d3d11", "bloom_threshold", "0.85", v, sizeof v); R.bloom_thr = (float)atof(v);
 			R.sun_on = cfg_int("d3d11", "sun_shadows", 1);
+			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
+			if (!(R.fog_scale >= 0.25f && R.fog_scale <= 10.0f)) R.fog_scale = 1.0f;
 			cfg_str("d3d11", "sun_strength", "0.35", v, sizeof v); R.sun_strength = (float)atof(v);
 			cfg_str("d3d11", "sun_length", "30", v, sizeof v); R.sun_len = (float)atof(v);
 			cfg_str("d3d11", "sun_thickness", "8", v, sizeof v); R.sun_thick = (float)atof(v);
@@ -2324,6 +2327,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "strength")) R.sun_strength = v;
 	else if (!strcmp(name, "ssao")) R.ssao = v != 0;
 	else if (!strcmp(name, "debug")) g_r11_dbg = (int)v;
+	else if (!strcmp(name, "fogscale") && v >= 0.25f && v <= 10.0f) R.fog_scale = v;
 	else if (!strcmp(name, "shadows")) R.mlr_shadows = v != 0;
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
@@ -2584,7 +2588,7 @@ static void r11_mlr_consts(void)
 	UINT nvp = 1;
 	float fx = 1, fy = 1;
 	float f[24 + 16 * 12] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
-			R.fog_a, R.fog_b, R.fog_b < 0 ? 1.0f : 0.0f, 0,
+			R.fog_a, R.fog_b / R.fog_scale, R.fog_b < 0 ? 1.0f : 0.0f, 0,	/* (fog_scale: its distances stretched) */
 			0.6f, 0.6f, 0.6f, 0, 0.5f, 0.5f, 0.5f, 0 };
 	int j, sun = 0, amb = 0;
 	for (j = 0; j < g_mlr_nlight; j++) {
@@ -3447,8 +3451,8 @@ static int r11_present(struct dev *d)
 			static DWORD fogtold;
 			if (R.mlr_replace && GetTickCount() - fogtold > 10000) {
 				fogtold = GetTickCount();
-				say("mlr: the fog: %.0f samples, f = %.3f %+.5f * distance (clear at %.0f m, full at %.0f m)", R.fs[0], R.fog_a, R.fog_b,
-				    R.fog_b < 0 ? (1 - R.fog_a) / R.fog_b : 0, R.fog_b < 0 ? -R.fog_a / R.fog_b : 0);
+				say("mlr: the fog: %.0f samples, f = %.3f %+.5f * distance (clear at %.0f m, full at %.0f m; ours x%.2f)", R.fs[0], R.fog_a, R.fog_b,
+				    R.fog_b < 0 ? (1 - R.fog_a) / R.fog_b : 0, R.fog_b < 0 ? -R.fog_a / R.fog_b : 0, R.fog_scale);
 			}
 		}
 		memset(R.fs, 0, sizeof R.fs);

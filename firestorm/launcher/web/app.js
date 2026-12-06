@@ -149,7 +149,8 @@ setInterval(() => { if (!document.hidden && $("#page-home").classList.contains("
 // ------------------------------------------------------------ simple fields
 const TEXT = ["gfx_shadows", "gfx_effects", "plasma_width", "mode", "bitdepth", "main_monitor", "main_x", "main_y", "main_w", "main_h", "mfd_layout", "mfd_tint",
   "wall_cols", "radar_rotate", "pad_index", "pad_deadzone", "ramp_ms", "capture_mouse", "vsync", "max_fps",
-  "print_to_file", "print_folder", "console_addr", "joy_deadzone", "radar_monitor", "d3d11_quality"];
+  "print_to_file", "print_folder", "console_addr", "joy_deadzone", "radar_monitor", "d3d11_quality", "d3d11_view",
+  "d3d11_grass_radius"];
 const CHECK = ["keep_aspect", "show_surface", "plasma", "plasma_ranks", "pad_enabled", "pad_invert_y", "gpu_present", "frame_stats",
   "start_printer", "joy_enabled", "mfd_windows", "plasma_window",
   "gfx_culturals", "gfx_antialias", "gfx_detailtexture", "gfx_fancywater", "gfx_lightmaps", "gfx_footsteps", "gfx_movietextures",

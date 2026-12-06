@@ -99,6 +99,9 @@ def gfx_set(opts, s):
 
 # The Renderer card: shim.ini [d3d11] (the shim's Direct3D 11 main view).
 D3D11_QUALITY = {"ultra": ("2", "4"), "high": ("1", "4"), "fast": ("1", "1")}
+# View distance: the cockpit's far clip (m) and the fog stretched to match ([d3d11] far_clip, fog_scale).
+D3D11_VIEW = {"game": (None, None), "far": ("1500", "1.25"), "farther": ("2000", "1.5"), "max": ("3000", "2")}
+D3D11_GRASS_RADIUS = ("80", "120", "160")
 
 
 def d3d11_get(shim):
@@ -111,6 +114,10 @@ def d3d11_get(shim):
             "d3d11_bloom": shim.get("d3d11", "bloom", "") not in ("0", "0.0"),
             "d3d11_mlr": shim.get("d3d11", "mlr_replace", "0") == "1",
             "d3d11_grass": shim.get("d3d11", "grass", "0") == "1",
+            "d3d11_view": next((k for k, v in D3D11_VIEW.items()
+                                if v[0] == (shim.get("d3d11", "far_clip", None) or None)), "game"),
+            "d3d11_grass_radius": shim.get("d3d11", "grass_radius", "80") if shim.get("d3d11", "grass_radius", "80")
+            in D3D11_GRASS_RADIUS else "80",
             "d3d11_water": shim.get("d3d11", "water", "0") == "1"}
 
 
@@ -134,6 +141,11 @@ def d3d11_set(shim, s):
     shim.set("d3d11", "grass", "1" if mlr and s.get("d3d11_grass") else None)
     # Water (ripples, the ground under it, reflections): with the world drawn by the renderer.
     shim.set("d3d11", "water", "1" if mlr and s.get("d3d11_water") else None)
+    far, fog = D3D11_VIEW.get(s.get("d3d11_view"), (None, None))
+    shim.set("d3d11", "far_clip", far)
+    shim.set("d3d11", "fog_scale", fog)
+    r = s.get("d3d11_grass_radius")
+    shim.set("d3d11", "grass_radius", r if r in D3D11_GRASS_RADIUS and r != "80" else None)
 
 
 def mode_list(monitors, current):

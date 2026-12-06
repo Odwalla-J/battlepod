@@ -2730,10 +2730,27 @@ static int wide_cam(void *cam)
 static float g_cam_fov;			/* the main view's field of view across, radians, for d3d11 */
 static void *g_cam_obj;			/* the main view's camera (for d3d11's camera dump) */
 
+/* [d3d11] far_clip (metres; 0, the default: the mission's own, about 1 km): the cockpit's view sees
+ * that far - MLR then sends the terrain and objects out to it. Its fog is stretched to match by
+ * [d3d11] fog_scale (r11.c). */
+static float far_clip_for(DWORD from, float f)
+{
+	static float want = -1;
+	if (want < 0) {
+		char v[32];
+		cfg_str("d3d11", "far_clip", "0", v, sizeof v);
+		want = (float)atof(v);
+		if (want > 0) say("main view: far clip %.0f m (the mission's %.0f)", want, f);
+	}
+	return (from == 0x514710 || from == 0x57AE86) && want > f ? want : f;
+}
+
 static void __fastcall h_SetPerspective(void *cam, void *edx, float n, float f, const float *fov, float h2w)
 {
 	DWORD from = (DWORD)__builtin_return_address(0);
 	float want = (float)g_main_h / (float)g_main_w, nf;
+
+	f = far_clip_for(from, f);
 
 	if (fov && fabsf(h2w - 0.75f) < 0.001f && !wide_cam(cam) && g_nwide_cam < 8) {
 		int mask = cfg_int("main", "widen_mask", 2);

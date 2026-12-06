@@ -170,6 +170,13 @@
           <div class="row"><label>Quality</label>
             <select id="d3d11_quality"><option value="ultra">Ultra (drawn at twice the size, 4x MSAA)</option>
               <option value="high">High (4x MSAA)</option><option value="fast">Fast (no MSAA)</option></select></div>
+          <div class="row"><label>View distance</label>
+            <select id="d3d11_view"><option value="game">The map's own (about 1 km)</option>
+              <option value="far">Far (1.5 km)</option><option value="farther">Farther (2 km)</option>
+              <option value="max">Maximum (3 km: slower on big maps)</option></select></div>
+          <div class="row"><label>Grass distance</label>
+            <select id="d3d11_grass_radius"><option value="80">80 m</option><option value="120">120 m</option>
+              <option value="160">160 m (slower)</option></select></div>
           <div class="row"><label></label><label class="check"><input type="checkbox" id="d3d11_ssao"> Ambient occlusion (soft shadows where things meet)</label></div>
           <div class="row"><label></label><label class="check"><input type="checkbox" id="d3d11_sun"> Sun shadows (cast by what is in view)</label></div>
           <div class="row"><label></label><label class="check"><input type="checkbox" id="d3d11_sunmap"> Shadow map (sharper sun shadows, drawn from the sun)</label></div>
