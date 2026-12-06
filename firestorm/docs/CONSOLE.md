@@ -24,6 +24,18 @@ screen.
 
 The page remembers the mode, map, conditions and bots between visits.
 
+### Its own window
+
+When the console starts, the launcher opens the match console full screen in a window of its own
+(`match.html`, an Edge app window; the Match tab's **Open full screen** opens it too, and it closes
+with the console). `[launcher] match_window = 0` in `launcher.ini` turns this off.
+
+- **One PC (pod and console):** the match console is in front while the match is set up; LAUNCH
+  brings the pod's game in front for the match; when the match is over it comes back (kept in
+  front for 25 s while the pod's screens change). The console's own screen never takes the front
+  from it, and the shim's `fill_console` clicks are turned off while it is in use.
+- **A console PC of its own:** the window just stays up, with the time left and End mission.
+
 ## How it works
 
 The console's screen is a shell script (`resource\props.mw4`: `shellscripts\ConLobby.script`, and
