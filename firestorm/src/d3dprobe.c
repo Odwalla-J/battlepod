@@ -318,7 +318,14 @@ static HRESULT WINAPI pr_BeginScene(void *dev)
 #define PR_COUNT_ONLY(slot, name, type, params, args) \
 static HRESULT WINAPI name params { PR_ENTER(slot); PR_LEAVE; { HRESULT hr_ = ((type)PR_ORIG(slot)) args; pr_after(dev); return hr_; } }
 PR_COUNT_ONLY(6, pr_EndScene, PrNoArg_t, (void *dev), (dev))
-PR_COUNT_ONLY(8, pr_SetRenderTarget, PrPtrD_t, (void *dev, void *s, DWORD f), (dev, s, f))
+static void r11r_set_rt(void *dev7, LPDIRECTDRAWSURFACE7 s);
+static HRESULT WINAPI pr_SetRenderTarget(void *dev, void *s, DWORD f)
+{
+	PR_ENTER(8);
+	PR_LEAVE;
+	r11r_set_rt(dev, (LPDIRECTDRAWSURFACE7)s);	/* (the radar's: its back buffer or a texture) */
+	{ HRESULT hr_ = ((PrPtrD_t)PR_ORIG(8))(dev, s, f); pr_after(dev); return hr_; }
+}
 PR_COUNT_ONLY(16, pr_SetMaterial, PrPtr_t, (void *dev, void *m), (dev, m))
 PR_COUNT_ONLY(18, pr_SetLight, PrDPtr_t, (void *dev, DWORD i, void *l), (dev, i, l))
 PR_COUNT_ONLY(39, pr_ApplyStateBlock, PrPtr_t, (void *dev, void *b), (dev, b))

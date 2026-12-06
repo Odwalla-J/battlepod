@@ -174,6 +174,7 @@ static struct {
 	float fog_a, fog_b;
 	int ground_fog;
 	float layer_bias;
+	DWORD thread;			/* the main view's draws' (the radar's must be the same: they share the context) */
 	int ground_tint, gtint_ok; float gtint[3]; DWORD gtint_at;	/* [d3d11] ground_tint: the game's ground vertex colour on ours */		/* [d3d11] layer_bias, per mille of the distance (r11_update_consts) */			/* [d3d11] ground_fog: the game's own fog where the ground is (r11_fog_*) */
 	ID3D11Texture2D *fg_tex; ID3D11ShaderResourceView *fg_srv; ID3D11SamplerState *fg_smp;
 	int mlr_n[4], mlr_t[4];		/* MLR's draws this frame: [0] opaque, [1] blended, [2] no z-write, [3] not MLR's */		/* [d3d11] mlr_gbuffer: exact normals and distances for the passes */
@@ -750,7 +751,13 @@ static const char R11_HLSL[] =
 typedef HRESULT (WINAPI *D3DCompile_t)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *,
 				       LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
 
+static ID3DBlob *r11_compile_src(const char *src, size_t len, const char *entry, const char *target);
 static ID3DBlob *r11_compile(const char *entry, const char *target)
+{
+	return r11_compile_src(R11_HLSL, sizeof R11_HLSL - 1, entry, target);
+}
+
+static ID3DBlob *r11_compile_src(const char *src, size_t len, const char *entry, const char *target)
 {
 	static D3DCompile_t compile;
 	ID3DBlob *code = NULL, *err = NULL;
@@ -761,7 +768,7 @@ static ID3DBlob *r11_compile(const char *entry, const char *target)
 		if (m) compile = (D3DCompile_t)GetProcAddress(m, "D3DCompile");
 		if (!compile) { say("d3d11: no d3dcompiler_47.dll"); return NULL; }
 	}
-	hr = compile(R11_HLSL, sizeof R11_HLSL - 1, "r11", NULL, NULL, entry, target,
+	hr = compile(src, len, "r11", NULL, NULL, entry, target,
 		     D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &err);
 	if (FAILED(hr)) {
 		say("d3d11: shader %s does not compile (%08lX): %s", entry, (unsigned long)hr,
@@ -1216,6 +1223,13 @@ out:
 	return R.active;
 }
 
+static void r11r_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt);
+static void r11r_device_gone(void *dev7);
+static int r11r_is(void *dev7);
+static int r11r_state(void *dev7, int what, DWORD a, DWORD b, const void *p);
+static void r11r_draw(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni);
+static void r11r_clear(DWORD n, LPD3DRECT rects, DWORD flags, D3DCOLOR color);
+
 /* A new device of GameOS's: the main view's, if its render target is the
  * main view's back buffer. */
 static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
@@ -1229,6 +1243,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 		R.want = cfg_int("d3d11", "enable", 0);
 		R.d3d7_draws = cfg_int("d3d11", "d3d7_draws", 1);
 	}
+	r11r_device_created(dev7, rt);		/* (the radar's, [d3d11] radar) */
 	if (!R.want || R.failed) return;
 	for (i = 0; i < MAX_DEVS; i++)
 		if (g_dev[i].dd && g_dev[i].kind == K_MAIN && (g_dev[i].back == rt || g_dev[i].prim == rt)) d = &g_dev[i];
@@ -1342,6 +1357,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 
 static void r11_device_gone(void *dev7)
 {
+	r11r_device_gone(dev7);
 	if (dev7 && dev7 == R.dev7) {
 		say("d3d11: device %p released; the window back to DirectDraw", dev7);
 		R.dev7 = NULL;
@@ -1391,10 +1407,13 @@ typedef HRESULT (WINAPI *R11Unlock_t)(void *, LPRECT);
 static struct vtpatch g_r11sf[8];
 static int g_nr11sf;
 
+static void r11r_blit(void *dst, LPRECT dr, LPDIRECTDRAWSURFACE7 src, LPRECT sr, DWORD f, LPDDBLTFX fx, int fast);
+
 static HRESULT WINAPI r11_Blt(void *s, LPRECT dr, LPDIRECTDRAWSURFACE7 src, LPRECT sr, DWORD f, LPDDBLTFX fx)
 {
 	HRESULT hr = ((R11Blt_t)orig_in(g_r11sf, g_nr11sf, s, 5))(s, dr, src, sr, f, fx);
 	r11_surface_written(s);
+	if (SUCCEEDED(hr)) r11r_blit(s, dr, src, sr, f, fx, 0);	/* (into the radar's: ours too) */
 	return hr;
 }
 
@@ -1402,6 +1421,18 @@ static HRESULT WINAPI r11_BltFast(void *s, DWORD x, DWORD y, LPDIRECTDRAWSURFACE
 {
 	HRESULT hr = ((R11BltFast_t)orig_in(g_r11sf, g_nr11sf, s, 7))(s, x, y, src, sr, f);
 	r11_surface_written(s);
+	if (SUCCEEDED(hr) && src) {
+		RECT d, r;
+		if (sr) r = *sr;
+		else {
+			DDSURFACEDESC2 sd;
+			memset(&sd, 0, sizeof sd); sd.dwSize = sizeof sd;
+			if (FAILED(IDirectDrawSurface7_GetSurfaceDesc(src, &sd))) return hr;
+			SetRect(&r, 0, 0, sd.dwWidth, sd.dwHeight);
+		}
+		SetRect(&d, x, y, x + r.right - r.left, y + r.bottom - r.top);
+		r11r_blit(s, &d, src, &r, f, NULL, 1);
+	}
 	return hr;
 }
 
@@ -1685,12 +1716,14 @@ static ID3D11SamplerState *r11_sampler(int st)
 
 static void r11_set_render_state(void *dev7, DWORD s, DWORD v)
 {
+	if (r11r_state(dev7, 0, s, v, NULL)) return;
 	if (!r11_mine(dev7) || s >= 256) return;
 	R.rs[s] = v;
 }
 
 static void r11_set_tss(void *dev7, DWORD st, DWORD t, DWORD v)
 {
+	if (r11r_state(dev7, 1, st, t, &v)) return;
 	if (!r11_mine(dev7) || st >= 8 || t >= 32) return;
 	R.tss[st][t] = v;
 	if (t == D3DTSS_ADDRESS) R.tss[st][D3DTSS_ADDRESSU] = R.tss[st][D3DTSS_ADDRESSV] = v;
@@ -1698,12 +1731,14 @@ static void r11_set_tss(void *dev7, DWORD st, DWORD t, DWORD v)
 
 static void r11_set_texture(void *dev7, DWORD st, LPDIRECTDRAWSURFACE7 s)
 {
+	if (r11r_state(dev7, 2, st, 0, s)) return;
 	if (!r11_mine(dev7) || st >= 8) return;
 	R.tex[st] = s;
 }
 
 static void r11_set_viewport(void *dev7, LPD3DVIEWPORT7 vp)
 {
+	if (r11r_state(dev7, 3, 0, 0, vp)) return;
 	if (!r11_mine(dev7) || !vp) return;
 	R.vp = *vp;
 }
@@ -1725,6 +1760,7 @@ static void r11_bind_targets(void)
 static void r11_clear(void *dev7, DWORD n, LPD3DRECT rects, DWORD flags, D3DCOLOR color, D3DVALUE z, DWORD stencil)
 {
 	float c[4];
+	if (r11r_is(dev7)) { r11r_clear(n, rects, flags, color); return; }
 	if (!r11_mine(dev7)) return;
 	c[0] = ((color >> 16) & 255) / 255.0f;
 	c[1] = ((color >> 8) & 255) / 255.0f;
@@ -2372,7 +2408,9 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	int base, first = 0;
 	DWORD sh_fan_n = 0;
 
+	if (r11r_is(dev7)) { r11r_draw(t, fvf, v, nv, ix, ni); return; }
 	if (!r11_mine(dev7) || !v || !nv) return;
+	if (!R.thread) R.thread = GetCurrentThreadId();
 	if (fvf != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1)) {
 		static int told;
 		if (told++ < 5) say("d3d11: a draw with FVF %04lX - not drawn", (unsigned long)fvf);
@@ -3981,3 +4019,5 @@ static void r11_mlr_capture(void *clipper, DWORD *info)
 		fputc('\n', g_cap_f);
 	}
 }
+
+#include "r11radar.c"

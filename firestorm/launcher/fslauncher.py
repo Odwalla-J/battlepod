@@ -128,7 +128,8 @@ def d3d11_get(shim):
             "d3d11_ground_sharpen": ground_sharpen_get(shim),
             "d3d11_grass_radius": shim.get("d3d11", "grass_radius", "80") if shim.get("d3d11", "grass_radius", "80")
             in D3D11_GRASS_RADIUS else "80",
-            "d3d11_water": shim.get("d3d11", "water", "0") == "1"}
+            "d3d11_water": shim.get("d3d11", "water", "0") == "1",
+            "d3d11_radar": shim.get("d3d11", "radar", "0") == "1"}
 
 
 def d3d11_set(shim, s):
@@ -151,6 +152,8 @@ def d3d11_set(shim, s):
     shim.set("d3d11", "grass", "1" if mlr and s.get("d3d11_grass") else None)
     # Water (ripples, the ground under it, reflections): with the world drawn by the renderer.
     shim.set("d3d11", "water", "1" if mlr and s.get("d3d11_water") else None)
+    # The radar drawn by the renderer too: sharper, smooth lines (its own window).
+    shim.set("d3d11", "radar", "1" if s.get("d3d11_radar") else None)
     far, fog = D3D11_VIEW.get(s.get("d3d11_view"), (None, None))
     shim.set("d3d11", "far_clip", far)
     shim.set("d3d11", "fog_scale", fog)

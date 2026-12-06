@@ -1276,6 +1276,7 @@ static int ready_present(struct dev *d)
 static void probe_frame(void);
 static void mlr_probe_frame(void);
 static int r11_present(struct dev *d);
+static int r11r_present(struct dev *d, int snap);
 static int r11_snapshot(struct dev *d);
 
 static void present(struct dev *d)
@@ -1296,6 +1297,12 @@ static void present(struct dev *d)
 			say("%s%d: first frame, %lux%lu (Direct3D 11)", KIND[d->kind], d->serial, d->w, d->h);
 		g_t_draw[0] += ms_since(&t);
 		frame_cap();
+		return;
+	}
+	if (d->kind == K_RADAR && r11r_present(d, snap_due(d, d->frames + 1))) {	/* [d3d11] radar */
+		if (++d->frames == 1)
+			say("%s%d: first frame, %lux%lu (Direct3D 11)", KIND[d->kind], d->serial, d->w, d->h);
+		g_t_draw[1] += ms_since(&t);
 		return;
 	}
 	if (d->kind == K_MAIN && !snap_due(d, d->frames + 1) && gpu_present(d, src)) {
@@ -1537,6 +1544,7 @@ static int g_ncreate;
  * hooks above make the pair look like a flipping chain. */
 static HRESULT fake_primary(struct dev *d, LPDDSURFACEDESC2 want, LPDIRECTDRAWSURFACE7 *out)
 {
+	if (g_rprobe > 0 && d->kind == K_RADAR) { g_nrs = 0; g_rlogged = 0; }	/* ([probe] radar: each new radar device afresh) */
 	CreateSurface_t create = (CreateSurface_t)DD_ORIG(d->dd, DD_CreateSurface);
 	DDSURFACEDESC2 sd;
 	HRESULT hr;
@@ -1629,7 +1637,7 @@ static HRESULT WINAPI h_CreateSurface(void *dd, LPDDSURFACEDESC2 sd, LPDIRECTDRA
 	}
 	hr = ((CreateSurface_t)DD_ORIG(dd, DD_CreateSurface))(dd, sd, out, u);
 	if (SUCCEEDED(hr)) { forget_surface(*out); hook_surface(*out); }
-	if (SUCCEEDED(hr) && g_rprobe > 0 && d && d->kind == K_RADAR && g_nrs < 16) {	/* ([probe] radar) */
+	if (SUCCEEDED(hr) && g_rprobe > 0 && d && d->kind == K_RADAR && g_nrs < 16 && sd->dwHeight) {	/* ([probe] radar) */
 		g_rs[g_nrs].s = *out; g_rs[g_nrs].w = sd->dwWidth; g_rs[g_nrs].h = sd->dwHeight; g_rs[g_nrs].caps = sd->ddsCaps.dwCaps; g_nrs++;
 	}
 	if (g_ncreate++ < 60 || FAILED(hr))
