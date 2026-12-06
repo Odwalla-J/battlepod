@@ -116,7 +116,7 @@ static struct {
 	ID3D11PixelShader *ps_bright, *ps_blur_h, *ps_blur_v;
 	float bloom, bloom_thr;
 	/* sun shadows: MLR's sun (an MLRInfiniteLight, found by its vtable) and the camera */
-	int sun_on, sh_water;
+	int sun_on, sh_water, bigwatch;
 	float fog_scale;		/* [d3d11] fog_scale: the fog's clear and full distances times this (with far_clip) */
 	float sun_strength, sun_len, sun_thick, sun_flip, sun_flipz;
 	DWORD *sun_obj;			/* the light, once found */
@@ -1257,6 +1257,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			cfg_str("d3d11", "bloom", "0.12", v, sizeof v); R.bloom = (float)atof(v);
 			cfg_str("d3d11", "bloom_threshold", "0.85", v, sizeof v); R.bloom_thr = (float)atof(v);
 			R.sun_on = cfg_int("d3d11", "sun_shadows", 1);
+			R.bigwatch = cfg_int("d3d11", "bigwatch", 0);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
 			if (!(R.fog_scale >= 0.25f && R.fog_scale <= 10.0f)) R.fog_scale = 1.0f;
 			cfg_str("d3d11", "sun_strength", "0.35", v, sizeof v); R.sun_strength = (float)atof(v);
@@ -2110,6 +2111,33 @@ static void r11_dump_draw(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv
 	fputc('\n', R.dump_f);
 }
 
+/* [d3d11] bigwatch (research): the game's draws that reach past 900 m and cover over a sixth of the
+ * screen, told (a few a second at most) - what darkens great parts of the view with far_clip. */
+static void r11_bigwatch(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
+{
+	static DWORD lastsay, nsaid;
+	const float *q = v;
+	float lx = 1e9f, hx = -1e9f, ly = 1e9f, hy = -1e9f, lr = 1e9f, hr = -1e9f;
+	struct r11_tex *tx;
+	DWORD j;
+	for (j = 0; j < nv; j++) {
+		const float *w = q + j * 8;
+		if (w[0] < lx) lx = w[0]; if (w[0] > hx) hx = w[0]; if (w[1] < ly) ly = w[1]; if (w[1] > hy) hy = w[1];
+		if (w[3] < lr) lr = w[3]; if (w[3] > hr) hr = w[3];
+	}
+	if (!(lr > 0 && lr < 1.0f / 900.0f)) return;
+	if ((hx - lx) * (hy - ly) < 1920.0f * 1080.0f / 6) return;
+	if (GetTickCount() - lastsay < 1000) { if (nsaid >= 4) return; } else { lastsay = GetTickCount(); nsaid = 0; }
+	nsaid++;
+	tx = R.tex[0] ? r11_texture(R.tex[0]) : NULL;
+	say("bigwatch: frame %lu %s draw t %d nv %lu ni %lu, x %.0f..%.0f y %.0f..%.0f, dist %.0f..%.0f m, tex %s %lux%lu, blend %lu %lu/%lu zw %lu zf %lu atest %lu, diffuse %08lX spec %08lX",
+	    (unsigned long)R.frame, g_mlr_drawing ? "MLR" : "game", (int)t, (unsigned long)nv, (unsigned long)(ix ? ni : 0),
+	    lx, hx, ly, hy, hr > 0 ? 1 / hr : 0, 1 / lr, tx && tx->name[0] ? tx->name : "-", tx ? (unsigned long)tx->w : 0, tx ? (unsigned long)tx->h : 0,
+	    (unsigned long)R.rs[D3DRENDERSTATE_ALPHABLENDENABLE], (unsigned long)R.rs[D3DRENDERSTATE_SRCBLEND], (unsigned long)R.rs[D3DRENDERSTATE_DESTBLEND],
+	    (unsigned long)R.rs[D3DRENDERSTATE_ZWRITEENABLE], (unsigned long)R.rs[D3DRENDERSTATE_ZFUNC], (unsigned long)R.rs[D3DRENDERSTATE_ALPHATESTENABLE],
+	    (unsigned long)((const DWORD *)q)[4], (unsigned long)((const DWORD *)q)[5]);
+}
+
 static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
 	D3D11_PRIMITIVE_TOPOLOGY topo;
@@ -2132,6 +2160,7 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	default: return;
 	}
 	if (R.dump_now) r11_dump_draw(t, fvf, v, nv, ix, ni);
+	if (R.bigwatch) r11_bigwatch(t, fvf, v, nv, ix, ni);
 	if (g_mlr_sd[0]) {
 		int kind = !g_mlr_drawing ? 3 : !R.rs[D3DRENDERSTATE_ZWRITEENABLE] ? 2 : R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] ? 1 : 0;
 		R.mlr_n[kind]++;
