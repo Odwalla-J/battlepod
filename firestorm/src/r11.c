@@ -560,6 +560,9 @@ static const char R11_HLSL[] =
 "cbuffer DC : register(b5) { float4 dc_par; float4 dc_up; float4 dc_run; float4 dc_ref[8]; };\n"
 	/* strength, fade (m), materials, light level ground to 1; view-space up; metres per u, per v, tile sizes; colours */
 "float3 dc_feat(float3 c) { return float3(c.rg / (dot(c, 1) + 0.05) * 6, dot(c, float3(0.3, 0.59, 0.11)) * 1.5); }\n"
+"float vhash(float2 p) { return frac(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }\n"
+"float vnoise(float2 p) { float2 i = floor(p), f = frac(p); f = f * f * (3 - 2 * f);\n"
+"  return lerp(lerp(vhash(i), vhash(i + float2(1, 0)), f.x), lerp(vhash(i + float2(0, 1)), vhash(i + float2(1, 1)), f.x), f.y); }\n"
 "PO ps_mlr_ground(MO i) {\n"
 "  PO o;\n"
 "  float4 c = MT.Sample(MS, i.t);\n"
@@ -568,10 +571,21 @@ static const char R11_HLSL[] =
 "  if (dc_par.w > 0.5) lit = min(lit / max(mlr_lit(dc_up.xyz, v), 0.2), 1.4);\n"
 "  float3 base = c.rgb;\n"
 "  float fade = saturate(1 - i.vz / dc_par.y) * dc_par.x;\n"
-"  if (dc_up.w != 0 && fade > 0 && dc_par.z > 6.5 && (dc_up.w > 0 || i.p.x > out_size.x * cam.z * 0.5)) {\n"	/* ground_sharpen: the map's soft patches given crisp, ragged edges (< 0: the right half only, to compare) */
-"    float3 mean = MT.SampleBias(MS, i.t, 2.5).rgb;\n"		/* the colour around (some texels wide) */
-"    float nz = dot(DT.Sample(MS, float3(i.t * dc_run.xy / (dc_run.z * 0.75), 6)).rgb, 0.667) - 1.0;\n"	/* grain, about +-0.3 */
-"    base = max(mean + (base - mean) * (1 + abs(dc_up.w) * saturate(fade) * (1 + 2.5 * nz)), 0);\n"
+"  if (dc_up.w != 0 && fade > 0 && dc_par.z > 1.5 && (dc_up.w > 0 || i.p.x > out_size.x * cam.z * 0.5)) {\n"	/* ground_sharpen: the map's soft patches (snow and grass, sand and rock) given crisp, ragged edges (< 0: the right half only, to compare) */
+"    float3 f = dc_feat(base);\n"
+"    int g0 = 0, g1 = 0; float q0 = -1e9, q1 = -1e9;\n"
+"    for (int j = 0; j < (int)dc_par.z; j++) {\n"
+"      float3 d = f - dc_feat(dc_ref[j].rgb); float s = -dot(d, d);\n"
+"      if (s > q0) { q1 = q0; g1 = g0; q0 = s; g0 = j; } else if (s > q1) { q1 = s; g1 = j; }\n"
+"    }\n"
+"    float3 r0 = dc_ref[g0].rgb, r1 = dc_ref[g1].rgb, dr = r0 - r1;\n"
+"    float t = saturate(dot(base - r1, dr) / max(dot(dr, dr), 1e-4));\n"	/* where the map's colour lies between the two */
+"    float2 m = i.t * dc_run.xy;\n"							/* metres */
+"    float nz = vnoise(m / 2.2) * 0.65 + vnoise(m / 0.7) * 0.35 - 0.5;\n"	/* ragged edges, about a metre */
+"    float ks = abs(dc_up.w) * saturate(fade / max(dc_par.x, 1e-3));\n"
+"    float e = 0.5 / (1 + 6 * ks);\n"
+"    float t2 = smoothstep(0.5 - e, 0.5 + e, t + nz * 0.45 * saturate(ks));\n"
+"    base = max(base + dr * (t2 - t) * saturate(ks), 0);\n"
 "  }\n"
 "  if (fade > 0 && dc_par.z > 0.5) {\n"
 "    float3 f = dc_feat(base);\n"
@@ -2357,6 +2371,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "ssao")) R.ssao = v != 0;
 	else if (!strcmp(name, "debug")) g_r11_dbg = (int)v;
 	else if (!strcmp(name, "fogscale") && v >= 0.25f && v <= 10.0f) R.fog_scale = v;
+	else if (!strcmp(name, "groundsharpen")) R.det_sharpen = v / 100.0f;	/* ground_sharpen, percent (< 0: the right half only) */
 	else if (!strcmp(name, "shadows")) R.mlr_shadows = v != 0;
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
