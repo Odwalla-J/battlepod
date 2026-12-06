@@ -1277,6 +1277,7 @@ static void probe_frame(void);
 static void mlr_probe_frame(void);
 static int r11_present(struct dev *d);
 static int r11r_present(struct dev *d, int snap);
+static void con_pump(void);
 static int r11_snapshot(struct dev *d);
 
 static void present(struct dev *d)
@@ -1289,6 +1290,7 @@ static void present(struct dev *d)
 
 	if (d->kind == K_MAIN) { probe_frame(); mlr_probe_frame(); }
 	if (!src || !d->w) return;
+	if (d->kind == K_MAIN && !g_cockpit) con_pump();	/* the console's commands from the control port, on its own thread */
 	if (ready_present(d)) return;
 	ms_since(&t);
 	if (d->kind == K_MAIN && snap_due(d, d->frames + 1) && r11_snapshot(d)) ;	/* and Direct3D 7's below */
@@ -3996,6 +3998,8 @@ static void ctl_open(void)
 	say("RIO: control port udp://127.0.0.1:%d", port);
 }
 
+#include "conapi.c"
+
 static void ctl_poll(void)
 {
 	char buf[256];
@@ -4046,6 +4050,7 @@ static void ctl_poll(void)
 			say("mlrcap: in 0.4 s %ld DrawShape calls, %ld MLR sorted draws", (long)g_cap_ds, (long)g_cap_sd);
 		}
 		else if (!strncmp(buf, "r11 ", 4)) r11_ctl(buf + 4);
+		else if (!strncmp(buf, "con ", 4)) con_enqueue(buf + 4);	/* the console's state and actions (conapi.c) */
 		else if (!strncmp(buf, "where", 5)) {	/* the camera: place, heading (degrees, 0 = +z, 90 = +x); the nearest water seen */
 			const float *c = r11_view();
 			if (!c) rio_tell("where none");
