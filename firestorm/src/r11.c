@@ -116,8 +116,9 @@ static struct {
 	ID3D11PixelShader *ps_bright, *ps_blur_h, *ps_blur_v;
 	float bloom, bloom_thr;
 	/* sun shadows: MLR's sun (an MLRInfiniteLight, found by its vtable) and the camera */
-	int sun_on, sh_water, bigwatch;
-	float fog_scale;		/* [d3d11] fog_scale: the fog's clear and full distances times this (with far_clip) */
+	int sun_on, sh_water, bigwatch, mlr_unlit;
+	float fog_scale, lookup_sun;
+	float lt[8]; int lt_ok, shadow_relight;	/* the frame's MLR ambient (0..2) and sun (4..6) colours, for the post's shadows */		/* [d3d11] fog_scale: the fog's clear and full distances times this (with far_clip) */
 	float sun_strength, sun_len, sun_thick, sun_flip, sun_flipz;
 	DWORD *sun_obj;			/* the light, once found */
 	char *sun_scan;			/* the scan's place in memory; NULL when done */
@@ -363,7 +364,8 @@ static const char R11_HLSL[] =
 "  float4 sun;\n"	/* towards the sun, in view space; how dark its shadow (0 = none) */
 "  float4 sun_p;\n"	/* the longest shadow (m), an occluder's thickness (m), a shadow map (1), its texel */
 "  float4 lrow0, lrow1, lrow2;\n"	/* view space to the shadow map's (x, y in -1..1, z in 0..1) */
-"  float4 gb_p;\n"	/* MLR's G-buffer on (x) */
+"  float4 gb_p;\n"
+"  float4 lt_amb, lt_sun;\n"	/* MLR's G-buffer on (x) */
 "};\n"
 "Texture2D GB : register(t7);\n"
 "Texture2D<float> SM : register(t6); SamplerComparisonState SC : register(s1);\n"
@@ -377,7 +379,7 @@ static const char R11_HLSL[] =
 "  float s = 0;\n"
 "  [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++)\n"
 "    s += SM.SampleCmpLevelZero(SC, uv + float2(x, y) * sun_p.w, l.z - 0.0015);\n"
-"  return lerp(1 - sun.w, 1, s / 9);\n"
+"  return s / 9;\n"
 "}\n"
 "Texture2DMS<float> DM : register(t4);\n"
 "float ps_dres(BO i) : SV_Target { return DM.Load(int2(i.p.xy), 0); }\n"
@@ -388,7 +390,7 @@ static const char R11_HLSL[] =
 /* Sun shadow, in screen space: from the pixel towards the sun, is anything
  * on screen in the way? Only what is drawn can cast; surfaces turned from
  * the sun are left to the game's own shading. */
-"float sun_shadow(float3 P, float3 N, float2 uv0, float noise) {\n"
+"float sun_vis(float3 P, float3 N, float2 uv0, float noise) {\n"	/* how much of the sun reaches P: 0..1 */
 "  if (sun.w <= 0 || P.z < 3) return 1;\n"
 "  float nl = dot(N, sun.xyz);\n"
 "  if (nl <= 0.05) return 1;\n"
@@ -402,7 +404,7 @@ static const char R11_HLSL[] =
 "    float2 uv = float2(Q.x * cam.x / Q.z * 0.5 + 0.5, 0.5 - Q.y * cam.y / Q.z * 0.5);\n"
 "    if (any(uv < 0) || any(uv > 1)) break;\n"
 "    float d = depth1(uv);\n"
-"    if (d > 0 && d < Q.z - 0.01 * Q.z && Q.z - d < sun_p.y) return 1 - sun.w;\n"
+"    if (d > 0 && d < Q.z - 0.01 * Q.z && Q.z - d < sun_p.y) return 0;\n"
 "  }\n"
 "  return 1;\n"
 "}\n"
@@ -428,13 +430,18 @@ static const char R11_HLSL[] =
 "  float3 dy = abs(wd - w) < abs(wu - w) ? view_at(i.t + float2(0, px.y), wd) - P : P - view_at(i.t - float2(0, px.y), wu);\n"
 "  float3 N = normalize(cross(dx, dy));\n"
 "  if (N.z > 0) N = -N;\n"
+"  float kind = 0;\n"	/* the G-buffer's kind (0: not ours) */
 "  if (gb_p.x > 0.5) {\n"	/* MLR's own surface here, where it agrees with the game's depth: exact */
 "    float4 g = GB.Load(int3(int2(i.p.xy), 0));\n"
-"    if (g.w > 0 && abs(g.w - w) < 0.03 * w + 0.3) { P = view_at(i.t, g.w); N = normalize(g.xyz); if (N.z > 0) N = -N; }\n"
+"    if (g.w > 0 && abs(g.w - w) < 0.03 * w + 0.3) { P = view_at(i.t, g.w); kind = length(g.xyz); N = g.xyz / max(kind, 1e-4); if (N.z > 0) N = -N; }\n"
 "  }\n"
 "  if (ao_p2.y > 3.5) return saturate(dot(N, sun.xyz));\n"	/* ssao_debug=4: how squarely each surface faces the sun */
 "  float noise = frac(52.9829189 * frac(dot(i.p.xy, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
-"  float shadow = sun_shadow(P, N, i.t, noise);\n"
+"  float vis = sun_vis(P, N, i.t, noise), shadow = lerp(1 - sun.w, 1, vis);\n"
+"  if (kind > 0.5 && kind < 1.5 && lt_amb.w > 0.5 && vis < 1) {\n"	/* a lit object: the shadow takes the sun's light away, as the game's baked shade does */
+"    float nl = saturate(dot(N, sun.xyz)), la = dot(lt_amb.rgb, 0.333), ls = dot(lt_sun.rgb, 0.333) * nl;\n"
+"    shadow = (la + ls * vis) / max(la + ls, 1e-3);\n"
+"  }\n"
 "  float R = ao_p.x;\n"
 "  float rpx = R * cam.x * 0.5 * out_size.x / w;\n"
 "  if (ao_p.z < 0.5 || rpx < 2) return shadow;\n"
@@ -527,6 +534,7 @@ static const char R11_HLSL[] =
 "  float4 mf_vp; float4 mf_nl; float4 mf_lp[16]; float4 mf_lc[16]; float4 mf_ld[16]; };\n"	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
 "float3 mlr_vpos(float4 p, float vz) { return float3((p.x * mf_vp.x + mf_vp.y) * vz, (p.y * mf_vp.z + mf_vp.w) * vz, vz); }\n"
 "float3 mlr_lit(float3 n, float3 v) {\n"
+"  if (dot(n, n) > 4) return 1;\n"	/* the game's lighting off (a normal 4 times long): white, as it draws it */
 "  n = normalize(n);\n"
 "  float3 c = mf_amb.rgb + mf_sun.rgb * saturate(dot(n, sun.xyz));\n"
 "  for (int k = 0; k < (int)mf_nl.x; k++) {\n"
@@ -624,7 +632,9 @@ static const char R11_HLSL[] =
 "  return o;\n"
 "}\n"
 /* The G-buffer: the view-space normal and distance, alpha-cut like the colour. */
-"float4 ps_gbuf(MO i) : SV_Target { clip(MT.Sample(MS, i.t).a - 0.3); return float4(normalize(i.n), i.vz); }\n"
+"float4 ps_gbuf(MO i) : SV_Target { clip(MT.Sample(MS, i.t).a - 0.3);\n"
+"  float l2 = dot(i.n, i.n), k = l2 > 4 ? 3 : (l2 > 1.5 ? 2 : 1);\n"	/* the kind: 1 lit object, 2 ground, 3 unlit (the game's lighting off) */
+"  return float4(normalize(i.n) * k, i.vz); }\n"
 /* Grass ([d3d11] grass, r11grass.c): the ground from above (colour, height), then blades made from nothing. */
 "struct GMO { float4 p : SV_Position; float2 t : TEXCOORD0; float h : TEXCOORD1; };\n"
 "GMO vs_gmap(MV i) { GMO o; o.p = i.p; o.t = i.t; o.h = i.n.x; return o; }\n"
@@ -999,7 +1009,7 @@ static int r11_init(void)
 	bd.ByteWidth = sizeof(struct r11_consts);
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cb);
-	bd.ByteWidth = 160;
+	bd.ByteWidth = 192;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cbp);
 	bd.ByteWidth = 80;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cbs);
@@ -1272,6 +1282,9 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			cfg_str("d3d11", "bloom_threshold", "0.85", v, sizeof v); R.bloom_thr = (float)atof(v);
 			R.sun_on = cfg_int("d3d11", "sun_shadows", 1);
 			R.bigwatch = cfg_int("d3d11", "bigwatch", 0);
+			R.mlr_unlit = cfg_int("d3d11", "mlr_unlit", 1);
+			R.shadow_relight = cfg_int("d3d11", "shadow_relight", 1);
+			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
 			if (!(R.fog_scale >= 0.25f && R.fog_scale <= 10.0f)) R.fog_scale = 1.0f;
 			cfg_str("d3d11", "sun_strength", "0.35", v, sizeof v); R.sun_strength = (float)atof(v);
@@ -2116,6 +2129,15 @@ static void r11_dump_draw(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv
 		lx, hx, ly, hy, hr > 0 ? 1 / hr : 0, lr > 0 ? 1 / lr : 0, cov > 0 ? "  COVERS" : "");
 	if (cov > 0) fprintf(R.dump_f, " at %.1f m", cov);
 	if (cov > 0 && tx && tx->name[0]) fprintf(R.dump_f, " [%s]", tx->name);
+	{	/* the game's own lighting: its vertices' diffuse colours (mean, min, max of their brightness) */
+		unsigned sr = 0, sg = 0, sb = 0, lo = 999, hi = 0;
+		for (j = 0; j < nv; j++) {
+			DWORD c = ((const DWORD *)q)[j * 8 + 4];
+			unsigned r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255, l = (r + g + b) / 3;
+			sr += r; sg += g; sb += b; if (l < lo) lo = l; if (l > hi) hi = l;
+		}
+		if (nv) fprintf(R.dump_f, " diffuse %u %u %u (%u..%u)", sr / nv, sg / nv, sb / nv, lo, hi);
+	}
 	{
 		int wt;
 		R.w_stage = 1; R.w_lastup = -1;
@@ -2280,6 +2302,8 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
  * scanning the game's memory a slice a frame; its lightToWorld is at +0x18 (after the vtable, a word, the intensity and the colour)
  * (a column-major LinearMatrix4D), the light shining along its Z axis. */
 #define SUN_VTABLE 0x6F853C
+#define LOOKUP_SUN_VTABLE 0x6F6F28	/* the sun on maps lit through a map-wide lookup (BigCity, Cantina, Factory...):
+					 * without it their buildings had the ambient alone - dark (6 December) */
 #define SHADOW_LIGHT_VTABLE 0x6F6CE4	/* MLRShadowLight: a mech's shadow, from the same sun (maps without an infinite light) */
 
 static int r11_readable(const void *p, size_t n)
@@ -2303,7 +2327,7 @@ static void r11_sun_scan(void)
 	MEMORY_BASIC_INFORMATION mi;
 	size_t done = 0;
 
-	if (!R.sun_on || (R.sun_obj && r11_sun_ok(R.sun_obj))) return;
+	if ((!R.sun_on && !R.mlr_replace) || (R.sun_obj && r11_sun_ok(R.sun_obj))) return;	/* (our lighting wants it too) */
 	if (R.sun_obj) { R.sun_obj = NULL; R.sun_scanning = 0; }	/* gone (a mech's shadow light, the mech dead): look again */
 	if (!R.sun_scanning) { R.sun_scanning = 1; R.sun_scan = (char *)0x10000; R.sun_obj = NULL; }
 	if (!R.sun_scan) return;
@@ -2371,7 +2395,10 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "ssao")) R.ssao = v != 0;
 	else if (!strcmp(name, "debug")) g_r11_dbg = (int)v;
 	else if (!strcmp(name, "fogscale") && v >= 0.25f && v <= 10.0f) R.fog_scale = v;
-	else if (!strcmp(name, "groundsharpen")) R.det_sharpen = v / 100.0f;	/* ground_sharpen, percent (< 0: the right half only) */
+	else if (!strcmp(name, "groundsharpen")) R.det_sharpen = v / 100.0f;
+	else if (!strcmp(name, "unlit")) R.mlr_unlit = v != 0;
+	else if (!strcmp(name, "lookupsun")) R.lookup_sun = v;
+	else if (!strcmp(name, "relight")) R.shadow_relight = v != 0;	/* the game's unlit primitives drawn white (0: lit, as before) */	/* ground_sharpen, percent (< 0: the right half only) */
 	else if (!strcmp(name, "shadows")) R.mlr_shadows = v != 0;
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
@@ -2640,13 +2667,23 @@ static void r11_mlr_consts(void)
 		DWORD vt;
 		if (!mlr_readable(L, 0x18)) continue;
 		vt = *(const DWORD *)L;
-		if (vt == 0x6F8584 || vt == SUN_VTABLE) {
-			if (vt == SUN_VTABLE) sun = 1; else amb = 1;
-			float *o = f + (vt == SUN_VTABLE ? 12 : 8);
+		if (vt == 0x6F8584 || vt == SUN_VTABLE || vt == LOOKUP_SUN_VTABLE) {
+			int is_sun = vt != 0x6F8584;
+			float *o = f + (is_sun ? 12 : 8);
+			if (is_sun) { if (sun) continue; sun = 1; } else amb = 1;
 			o[0] = L[3] * L[2]; o[1] = L[4] * L[2]; o[2] = L[5] * L[2];
+			if (vt == LOOKUP_SUN_VTABLE) { o[0] *= R.lookup_sun; o[1] *= R.lookup_sun; o[2] *= R.lookup_sun; }	/* (the game multiplies it by a map of baked shadows; ours come from the shadow map: 1) */
 		}
 	}
 	if (amb && !sun) f[12] = f[13] = f[14] = 0;	/* no sun (a night map): the ambient only */
+	memcpy(R.lt, f + 8, 3 * sizeof(float)); memcpy(R.lt + 4, f + 12, 3 * sizeof(float)); R.lt_ok = amb || sun;
+	{
+		static DWORD told;
+		if (GetTickCount() - told > 10000) {
+			told = GetTickCount();
+			say("mlr: lights: ambient %.3f %.3f %.3f, sun %.3f %.3f %.3f", f[8], f[9], f[10], f[12], f[13], f[14]);
+		}
+	}
 	/* pixel -> view: x = (2 px / w - 1) / fx * z, y = (1 - 2 py / h) / fy * z (MLR's projection) */
 	if (r11_main_clipper()) {
 		const float *P = (const float *)((const BYTE *)r11_main_clipper() + 0x74);
@@ -2737,6 +2774,7 @@ static float g_vvc[R11_MLR_VERTS][3], g_vnc[R11_MLR_VERTS][3];	/* a primitive's 
 static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 {
 	int smooth;
+	float nlen = 1.0f;		/* 4: the game draws this primitive unlit */
 	struct r11_run run[4096], *runs = run;
 	ID3D11Buffer *vb = R.mlrd_vb;
 	const float *c;
@@ -2937,6 +2975,11 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				fprintf(R.dump_f, "%4d ours  shape %d prim vt %08lX nv %d ni %d tex %p %lux%lu terrain %d y0 %.1f%s", R.dump_n++, i,
 					*(const unsigned long *)prims[k], nv, ni, (void *)surf, (unsigned long)tex->w, (unsigned long)tex->h, tf != NULL, wy0, cov > 0 ? "  COVERS" : "");
 				if (cov > 0) fprintf(R.dump_f, " at %.1f m", cov);
+				{	/* the primitive's state words (research: which says "unlit") */
+					const DWORD *st = (const DWORD *)((const BYTE *)prims[k] + 0x24);
+					if (mlr_readable(st, 16)) fprintf(R.dump_f, "  state %08lX %08lX %08lX %08lX", (unsigned long)st[0], (unsigned long)st[1], (unsigned long)st[2], (unsigned long)st[3]);
+					if (tex->name[0]) fprintf(R.dump_f, " [%s]", tex->name);
+				}
 				if (tf) {	/* the patch's texture: the ground it covers, and how much per texel */
 					const BYTE *tp = prims[k];
 					int dd;
@@ -2991,6 +3034,11 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 					}
 				}
 			}
+			/* the game's lighting off for this primitive (its render state's bit 0x00200000: most buildings,
+			 * lit in their textures): drawn white as the game draws it - its normal stored 4 times long, which
+			 * mlr_lit takes for "unlit" (6 December; before, all were lit and such buildings came out near black) */
+			nlen = tf ? 2.0f : (R.mlr_unlit && mlr_readable((const BYTE *)prims[k] + 0x24, 4)
+				&& (*(const DWORD *)((const BYTE *)prims[k] + 0x24) & 0x00200000)) ? 4.0f : 1.0f;	/* (the ground: 2) */
 			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
 				float q[3][9], vv[3][3], e1[3], e2[3], nn[3], l;
 				int e;
@@ -3036,7 +3084,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 						if (dp < 0) { sl = -sl; dp = -dp; }	/* the face's side (the triangles' winding may differ) */
 						if (dp > 0.5f) { f[0] = sn[0] / sl; f[1] = sn[1] / sl; f[2] = sn[2] / sl; }	/* else a crease: the face's own */
 					}
-					q[e][6] = f[0]; q[e][7] = f[1]; q[e][8] = f[2];
+					q[e][6] = f[0] * nlen; q[e][7] = f[1] * nlen; q[e][8] = f[2] * nlen;
 				}
 				memcpy(out + n * 9, q, sizeof q);
 				n += 3;
@@ -3265,7 +3313,7 @@ static int r11_present(struct dev *d)
 		ID3D11ShaderResourceView *depth = R.msaa > 1 ? R.dres_srv : R.rt2_srv, *nul[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 		D3D11_MAPPED_SUBRESOURCE m;
 		float fov = g_cam_fov > 0.1f && g_cam_fov < 3.0f ? g_cam_fov : 1.3f, fx = 1.0f / tanf(fov * 0.5f);
-		float cp[40];
+		float cp[48];
 		int sun = 0;
 
 		ID3D11DeviceContext_RSSetState(R.ctx, NULL);
@@ -3282,6 +3330,8 @@ static int r11_present(struct dev *d)
 		cp[19] = 0;
 		cp[12] = (float)(R.frame & 255);
 		cp[13] = (float)(g_r11_dbg >= 0 ? g_r11_dbg : cfg_int("d3d11", "ssao_debug", 0));
+		memcpy(cp + 40, R.lt, sizeof R.lt);	/* MLR's ambient and sun colours (r11_mlr_consts), for the shadows on lit objects */
+		cp[43] = R.lt_ok && R.shadow_relight ? 1.0f : 0.0f;
 		cp[14] = R.bloom;
 		cp[15] = R.bloom_thr;
 		r11_sun_scan();
@@ -3291,7 +3341,9 @@ static int r11_present(struct dev *d)
 			cp[20] = R.sun_len;
 			cp[21] = R.sun_thick;
 			if (R.sun_map && ((R.nsh && !R.wrapped) || (R.mlr_shadows && g_mlr_nshapes))) r11_shadow_pass(cp);
-		}
+		} else if (R.mlr_replace && r11_sun_view(cp + 16))
+			cp[19] = 0;	/* no sun shadows, but the sun's direction still lights what we draw: without it the
+					 * ground went pinkish (lit by the ambient alone, 5 December) */
 		if (R.mlr_gbuffer && (R.ssao || sun)) {
 			{ uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 1); R.t_us[2] += qpc_us() - t0; }
 			ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -3375,7 +3427,7 @@ static int r11_present(struct dev *d)
 				DWORD vt;
 				if (!mlr_readable(L, 0x80)) continue;
 				vt = *(const DWORD *)L;
-				if (vt == 0x6F8584 || vt == SUN_VTABLE || vt == SHADOW_LIGHT_VTABLE) continue;
+				if (vt == 0x6F8584 || vt == SUN_VTABLE || vt == SHADOW_LIGHT_VTABLE || vt == LOOKUP_SUN_VTABLE) continue;
 				say("mlr: frame light %p vt %08lX: %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g", (void *)L, (unsigned long)vt,
 				    L[1], L[2], L[3], L[4], L[5], L[6], L[7], L[8], L[9], L[10], L[11], L[12], L[13], L[14], L[15], L[16], L[17], L[18], L[19], L[20],
 				    L[21], L[22], L[23], L[24], L[25], L[26], L[27], L[28]);
