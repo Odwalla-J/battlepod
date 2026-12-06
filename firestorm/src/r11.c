@@ -31,6 +31,7 @@ struct r11_tex {
 	LPDIRECTDRAWSURFACE7 lv[R11_LEVELS];	/* its levels, s first */
 	int nlv;
 	DWORD w, h, rm, gm, bm, am, bits;
+	int cut;				/* alpha cut out (foliage, fences): lit from both sides (mlr_lit) */
 	int rendered;				/* another device draws into it: read every frame */
 	DWORD gen, upgen;			/* changed / uploaded */
 	DWORD used;				/* frame last used */
@@ -174,6 +175,8 @@ static struct {
 	float fog_a, fog_b;
 	int ground_fog;
 	float layer_bias;
+	int twoside;			/* [d3d11] twoside: cut-out foliage lit from both sides */
+	int cut_shadows;		/* [d3d11] cut_shadows: cut-out primitives cast into the shadow map (whole cards) */
 	DWORD thread;			/* the main view's draws' (the radar's must be the same: they share the context) */
 	int ground_tint, gtint_ok; float gtint[3]; DWORD gtint_at;	/* [d3d11] ground_tint: the game's ground vertex colour on ours */		/* [d3d11] layer_bias, per mille of the distance (r11_update_consts) */			/* [d3d11] ground_fog: the game's own fog where the ground is (r11_fog_*) */
 	ID3D11Texture2D *fg_tex; ID3D11ShaderResourceView *fg_srv; ID3D11SamplerState *fg_smp;
@@ -549,14 +552,17 @@ static const char R11_HLSL[] =
 "  return saturate(f);\n"
 "}\n"
 "float3 mlr_lit(float3 n, float3 v) {\n"
-"  if (dot(n, n) > 4) return 1;\n"	/* the game's lighting off (a normal 4 times long): white, as it draws it */
+"  float l2 = dot(n, n);\n"
+"  if (l2 > 4) return 1;\n"
+"  float two = l2 > 1.15 && l2 < 2.5 ? 1 : 0;\n"	/* (a normal 1.2 long: cut-out foliage, lit from either side - Jungle's palms had dark fronds) */	/* the game's lighting off (a normal 4 times long): white, as it draws it */
 "  n = normalize(n);\n"
-"  float3 c = mf_amb.rgb + mf_sun.rgb * saturate(dot(n, sun.xyz));\n"
+"  float ns = dot(n, sun.xyz);\n"
+"  float3 c = mf_amb.rgb + mf_sun.rgb * saturate(two > 0.5 ? abs(ns) : ns);\n"
 "  for (int k = 0; k < (int)mf_nl.x; k++) {\n"
 "    float3 l = mf_lp[k].xyz - v; float d = length(l); l /= max(d, 1e-4);\n"
 "    float a = saturate(1 - (d - mf_lp[k].w) * mf_lc[k].w);\n"
 "    if (mf_ld[k].w > -1.5) a *= saturate((dot(-l, mf_ld[k].xyz) - mf_ld[k].w) / (1 - mf_ld[k].w) * 3);\n"
-"    c += mf_lc[k].rgb * a * saturate(dot(n, l));\n"
+"    c += mf_lc[k].rgb * a * saturate(two > 0.5 ? abs(dot(n, l)) : dot(n, l));\n"
 "  }\n"
 "  return saturate(c);\n"
 "}\n"
@@ -1319,6 +1325,8 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.shadowlight_turn = cfg_int("d3d11", "shadowlight_turn", 1);
 			R.ground_fog = cfg_int("d3d11", "ground_fog", 1);
 			R.layer_bias = cfg_int("d3d11", "layer_bias", 10) / 1000.0f;
+			R.twoside = cfg_int("d3d11", "twoside", 1);
+			R.cut_shadows = cfg_int("d3d11", "cut_shadows", 0);
 			R.ground_tint = cfg_int("d3d11", "ground_tint", 1);
 			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
@@ -1488,13 +1496,15 @@ static int r11_read_level(LPDIRECTDRAWSURFACE7 s, uint32_t *out, DWORD w, DWORD 
 	}
 	if (s == t->s && w && h) {			/* the average colour, on a sparse grid */
 		double sr = 0, sg = 0, sb = 0;
-		DWORD n = 0, sx = w > 16 ? w / 16 : 1, sy = h > 16 ? h / 16 : 1;
+		DWORD n = 0, holes = 0, sx = w > 16 ? w / 16 : 1, sy = h > 16 ? h / 16 : 1;
 		for (y = 0; y < h; y += sy)
 			for (x = 0; x < w; x += sx) {
 				uint32_t c = out[y * w + x];
 				sr += (c >> 16) & 255; sg += (c >> 8) & 255; sb += c & 255; n++;
+				if ((c >> 24) < 128) holes++;
 			}
 		t->mean[0] = (float)(sr / n / 255); t->mean[1] = (float)(sg / n / 255); t->mean[2] = (float)(sb / n / 255);
+		t->cut = holes * 50 > n;		/* (more than 2% see-through) */
 	}
 	if (g_nr11sf) ((R11Unlock_t)orig_in(g_r11sf, g_nr11sf, s, 32))(s, NULL);
 	else IDirectDrawSurface7_Unlock(s, NULL);
@@ -2681,6 +2691,8 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "groundlight")) R.ground_light = v != 0;
 	else if (!strcmp(name, "layerbias") && v >= 0) R.layer_bias = v / 1000.0f;
 	else if (!strcmp(name, "groundtint")) R.ground_tint = v != 0;
+	else if (!strcmp(name, "twoside")) R.twoside = v != 0;
+	else if (!strcmp(name, "cutshadows")) R.cut_shadows = v != 0;
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
 	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 3) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's */	/* every view's shapes cast, as before 5 December */
@@ -2700,6 +2712,12 @@ static UINT r11_mlr_shadow_shape(void *shape, const float *M, const float *c, co
 			const BYTE *ix;
 			int nv, ni, e;
 			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
+			if (!R.cut_shadows) {	/* a cut-out (leaves): the map has no alpha test - a whole card would shadow
+						 * its own fronds and those behind (Jungle's palms near black under the sun) */
+				LPDIRECTDRAWSURFACE7 ps = mlr_prim_surface(prims[k]);
+				struct r11_tex *tx = ps ? r11_texture(ps) : NULL;
+				if (tx && tx->cut) continue;
+			}
 			if (!g_r11_watercasts && *(const DWORD *)prims[k] == MLR_WATER_VT) {	/* water (flat) casts no shadow: */
 				float y0 = 0, y1 = 0;				/* a pond's sheet lay as a great dark square */
 				int e;
@@ -3328,7 +3346,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			 * lit in their textures): drawn white as the game draws it - its normal stored 4 times long, which
 			 * mlr_lit takes for "unlit" (6 December; before, all were lit and such buildings came out near black) */
 			nlen = tf ? 2.0f : (R.mlr_unlit && mlr_readable((const BYTE *)prims[k] + 0x24, 4)
-				&& (*(const DWORD *)((const BYTE *)prims[k] + 0x24) & 0x00200000)) ? 4.0f : 1.0f;	/* (the ground: 2) */
+				&& (*(const DWORD *)((const BYTE *)prims[k] + 0x24) & 0x00200000)) ? 4.0f : tex->cut && R.twoside ? 1.2f : 1.0f;	/* (the ground: 2; cut-out: 1.2) */
 			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
 				float q[3][9], vv[3][3], e1[3], e2[3], nn[3], l;
 				int e;
