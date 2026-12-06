@@ -172,6 +172,8 @@ static struct {
 	ID3D11Buffer *cbf;		/* its fog: colour; a, b (fog = a + b * distance), on */
 	double fs[5];			/* the fog's fit this frame: n, sum z, sum f, sum zz, sum zf */
 	float fog_a, fog_b;
+	int ground_fog;			/* [d3d11] ground_fog: the game's own fog where the ground is (r11_fog_*) */
+	ID3D11Texture2D *fg_tex; ID3D11ShaderResourceView *fg_srv; ID3D11SamplerState *fg_smp;
 	int mlr_n[4], mlr_t[4];		/* MLR's draws this frame: [0] opaque, [1] blended, [2] no z-write, [3] not MLR's */		/* [d3d11] mlr_gbuffer: exact normals and distances for the passes */
 	ID3D11Texture2D *gb;
 	ID3D11RenderTargetView *gb_rtv;
@@ -531,8 +533,17 @@ static const char R11_HLSL[] =
 "MO vs_mlr(MV i) { MO o; o.p = i.p; o.t = i.t; o.n = i.n; o.vz = i.p.w; return o; }\n"
 "Texture2D MT : register(t0); SamplerState MS : register(s0);\n"
 "cbuffer MF : register(b3) { float4 mf_fog; float4 mf_fp; float4 mf_amb; float4 mf_sun;\n"	/* fog colour; fog a, b, on; MLR's ambient and sun colours */
-"  float4 mf_vp; float4 mf_nl; float4 mf_lp[16]; float4 mf_lc[16]; float4 mf_ld[16]; };\n"	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
+"  float4 mf_vp; float4 mf_nl; float4 mf_lp[16]; float4 mf_lc[16]; float4 mf_ld[16];\n"
+"  float4 mf_fw0; float4 mf_fw1; float4 mf_fw2; };\n"	/* view -> world x, z; the ground fog grid's corner, 1 / its size, on */	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
 "float3 mlr_vpos(float4 p, float vz) { return float3((p.x * mf_vp.x + mf_vp.y) * vz, (p.y * mf_vp.z + mf_vp.w) * vz, vz); }\n"
+"Texture2D<float> FG : register(t15); SamplerState FGS : register(s3);\n"
+"float mlr_fog(float4 p, float vz) {\n"	/* the fitted line, plus the game's own fog's difference from it where the ground is (r11_fog_end) */
+"  float f = mf_fp.x + mf_fp.y * vz;\n"
+"  if (mf_fw2.w > 0.5) { float3 v = mlr_vpos(p, vz);\n"
+"    float2 w = float2(dot(v, mf_fw0.xyz) + mf_fw0.w, dot(v, mf_fw1.xyz) + mf_fw1.w);\n"
+"    f += FG.SampleLevel(FGS, (w - mf_fw2.xy) * mf_fw2.z, 0); }\n"
+"  return saturate(f);\n"
+"}\n"
 "float3 mlr_lit(float3 n, float3 v) {\n"
 "  if (dot(n, n) > 4) return 1;\n"	/* the game's lighting off (a normal 4 times long): white, as it draws it */
 "  n = normalize(n);\n"
@@ -557,7 +568,7 @@ static const char R11_HLSL[] =
 "  float4 c = MT.Sample(MS, i.t);\n"
 "  clip(c.a - 0.3);\n"
 "  float3 col = c.rgb * mlr_lit(i.n, mlr_vpos(i.p, i.vz));\n"
-"  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
+"  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, mlr_fog(i.p, i.vz));\n"
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
 "  return o;\n"
 "}\n"
@@ -611,7 +622,7 @@ static const char R11_HLSL[] =
 "    base *= exp2(clamp(log2(d), -2, 2) * fade);\n"			/* stronger than 1 without going below 0 */
 "  }\n"
 "  float3 col = base * lit;\n"
-"  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, saturate(mf_fp.x + mf_fp.y * i.vz));\n"
+"  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, mlr_fog(i.p, i.vz));\n"
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
 "  return o;\n"
 "}\n"
@@ -1164,7 +1175,7 @@ static int r11_init(void)
 				ID3D10Blob_Release(bi);
 			}
 			memset(&fb, 0, sizeof fb);
-			fb.ByteWidth = 96 + 16 * 48;
+			fb.ByteWidth = 96 + 16 * 48 + 48;
 			fb.Usage = D3D11_USAGE_DYNAMIC;
 			fb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			fb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1286,6 +1297,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.mlr_unlit = cfg_int("d3d11", "mlr_unlit", 1);
 			R.shadow_relight = cfg_int("d3d11", "shadow_relight", 1);
 			R.shadowlight_turn = cfg_int("d3d11", "shadowlight_turn", 1);
+			R.ground_fog = cfg_int("d3d11", "ground_fog", 1);
 			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
 			if (!(R.fog_scale >= 0.25f && R.fog_scale <= 10.0f)) R.fog_scale = 1.0f;
@@ -1941,6 +1953,161 @@ static const float *r11_view(void)
 	return v;
 }
 
+/* The game's own fog where the ground is ([d3d11] ground_fog). The game's vertex fog is not a function of
+ * distance alone: Hideaway's ground is 56% fogged 30 m off and 40% at 150 m (its orange haze; our olive
+ * ground, fogged by the fitted line alone, missed it - 6 December). The game's ground draws that ours
+ * replace still come by with their fog: each frame, their vertices (turned back into the world) give the
+ * game's fog less the fitted line's, by world x, z, into a grid around the camera (8 m cells, 2 km);
+ * holes are filled from coarser levels, less surely the coarser. The next frame our ground and objects
+ * add it to the line (r11_mlr_consts, mlr_fog); where there is none, the line alone, as before. */
+#define FG_N 256
+#define FG_LV 6
+#define FG_CELL 8.0f
+static float g_fg_s[FG_N * FG_N], g_fg_w[FG_N * FG_N], g_fg_out[FG_N * FG_N];	/* this frame's sums; the grid uploaded */
+static float g_fg_x0, g_fg_z0, g_fg_ux0, g_fg_uz0;	/* the corner being gathered for; the uploaded one's */
+static int g_fg_n, g_fg_set;
+static unsigned long g_fg_at;				/* the frame it was uploaded */
+static struct { LPDIRECTDRAWSURFACE7 s; unsigned long f; } g_gsurf[512];
+
+static void r11_gsurf_mark(LPDIRECTDRAWSURFACE7 s)
+{
+	unsigned h = ((unsigned)(ULONG_PTR)s >> 4) & 511, k;
+	if (!s) return;
+	for (k = 0; k < 512; k++, h = (h + 1) & 511)
+		if (g_gsurf[h].s == s || !g_gsurf[h].s || R.frame - g_gsurf[h].f > 8) { g_gsurf[h].s = s; g_gsurf[h].f = R.frame; return; }
+}
+
+static int r11_gsurf_is(LPDIRECTDRAWSURFACE7 s)
+{
+	unsigned h = ((unsigned)(ULONG_PTR)s >> 4) & 511, k;
+	if (!s) return 0;
+	for (k = 0; k < 512; k++, h = (h + 1) & 511) {
+		if (!g_gsurf[h].s) return 0;
+		if (g_gsurf[h].s == s && R.frame - g_gsurf[h].f <= 8) return 1;
+	}
+	return 0;
+}
+
+static void r11_fog_gather(const float *q, DWORD nv)
+{
+	const float *c, *P;
+	float fx, fy, X0 = 0, Y0 = 0, W = (float)R.w, H = (float)R.h;
+	DWORD j;
+	if (!g_fg_set || !(R.fog_b < 0) || !(c = r11_view()) || !r11_main_clipper()) return;
+	P = (const float *)((const BYTE *)r11_main_clipper() + 0x74);
+	if (!(P[0] > 0.1f && P[5] > 0.1f)) return;
+	fx = 2 * P[0]; fy = 2 * P[5];
+	if (R.vp.dwWidth && R.vp.dwHeight) { X0 = (float)R.vp.dwX; Y0 = (float)R.vp.dwY; W = (float)R.vp.dwWidth; H = (float)R.vp.dwHeight; }
+	for (j = 0; j < nv; j++) {
+		const float *v = q + j * 8;
+		float z, vx, vy, wx, wz, f;
+		int ix, iz;
+		if (!(v[3] > 1e-5f)) continue;
+		z = 1.0f / v[3];
+		f = (((const DWORD *)v)[5] >> 24) / 255.0f;
+		vx = ((v[0] - X0) / W * 2 - 1) / fx * z;
+		vy = (1 - (v[1] - Y0) / H * 2) / fy * z;
+		wx = c[0] * vx + c[1] * vy + c[2] * z + c[3];
+		wz = c[8] * vx + c[9] * vy + c[10] * z + c[11];
+		ix = (int)floorf((wx - g_fg_x0) / FG_CELL); iz = (int)floorf((wz - g_fg_z0) / FG_CELL);
+		if (ix < 0 || iz < 0 || ix >= FG_N || iz >= FG_N) continue;
+		g_fg_s[iz * FG_N + ix] += f - (R.fog_a + R.fog_b * z);
+		g_fg_w[iz * FG_N + ix] += 1;
+		g_fg_n++;
+	}
+}
+
+/* A frame's end: this frame's samples, holes filled (push-pull), uploaded; the next frame's grid
+ * centred on the camera. (Other displays' frame ends gather nothing: the grid is kept.) */
+static void r11_fog_end(void)
+{
+	static float ls[FG_LV][FG_N * FG_N / 4], lw[FG_LV][FG_N * FG_N / 4], lv[FG_LV][FG_N * FG_N / 4], lc[FG_LV][FG_N * FG_N / 4];
+	const float *c;
+	int l, x, z, n;
+	if (g_fg_n > 50 && R.ground_fog) {
+		/* level 0 is the grid itself; levels 1.. its halvings (sums) */
+		for (l = 1; l < FG_LV; l++) {
+			int m = FG_N >> l;
+			const float *ss = l == 1 ? g_fg_s : ls[l - 1], *sw = l == 1 ? g_fg_w : lw[l - 1];
+			for (z = 0; z < m; z++)
+				for (x = 0; x < m; x++) {
+					int a = 2 * z * 2 * m + 2 * x, b = a + 2 * m;
+					ls[l][z * m + x] = ss[a] + ss[a + 1] + ss[b] + ss[b + 1];
+					lw[l][z * m + x] = sw[a] + sw[a + 1] + sw[b] + sw[b + 1];
+				}
+		}
+		/* down again: a cell with samples their mean (sure); one without, its parent's (less sure) */
+		n = FG_N >> (FG_LV - 1);
+		for (x = 0; x < n * n; x++) {
+			lv[FG_LV - 1][x] = lw[FG_LV - 1][x] > 0 ? ls[FG_LV - 1][x] / lw[FG_LV - 1][x] : 0;
+			lc[FG_LV - 1][x] = lw[FG_LV - 1][x] > 0 ? 0.33f : 0;
+		}
+		for (l = FG_LV - 2; l >= 0; l--) {
+			int m = FG_N >> l;
+			const float *ss = l ? ls[l] : g_fg_s, *sw = l ? lw[l] : g_fg_w;
+			for (z = 0; z < m; z++)
+				for (x = 0; x < m; x++) {
+					int i = z * m + x, p = (z >> 1) * (m >> 1) + (x >> 1);
+					float val, conf;
+					if (sw[i] > 0) { val = ss[i] / sw[i]; conf = 1; }
+					else { val = lv[l + 1][p]; conf = lc[l + 1][p] * 0.8f; }
+					if (l) { lv[l][i] = val; lc[l][i] = conf; }
+					else g_fg_out[i] = val * conf;
+				}
+		}
+		if (!R.fg_tex) {
+			D3D11_TEXTURE2D_DESC td;
+			D3D11_SAMPLER_DESC sd;
+			memset(&td, 0, sizeof td);
+			td.Width = td.Height = FG_N; td.MipLevels = td.ArraySize = 1; td.Format = DXGI_FORMAT_R32_FLOAT;
+			td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+			memset(&sd, 0, sizeof sd);
+			sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+			sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;	/* (outside the grid: nothing added) */
+			sd.MaxLOD = D3D11_FLOAT32_MAX;
+			if (FAILED(ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.fg_tex))
+			    || FAILED(ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.fg_tex, NULL, &R.fg_srv))
+			    || FAILED(ID3D11Device_CreateSamplerState(R.dev, &sd, &R.fg_smp))) {
+				say("d3d11: no ground fog grid");
+				R.ground_fog = 0;
+			}
+		}
+		if (R.fg_tex && R.fg_srv && R.fg_smp) {
+			static DWORD told;
+			ID3D11DeviceContext_UpdateSubresource(R.ctx, (ID3D11Resource *)R.fg_tex, 0, NULL, g_fg_out, FG_N * 4, 0);
+			g_fg_ux0 = g_fg_x0; g_fg_uz0 = g_fg_z0; g_fg_at = R.frame;
+			if (GetTickCount() - told > 10000) {
+				double sa = 0;
+				int cells = 0;
+				told = GetTickCount();
+				for (x = 0; x < FG_N * FG_N; x++) if (g_fg_w[x] > 0) { sa += g_fg_s[x] / g_fg_w[x]; cells++; }
+				say("d3d11: ground fog: %d samples in %d cells, the game's fog %+.3f from the line on average", g_fg_n, cells, cells ? sa / cells : 0.0);
+			}
+		}
+	}
+	if (g_fg_n || !g_fg_set) {
+		memset(g_fg_s, 0, sizeof g_fg_s);
+		memset(g_fg_w, 0, sizeof g_fg_w);
+		g_fg_n = 0;
+		if ((c = r11_view())) {
+			g_fg_x0 = floorf(c[3] / FG_CELL) * FG_CELL - FG_N / 2 * FG_CELL;
+			g_fg_z0 = floorf(c[11] / FG_CELL) * FG_CELL - FG_N / 2 * FG_CELL;
+			g_fg_set = 1;
+		}
+	}
+}
+
+/* For r11_mlr_consts: view -> world x and z, the grid's corner, 1 / its size, on. */
+static void r11_fog_consts(float *o)
+{
+	const float *c = r11_view();
+	memset(o, 0, 12 * sizeof *o);
+	if (!c || !R.ground_fog || !R.fg_srv || R.frame - g_fg_at > 30) return;
+	o[0] = c[0]; o[1] = c[1]; o[2] = c[2]; o[3] = c[3];
+	o[4] = c[8]; o[5] = c[9]; o[6] = c[10]; o[7] = c[11];
+	o[8] = g_fg_ux0; o[9] = g_fg_uz0; o[10] = 1.0f / (FG_N * FG_CELL); o[11] = 1;
+}
+
 /* Water ([d3d11] water): the game draws its water outside MLR - blended,
  * not writing depth, in single triangles. A blended draw of the game's own
  * whose first triangle lies flat in the world is taken for water and gets
@@ -2216,11 +2383,13 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 				}
 				if (g_mlr_nshapes > R.mlr_upto) { uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 2); R.t_us[0] += qpc_us() - t0; }
 				if (r11_surf_was_drawn(R.tex[0])) {
+					if (R.ground_fog && r11_gsurf_is(R.tex[0])) r11_fog_gather(q, nv);
 					if (R.dump_now && R.dump_f) {
 						DWORD jj;
 						fprintf(R.dump_f, "       -> left out: ours drawn instead\n");
 						for (jj = 0; jj < nv && jj < 64; jj++)	/* research: the game's own ground, where and how textured */
-							fprintf(R.dump_f, "UVG %.1f %.1f %.5f %.5f %.5f\n", q[jj * 8], q[jj * 8 + 1], q[jj * 8 + 3], q[jj * 8 + 6], q[jj * 8 + 7]);
+							fprintf(R.dump_f, "UVG %.1f %.1f %.5f %.5f %.5f fog %lu\n", q[jj * 8], q[jj * 8 + 1], q[jj * 8 + 3], q[jj * 8 + 6], q[jj * 8 + 7],
+								(unsigned long)(((const DWORD *)q)[jj * 8 + 5] >> 24));
 					}
 					return;
 				}
@@ -2407,6 +2576,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "sunturn")) R.shadowlight_turn = v != 0;	/* the game's unlit primitives drawn white (0: lit, as before) */	/* ground_sharpen, percent (< 0: the right half only) */
 	else if (!strcmp(name, "shadows")) R.mlr_shadows = v != 0;
 	else if (!strcmp(name, "terrainfine")) R.terrain_fine = v != 0;
+	else if (!strcmp(name, "groundfog")) R.ground_fog = v != 0;
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
 	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 3) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's */	/* every view's shapes cast, as before 5 December */
@@ -2665,7 +2835,7 @@ static void r11_mlr_consts(void)
 	D3D11_VIEWPORT vp;
 	UINT nvp = 1;
 	float fx = 1, fy = 1;
-	float f[24 + 16 * 12] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
+	float f[24 + 16 * 12 + 12] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
 			R.fog_a, R.fog_b / (1.0f + (R.fog_scale - 1.0f) * far_share()), R.fog_b < 0 ? 1.0f : 0.0f, 0,	/* (fog_scale: its distances stretched) */
 			0.6f, 0.6f, 0.6f, 0, 0.5f, 0.5f, 0.5f, 0 };
 	int j, sun = 0, amb = 0;
@@ -2701,6 +2871,7 @@ static void r11_mlr_consts(void)
 	f[16] = 2.0f / (vp.Width * fx); f[17] = (-1.0f - 2.0f * vp.TopLeftX / vp.Width) / fx;
 	f[18] = -2.0f / (vp.Height * fy); f[19] = (1.0f + 2.0f * vp.TopLeftY / vp.Height) / fy;
 	if (R.mlr_lights) f[20] = (float)r11_mlr_lights(f + 24, f + 24 + 64, f + 24 + 128, 16);
+	r11_fog_consts(f + 24 + 16 * 12);
 	if (!R.mlr_lights) { f[8] = f[9] = f[10] = 0.6f; f[12] = f[13] = f[14] = 0.5f; }
 	if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbf, 0, D3D11_MAP_WRITE_DISCARD, 0, &fm))) {
 		memcpy(fm.pData, f, sizeof f);
@@ -2958,7 +3129,8 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			if (gbuffer == 2) {
 				LPDIRECTDRAWSURFACE7 drawn = fine ? mlr_prim_surface(prims[k]) : NULL;
 				r11_surf_drawn(surf);
-				if (drawn) r11_surf_drawn(drawn);	/* the game's own draw of the patch is by its coarser depth's texture: */
+				if (drawn) r11_surf_drawn(drawn);
+				if (tf) { r11_gsurf_mark(surf); r11_gsurf_mark(mlr_prim_surface(prims[k])); }	/* the ground's: its fog (r11_fog_gather) */	/* the game's own draw of the patch is by its coarser depth's texture: */
 			}						/* left out as ours (else it lay over ours: low-res patches over the fine) */
 			if (gbuffer == 2 && R.dump_now && R.dump_f) {	/* the frame dump: our primitive, and whether it covers the point */
 				float cov = 0, wy0 = M[4] * pv[1 * 0] + M[5] * pv[1] + M[6] * pv[2] + M[7];
@@ -3126,6 +3298,10 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 1, 1, &cbs[0]);
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 3, 1, &cbs[1]);
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.smp_wrap);
+		if (R.fg_srv) {
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 15, 1, &R.fg_srv);
+			ID3D11DeviceContext_PSSetSamplers(R.ctx, 3, 1, &R.fg_smp);
+		}
 		if (R.ps_mlr_ground) {
 			ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 5, 1, &R.cbd);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 9, 1, &R.det_srv);
@@ -3558,6 +3734,7 @@ static int r11_present(struct dev *d)
 				    R.fog_b < 0 ? (1 - R.fog_a) / R.fog_b : 0, R.fog_b < 0 ? -R.fog_a / R.fog_b : 0, R.fog_scale);
 			}
 		}
+		r11_fog_end();
 		memset(R.fs, 0, sizeof R.fs);
 	}
 	if (R.snap_post) {
