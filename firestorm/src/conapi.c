@@ -32,7 +32,7 @@
  *   con progress STATE           CTCL_GetMissionState (3 loading, 5 launching)
  *   con order POD ORDER          CTCL_Set OrderAppl (0 terminate, 1 end mission, 100 launch,
  *                                101 shut down, 102 reboot)
- *   con param ID VALUE           a mission option; con map N  the map
+ *   con param ID VALUE           a mission option; con map N  the map; con time 0|1  day or night
  *
  * Only for this MW4.exe: each native's first bytes are checked before it is ever called. */
 
@@ -46,8 +46,9 @@ static const struct { DWORD at; BYTE sig[4]; } CON_N[] = {
 	{ 0x530DA0, { 0x55, 0x8B, 0xEC, 0x51 } },	/* 5 SetNetworkMissionParamater */
 	{ 0x5317F0, { 0xE8, 0x8B, 0x5B, 0xFC } },	/* 6 GetLocalNetworkMissionParamater */
 	{ 0x537AA0, { 0x51, 0x53, 0x56, 0x8B } },	/* 7 SelectNetworkScenario */
+	{ 0x533790, { 0x8B, 0x44, 0x24, 0x0C } },	/* 8 Shell_CallbackHandler */
 };
-enum { CN_GET, CN_SET, CN_DOMISSION, CN_ADDPLAYER, CN_MSTATE, CN_SETPARAM, CN_GETPARAM, CN_SCENARIO };
+enum { CN_GET, CN_SET, CN_DOMISSION, CN_ADDPLAYER, CN_MSTATE, CN_SETPARAM, CN_GETPARAM, CN_SCENARIO, CN_SHELL };
 #define CON_PLAYERS 0x774AF0
 #define CON_PLAYER_SIZE 0x72
 #define CON_NPLAYERS 0x775414
@@ -220,6 +221,20 @@ static void con_do(char *c)
 	if (sscanf(c, "param %d %d", &v[0], &v[1]) == 2) {
 		void *a[2] = { &v[0], &v[1] };
 		rio_tell("con param %d", con_call(CN_SETPARAM, a));
+		return;
+	}
+	if (sscanf(c, "get %d", &v[0]) == 1) {	/* an option, raw - and, if it points at text, the text */
+		void *g[1] = { &v[0] };
+		r = con_call(CN_GETPARAM, g);
+		if (r > 0x10000 && !IsBadStringPtrA((const char *)(uintptr_t)r, 256)) rio_tell("con get %d %d \"%.200s\"", v[0], r, (const char *)(uintptr_t)r);
+		else rio_tell("con get %d %d", v[0], r);
+		return;
+	}
+	if (sscanf(c, "time %d", &v[0]) == 1) {	/* day (0) or night (1): the option, and the shell's own time (ShellSetTime, 7) */
+		int id = 36;
+		void *a[2] = { &id, &v[0] }, *b[2] = { (void *)7, &v[0] };
+		con_call(CN_SETPARAM, a);
+		rio_tell("con time %d", con_call(CN_SHELL, b));
 		return;
 	}
 	if (sscanf(c, "map %d", &v[0]) == 1) {

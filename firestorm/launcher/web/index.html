@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>BattleTech Launcher</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="match.css">
 </head>
 <body>
 <div class="hazard"></div>
@@ -604,6 +605,62 @@
       </div>
     </section>
 
+    <!-- Match: the operator's console (match.js): pilots from the roster, bots, mode, map - run on the
+         console itself through its own natives, never its screen -->
+    <section class="page" id="page-match">
+      <div class="mx">
+        <div class="mx-col mx-roster card">
+          <div class="card-head"><h3>Pilots</h3><span class="hint" id="mx-rcount"></span></div>
+          <input id="mx-search" class="mx-search" placeholder="Find a pilot..." autocomplete="off">
+          <div id="mx-roster" class="mx-list"></div>
+          <p class="hint">Click a pilot to put them in the next free pod. Pilots and their 'Mechs come from the Mech Bay.</p>
+        </div>
+        <div class="mx-col mx-lineup card">
+          <div class="card-head"><h3>Line-up</h3><span class="mx-count" id="mx-count"></span></div>
+          <div id="mx-lines" class="mx-list"></div>
+          <div class="mx-botbar">
+            <select id="mx-skill" title="Bot skill"></select>
+            <button class="btn" id="mx-addbot" title="Add one bot with a random 'Mech">+ Bot</button>
+            <button class="btn" id="mx-fill" title="Fill the match with bots">Fill to</button>
+            <select id="mx-fillto" title="Players in the match"></select>
+            <button class="btn ghost" id="mx-clearbots">Clear bots</button>
+          </div>
+        </div>
+        <div class="mx-col mx-mission">
+          <div class="card">
+            <div class="card-head"><h3>Game mode</h3></div>
+            <div id="mx-modes" class="mx-modes"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Map</h3><span class="hint" id="mx-mapname"></span></div>
+            <div id="mx-maps" class="mx-maps"></div>
+          </div>
+          <div class="card mx-opts">
+            <div class="card-head"><h3>Conditions</h3></div>
+            <div class="mx-optgrid">
+              <label>Time of day<select id="mx-o-night"><option value="0">Day</option><option value="1">Night</option></select></label>
+              <label>Time limit<select id="mx-o-time"></select></label>
+              <label>Visibility<select id="mx-o-vis"><option value="0">Default</option><option value="1">Clear</option><option value="2">Light fog</option><option value="3">Heavy fog</option><option value="4">Pea soup</option></select></label>
+              <label>Weather<select id="mx-o-weather"><option value="0">Off</option><option value="1">On</option></select></label>
+              <label>Radar<select id="mx-o-radar"><option value="0">Novice</option><option value="1">Normal</option><option value="2">Team only</option><option value="3">No radar</option></select></label>
+            </div>
+            <div class="mx-checks">
+              <label class="check"><input type="checkbox" id="mx-o-heat"> Heat management</label>
+              <label class="check"><input type="checkbox" id="mx-o-ff"> Friendly fire</label>
+              <label class="check"><input type="checkbox" id="mx-o-splash"> Splash damage</label>
+              <label class="check"><input type="checkbox" id="mx-o-ammo"> Limited ammo</label>
+              <label class="check"><input type="checkbox" id="mx-o-print" checked> Print the battle report</label>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="mx-launchbar">
+        <div class="mx-status" id="mx-status">Connecting to the console...</div>
+        <button class="btn ghost" id="mx-end" hidden>End mission</button>
+        <button class="big mx-launch" id="mx-launch">LAUNCH</button>
+      </div>
+    </section>
+
     <!-- Launch -->
     <section class="page" id="page-launch">
       <h1>Launch</h1>
@@ -636,5 +693,6 @@
 <script src="bt3.js"></script>
 <script src="pods.js"></script>
 <script src="plasma.js"></script>
+<script src="match.js"></script>
 </body>
 </html>

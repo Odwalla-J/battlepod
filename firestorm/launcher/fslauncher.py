@@ -44,6 +44,7 @@ import bt3  # noqa: E402
 import gpu  # noqa: E402
 import podagent  # noqa: E402
 import mechbay  # noqa: E402
+import console  # noqa: E402
 START = int(time.time())
 # What the page may borrow from the game folder: its fonts and pictures.
 GAME_FILES = re.compile(r"^(hsh/(Mechs/[^/\\]+\.bmp|radar/hud/[^/\\]+\.bmp|fonts/[^/\\]+\.ttf|logo\.bmp|mr_background\.bmp)"
@@ -727,6 +728,8 @@ class Launcher:
                                        lambda c, v: bool(self.pilots.index_of(c, v)), self._mechbay_changed,
                                        self.pilots.lock)
         self.careers = career.Careers(game)
+        # the match console (console.py): the operator's match, run on the console by its own natives
+        self.match = console.Console(game, lambda: mech_table(self.game), seat=self._match_seat)
         self.bt3 = bt3.BT3(os.path.dirname(os.path.dirname(game)))
         self.mfd_boards = []
         self.mfd_new = []               # CH340 ports with no MFD firmware answering: boards to flash
@@ -898,6 +901,22 @@ class Launcher:
             if m and m.group(1) != "#":
                 out.append({"ip": m.group(2), "slot": m.group(3).strip()})
         return out
+
+    def _match_seat(self, pod, pid):
+        """A pilot the match console put in a pod: seated there, as the Pilots page would."""
+        teslas = self.state_teslas()
+        if 0 <= pod.get("i", -1) < len(teslas):
+            self.pilots.seat(teslas[pod["i"]]["ip"], pid)
+
+    def match_view(self):
+        """The match console's page: what can be chosen, and who."""
+        roster = [{k: v for k, v in x.items() if k in ("id", "name", "chassis", "variant", "camo", "unit", "mechs",
+                                                        "primary", "matches")}
+                  for x in self.pilots.roster()]
+        return {"catalog": self.match.catalog(), "roster": roster, "images": mech_images(self.game),
+                "careers": {k: {"rank": v.get("rank"), "kills": v.get("kills"), "matches": v.get("matches")}
+                            for k, v in self.career_of(self.pilots.roster()).items()},
+                "pods": self.state_teslas(), "seats": self.pilots.seats()}
 
     def pilot_save(self, body):
         if self.role() == "pod":
@@ -2601,6 +2620,15 @@ def make_handler(app):
                 return self.send(200, app.setup_view())
             if path == "/api/pods":
                 return self.send(200, app.pods_view())
+            if path == "/api/match":
+                return self.send(200, app.match_view())
+            if path == "/api/match/state":
+                return self.send(200, app.match.state())
+            if path.startswith("/api/match/thumb/"):
+                png = console.thumbnail(app.game, urllib.parse.unquote(path[len("/api/match/thumb/"):]).replace(".png", ""))
+                if not png:
+                    return self.send(404, {"error": "no picture"})
+                return self.send(200, png, "image/png")
             if path == "/api/pilots":
                 try:
                     return self.send(200, app.pilots_view())
@@ -2722,6 +2750,13 @@ def make_handler(app):
                         app.bridge_stop()
                         return self.send(200, {"ok": True, "message": "The battle is over: the pods show Ready."})
                     return self.send(404, {"error": "not found"})
+                elif self.path in ("/api/match/launch", "/api/match/end"):
+                    try:
+                        out = app.match.launch(body) if self.path.endswith("launch") else app.match.end()
+                    except console.ConsoleError as e:
+                        return self.send(400, {"error": str(e)})
+                    out["ok"] = True
+                    return self.send(200, out)
                 elif self.path in ("/api/pilot", "/api/pilot/delete", "/api/seat", "/api/pilot/pin-reset"):
                     fn = {"/api/pilot": app.pilot_save, "/api/pilot/delete": app.pilot_delete,
                           "/api/seat": app.pilot_seat, "/api/pilot/pin-reset": app.pilot_pin_reset}[self.path]

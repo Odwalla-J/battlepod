@@ -1,0 +1,258 @@
+// The Match page: the operator's console. Pilots from the roster (the Mech Bay's), bots, a game mode
+// and a map, run on the console itself (GET /api/match, /api/match/state; POST /api/match/launch,
+// /api/match/end - launcher/console.py, which uses the console's own natives through the shim).
+"use strict";
+{   // (a block of its own: its names stay out of the other scripts' way)
+const MX = { cat: null, roster: [], images: {}, pods: [], state: null, lines: [], mode: 0, map: "", loaded: false };
+const MX_TIMES = [1, 2, 3, 4, 5, 7, 9, 10, 12, 15, 30];
+const TEAM_COLOURS = ["#2f6bff", "#e23b2e", "#f0c419", "#2fb34a", "#9b4dff", "#5fc8ff", "#ff8c1a", "#555"];
+const mxOn = () => $("#page-match").classList.contains("on");
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function mxSave() {
+  try {
+    localStorage.setItem("mx", JSON.stringify({ mode: MX.mode, map: MX.map, opts: mxOpts(),
+      bots: MX.lines.filter(l => l.kind === "bot") }));
+  } catch (e) { /* (a private window) */ }
+}
+function mxRestore() {
+  try { return JSON.parse(localStorage.getItem("mx") || "{}"); } catch (e) { return {}; }
+}
+
+function mechIndex(chassis, variant) {
+  const m = MX.cat.mechs.find(x => x.chassis === chassis && (x.variant || "") === (variant || ""));
+  return m ? m.index : MX.cat.mechs.findIndex(x => x.chassis === chassis);
+}
+function mechName(i) { const m = MX.cat.mechs[i]; return m ? m.name.replace(/\s+/g, " ") : "?"; }
+function mechChassis(i) { const m = MX.cat.mechs[i]; return m ? m.chassis : ""; }
+function mechImg(chassis) { const p = MX.images[chassis]; return p ? "/game/" + p : ""; }
+function randomMech() {
+  const ch = [...new Set(MX.cat.mechs.map(m => m.chassis))];
+  const c = ch[Math.floor(Math.random() * ch.length)];
+  const mine = MX.cat.mechs.filter(m => m.chassis === c);
+  return mine[Math.floor(Math.random() * mine.length)].index;
+}
+function modeOf(id) { return MX.cat.modes.find(m => m.id === id); }
+function isTeam() { const m = modeOf(MX.mode); return !!(m && m.team); }
+function pilotOf(id) { return MX.roster.find(p => p.id === id); }
+function pilotMech(p, slot) {
+  const s = p.mechs && p.mechs[slot];
+  return s || { chassis: p.chassis, variant: p.variant, camo: p.camo, unit: p.unit };
+}
+
+async function loadMatch() {
+  const r = await api("/api/match").catch(() => null);
+  if (!r || !r.catalog) { $("#mx-status").innerHTML = '<span class="err">The match console is not available.</span>'; return; }
+  MX.cat = r.catalog; MX.roster = r.roster || []; MX.images = r.images || {}; MX.pods = r.pods || [];
+  if (!MX.loaded) {
+    const saved = mxRestore();
+    MX.mode = modeOf(saved.mode) ? saved.mode : (MX.cat.modes[0] || {}).id;
+    MX.map = saved.map || "";
+    MX.lines = MX.pods.map((p, i) => ({ kind: "pod", pod: i, profile: null, slot: 0, team: i % 2 }));
+    // whoever is seated in a pod already, there
+    Object.entries(r.seats || {}).forEach(([ip, s]) => {
+      const i = MX.pods.findIndex(p => p.ip === ip), l = MX.lines[i];
+      if (l && s.profile && pilotOf(s.profile)) { l.profile = s.profile; l.slot = pilotOf(s.profile).primary || 0; }
+    });
+    (saved.bots || []).forEach(b => MX.lines.push({ kind: "bot", skill: b.skill || 3, mech: b.mech, team: b.team || 0 }));
+    mxSetOpts(saved.opts || {});
+    $("#mx-skill").innerHTML = MX.cat.bots.map(b => `<option value="${b.skill}"${b.skill === 3 ? " selected" : ""}>${esc(b.name)}</option>`).join("");
+    $("#mx-fillto").innerHTML = Array.from({ length: MX.cat.max_players - 1 }, (_, i) => i + 2)
+      .map(n => `<option value="${n}"${n === 8 ? " selected" : ""}>${n} players</option>`).join("");
+    $("#mx-o-time").innerHTML = MX_TIMES.map(t => `<option value="${t}"${t === 10 ? " selected" : ""}>${t} min</option>`).join("");
+    if (saved.opts && saved.opts.time_limit) $("#mx-o-time").value = saved.opts.time_limit;
+    MX.loaded = true;
+  }
+  if (!mapsFor(MX.mode).some(m => m.file === MX.map)) MX.map = (mapsFor(MX.mode)[0] || {}).file || "";
+  mxRender();
+  mxPoll();
+}
+
+function mapsFor(mode) { return MX.cat.maps.filter(m => String(mode) in m.modes); }
+
+function mxOpts() {
+  const v = id => +$(id).value, c = id => $(id).checked ? 1 : 0;
+  return { night: v("#mx-o-night"), time_limit: v("#mx-o-time"), visibility: v("#mx-o-vis"), weather: v("#mx-o-weather"),
+    radar: v("#mx-o-radar"), heat: c("#mx-o-heat"), friendly_fire: c("#mx-o-ff") ? 100 : 0, splash: c("#mx-o-splash"),
+    unlimited_ammo: c("#mx-o-ammo") ? 0 : 1, print: c("#mx-o-print") };
+}
+function mxSetOpts(o) {
+  const set = (id, v) => { if (v !== undefined) $(id).value = v; };
+  set("#mx-o-night", o.night); set("#mx-o-vis", o.visibility); set("#mx-o-weather", o.weather); set("#mx-o-radar", o.radar);
+  if (o.heat !== undefined) $("#mx-o-heat").checked = !!o.heat;
+  if (o.friendly_fire !== undefined) $("#mx-o-ff").checked = o.friendly_fire > 0;
+  if (o.splash !== undefined) $("#mx-o-splash").checked = !!o.splash;
+  if (o.unlimited_ammo !== undefined) $("#mx-o-ammo").checked = !o.unlimited_ammo;
+  if (o.print !== undefined) $("#mx-o-print").checked = !!o.print;
+}
+
+function mechOptions(sel) {
+  let out = "", last = "";
+  MX.cat.mechs.forEach(m => {
+    if (m.chassis !== last) { out += (last ? "</optgroup>" : "") + `<optgroup label="${esc(m.chassis)}">`; last = m.chassis; }
+    out += `<option value="${m.index}"${m.index === sel ? " selected" : ""}>${esc(m.name.replace(/\s+/g, " "))}</option>`;
+  });
+  return out + "</optgroup>";
+}
+
+function teamBox(l, i) {
+  if (!isTeam()) return "";
+  return `<select data-team="${i}" title="Team">${MX.cat.teams.slice(0, 8).map((t, k) =>
+    `<option value="${k}"${k === l.team ? " selected" : ""}>${esc(t)}</option>`).join("")}</select>
+    <span class="mx-team" style="background:${TEAM_COLOURS[l.team] || "#555"}"></span>`;
+}
+
+function mxRender() {
+  if (!MX.cat) return;
+  const inMatch = new Set(MX.lines.filter(l => l.kind === "pod" && l.profile).map(l => l.profile));
+  // the roster
+  const q = $("#mx-search").value.trim().toLowerCase();
+  const roster = MX.roster.filter(p => !q || p.name.toLowerCase().includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+  $("#mx-rcount").textContent = MX.roster.length + " pilots";
+  $("#mx-roster").innerHTML = roster.map(p => {
+    const m = pilotMech(p, p.primary || 0);
+    return `<div class="mx-pilot${inMatch.has(p.id) ? " in" : ""}" data-pilot="${esc(p.id)}" title="${inMatch.has(p.id) ? "In the line-up" : "Put in the next free pod"}">
+      <img src="${mechImg(m.chassis)}" alt="" onerror="this.style.visibility='hidden'">
+      <div class="grow"><div class="nm">${esc(p.name)}</div><div class="sub">${esc((m.variant || m.chassis || "").replace(/\s+/g, " "))}</div></div></div>`;
+  }).join("") || '<p class="hint">No pilots yet: they sign up in the Mech Bay (Pilots page).</p>';
+  // the line-up
+  const n = MX.lines.filter(l => l.kind === "bot" || l.profile).length;
+  $("#mx-count").textContent = `${n} / ${MX.cat.max_players}`;
+  $("#mx-lines").innerHTML = MX.lines.map((l, i) => {
+    if (l.kind === "pod") {
+      const pod = MX.pods[l.pod] || {}, live = podLive(l.pod), p = l.profile && pilotOf(l.profile);
+      const tag = `<div class="mx-tag">POD ${l.pod + 1}</div>`;
+      if (!p) return `<div class="mx-line pod empty">${tag}<div class="grow"><div class="nm">${esc(pod.slot || pod.ip || "")}</div>
+        <div class="sub">${live}: no pilot - click one on the left</div></div>${teamBox(l, i)}</div>`;
+      const m = pilotMech(p, l.slot), slots = (p.mechs || []).map((s, k) => s ? [k, s] : null).filter(Boolean);
+      const slotSel = slots.length > 1 ? `<select data-slot="${i}" title="Which of their 'Mechs">${slots.map(([k, s]) =>
+        `<option value="${k}"${k === l.slot ? " selected" : ""}>${esc((s.nickname || s.variant || s.chassis).replace(/\s+/g, " "))}</option>`).join("")}</select>` : "";
+      return `<div class="mx-line pod">${tag}<img class="mech" src="${mechImg(m.chassis)}" alt="" onerror="this.style.visibility='hidden'">
+        <div class="grow"><div class="nm">${esc(p.name)}</div><div class="sub">${esc((m.variant || m.chassis).replace(/\s+/g, " "))} - ${live}</div></div>
+        ${slotSel}${teamBox(l, i)}<button class="x" data-unseat="${i}" title="Take out of the pod">&times;</button></div>`;
+    }
+    return `<div class="mx-line bot"><div class="mx-tag">BOT</div><img class="mech" src="${mechImg(mechChassis(l.mech))}" alt="" onerror="this.style.visibility='hidden'">
+      <div class="grow"><select data-skill="${i}" title="Skill">${MX.cat.bots.map(b =>
+        `<option value="${b.skill}"${b.skill === l.skill ? " selected" : ""}>${esc(b.name)}</option>`).join("")}</select></div>
+      <select data-mech="${i}" title="'Mech">${mechOptions(l.mech)}</select>
+      <button class="dice" data-reroll="${i}" title="Another random 'Mech">&#9861;</button>
+      ${teamBox(l, i)}<button class="x" data-remove="${i}" title="Remove">&times;</button></div>`;
+  }).join("");
+  // modes and maps
+  $("#mx-modes").innerHTML = MX.cat.modes.map(m => `<button class="mx-mode${m.id === MX.mode ? " on" : ""}" data-mode="${m.id}">
+    <div class="nm">${esc(m.name)}</div><div class="sub">${esc(m.desc)} ${m.maps} maps.</div></button>`).join("");
+  const ms = mapsFor(MX.mode);
+  $("#mx-maps").innerHTML = ms.map(m => `<div class="mx-map${m.file === MX.map ? " on" : ""}" data-map="${esc(m.file)}" title="${esc(m.name)}">
+    <div class="pic" style="background-image:url('/api/match/thumb/${encodeURIComponent(m.file)}.png')"></div>
+    <div class="nm">${esc(m.name)}</div></div>`).join("");
+  const cur = ms.find(m => m.file === MX.map);
+  $("#mx-mapname").textContent = cur ? cur.name + (cur.modes[MX.mode] ? " - " + cur.modes[MX.mode] : "") : "";
+  mxStatus();
+}
+
+const POD_STATE = { 1: "ready", 2: "loading", 3: "in a mission", 4: "finishing" };
+function podLive(i) {
+  const s = MX.state && MX.state.pod && MX.state.pod[i];
+  if (!MX.state || !MX.state.reachable) return "console not running";
+  if (!s) return "not in the console's list";
+  if (!(s.launcher === 1 && s.game_link === 1)) return "not connected";
+  return POD_STATE[s.game_state] || "starting";
+}
+
+function mxStatus() {
+  const st = MX.state, el = $("#mx-status"), btn = $("#mx-launch"), end = $("#mx-end");
+  if (!st) { el.textContent = "Connecting to the console..."; btn.disabled = true; return; }
+  const job = st.job || {}, running = (st.pod || []).some(p => p.game_state === 2 || p.game_state === 3);
+  end.hidden = !running;
+  const busy = ["setting up", "loading", "launching"].includes(job.step);
+  btn.disabled = !st.reachable || busy || running;
+  if (!st.reachable) { el.innerHTML = '<span class="err">The console is not running.</span> Start it from Play (Firestorm &amp; Ultimate), then come back.'; return; }
+  if (job.step === "failed") { el.innerHTML = `<span class="err">Could not start: ${esc(job.error)}</span>`; return; }
+  if (busy) { el.innerHTML = `<span class="warn">${{ "setting up": "Setting up the match...", loading: "Loading the pods...", launching: "Launching..." }[job.step]}</span>`; return; }
+  if (running) {
+    const t = Math.max(...(st.pod || []).map(p => p.game_time || 0));
+    el.innerHTML = `<span class="live">In a mission</span>${t > 0 ? ` - ${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")} left` : ""}`;
+    return;
+  }
+  const ready = (st.pod || []).filter((p, i) => p.game_state === 1 && MX.lines.some(l => l.kind === "pod" && l.pod === i && l.profile)).length;
+  const bots = MX.lines.filter(l => l.kind === "bot").length;
+  el.innerHTML = ready ? `Ready: ${ready} pilot${ready > 1 ? "s" : ""}, ${bots} bot${bots === 1 ? "" : "s"}` :
+    '<span class="warn">Put a pilot in a ready pod.</span>';
+}
+
+async function mxPoll() {
+  const s = await api("/api/match/state").catch(() => null);
+  if (s) { MX.state = s; if (mxOn()) { mxRender(); } }
+}
+setInterval(() => { if (mxOn() && !document.hidden && MX.loaded) mxPoll(); }, 2000);
+
+// ---- what the operator does
+function seatPilot(id) {
+  if (MX.lines.some(l => l.kind === "pod" && l.profile === id)) return;
+  const free = MX.lines.find(l => l.kind === "pod" && !l.profile && podLive(l.pod) === "ready")
+    || MX.lines.find(l => l.kind === "pod" && !l.profile);
+  if (!free) { status("Every pod has a pilot: take one out first.", true); return; }
+  free.profile = id; free.slot = pilotOf(id).primary || 0;
+  mxRender();
+}
+function addBot(skill) {
+  const n = MX.lines.filter(l => l.kind === "bot" || l.profile).length;
+  if (n >= MX.cat.max_players) return false;
+  const teams = isTeam() ? [0, 1].map(t => MX.lines.filter(l => (l.kind === "bot" || l.profile) && l.team === t).length) : [0, 0];
+  MX.lines.push({ kind: "bot", skill: +skill, mech: randomMech(), team: teams[0] <= teams[1] ? 0 : 1 });
+  return true;
+}
+
+$("#page-match").addEventListener("click", e => {
+  const t = e.target.closest("[data-pilot],[data-mode],[data-map],[data-remove],[data-unseat],[data-reroll]");
+  if (!t) return;
+  if (t.dataset.pilot) seatPilot(t.dataset.pilot);
+  else if (t.dataset.mode) { MX.mode = +t.dataset.mode; if (!mapsFor(MX.mode).some(m => m.file === MX.map)) MX.map = (mapsFor(MX.mode)[0] || {}).file || ""; }
+  else if (t.dataset.map) MX.map = t.dataset.map;
+  else if (t.dataset.remove) MX.lines.splice(+t.dataset.remove, 1);
+  else if (t.dataset.unseat) MX.lines[+t.dataset.unseat].profile = null;
+  else if (t.dataset.reroll) MX.lines[+t.dataset.reroll].mech = randomMech();
+  mxSave(); mxRender();
+});
+$("#page-match").addEventListener("change", e => {
+  const t = e.target, d = t.dataset;
+  if (d.skill) MX.lines[+d.skill].skill = +t.value;
+  else if (d.mech) MX.lines[+d.mech].mech = +t.value;
+  else if (d.team) MX.lines[+d.team].team = +t.value;
+  else if (d.slot) MX.lines[+d.slot].slot = +t.value;
+  else if (!t.id.startsWith("mx-o-")) return;
+  mxSave(); mxRender();
+});
+$("#mx-search").addEventListener("input", mxRender);
+$("#mx-addbot").addEventListener("click", () => { if (!addBot($("#mx-skill").value)) status("The match is full.", true); mxSave(); mxRender(); });
+$("#mx-fill").addEventListener("click", () => {
+  const to = +$("#mx-fillto").value;
+  while (MX.lines.filter(l => l.kind === "bot" || l.profile).length < to && addBot($("#mx-skill").value)) ;
+  mxSave(); mxRender();
+});
+$("#mx-clearbots").addEventListener("click", () => { MX.lines = MX.lines.filter(l => l.kind !== "bot"); mxSave(); mxRender(); });
+
+$("#mx-launch").addEventListener("click", async () => {
+  const lines = MX.lines.map(l => {
+    if (l.kind === "pod") {
+      if (!l.profile) return null;
+      const p = pilotOf(l.profile), m = pilotMech(p, l.slot);
+      return { kind: "pod", pod: l.pod, profile: p.id, pilot: p.name, mech: mechIndex(m.chassis, m.variant),
+        camo: m.camo, unit: m.unit, team: l.team };
+    }
+    return { kind: "bot", skill: l.skill, mech: l.mech, team: l.team };
+  }).filter(Boolean);
+  $("#mx-launch").disabled = true;
+  const r = await api("/api/match/launch", { mode: MX.mode, map: MX.map, options: mxOpts(), lines }).catch(e => ({ error: String(e) }));
+  if (r.error) $("#mx-status").innerHTML = `<span class="err">${esc(r.error)}</span>`;
+  mxSave();
+  mxPoll();
+});
+$("#mx-end").addEventListener("click", async () => {
+  if (!confirm("End the mission on every pod?")) return;
+  await api("/api/match/end", {}).catch(() => null);
+  mxPoll();
+});
+window.addEventListener("hashchange", () => { if (location.hash === "#match") loadMatch(); });
+if (location.hash === "#match") loadMatch();
+}

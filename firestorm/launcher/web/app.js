@@ -27,7 +27,7 @@ function touch() { dirty = true; status("Unsaved changes", true); drawMap(); }
 const forConsole = () => !V || V.role !== "pod";
 const MENUS = {
   home: [["home", "Home"]],
-  play: [["launch", "Firestorm &amp; Ultimate"], ["bt3", "BattleTech 3.0"], ["pods", "Pods", forConsole]],
+  play: [["launch", "Firestorm &amp; Ultimate"], ["match", "Match", forConsole], ["bt3", "BattleTech 3.0"], ["pods", "Pods", forConsole]],
   game: [["graphics", "Graphics"], ["performance", "Performance"], ["controls", "Controls"],
          ["bt3display", "3.0 display"], ["bt3controls", "3.0 controls"]],
   cab: [["pc", "This PC"], ["displays", "Screens"], ["cabcontrols", "Cockpit controls"], ["mfds", "MFD boards"],
@@ -36,7 +36,7 @@ const MENUS = {
 };
 // Pages that keep their own settings (saved as they change, or with their own
 // buttons): the footer's Save and Revert are not for them.
-const OWN_SAVE = new Set(["home", "launch", "bt3", "pods", "bt3display", "bt3controls", "pilots", "leaderboards"]);
+const OWN_SAVE = new Set(["home", "launch", "match", "bt3", "pods", "bt3display", "bt3controls", "pilots", "leaderboards"]);
 const menuOf = page => Object.keys(MENUS).find(m => MENUS[m].some(t => t[0] === page));
 function renderTabs(page) {
   const menu = menuOf(page), tabs = MENUS[menu].filter(t => !t[2] || t[2]());
