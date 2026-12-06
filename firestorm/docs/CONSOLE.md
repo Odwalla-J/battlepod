@@ -38,8 +38,8 @@ with the console). `[launcher] match_window = 0` in `launcher.ini` turns this of
 
 ### Editions
 
-Firestorm stays as it shipped: its console is the stock screen (no match window; the shim's
-`fill_console` slots as before), and `[d3d11]` in its `shim.ini` is `enable=0 radar=0`. The Direct3D 11
+Firestorm stays as it shipped, widescreen aside: its console is the stock screen (no match window
+of its own; the shim's `fill_console` slots as before - the Match tab still drives it if chosen), and `[d3d11]` in its `shim.ini` is `enable=0 radar=0`. The Direct3D 11
 renderer, HD textures, lighting and the new radar are Ultimate's: each edition keeps its own `[d3d11]`
 section (the launcher copies the other settings from Firestorm's, never that one). The shim's console
 hook is only put in when a match command arrives, so Firestorm's console code is untouched unless the
@@ -47,8 +47,8 @@ Match tab is used on it.
 
 Ultimate runs from its own folder (`game-combined`). Each start from Play makes that folder's shim
 (`ddraw.dll`) Firestorm's - the installed one - setting the old one aside as
-`ddraw.dll.before-sync-DATE`, and links its `d3d11` folder (HD textures, detail, grass, water) to
-Firestorm's. A console whose shim has no match API (older than 6 December) gets a message on the
+`ddraw.dll.before-sync-DATE`, and its `d3d11` folder (HD textures, detail, grass, water) is its own -
+Firestorm has none. A console whose shim has no match API (older than 6 December) gets a message on the
 page that says so, instead of "Connecting to the console...".
 
 ## How it works

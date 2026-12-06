@@ -737,7 +737,7 @@ EDITIONS = {"firestorm": "BattleTech: Firestorm", "ultimate": "BattleTech: Ultim
 # shim.ini sections each edition keeps for itself (not copied from Firestorm's): the Direct3D 11
 # renderer - HD textures, lighting, shadows, the new radar - is Ultimate's; Firestorm stays as it shipped.
 EDITION_SECTIONS = ("d3d11",)
-SHARED_DIRS = ("profiles", "mw4files", "reports", "stats", "d3d11")    # (d3d11: the renderer's HD textures, detail, grass, water)
+SHARED_DIRS = ("profiles", "mw4files", "reports", "stats")    # (d3d11 - HD textures, detail, grass, water - is Ultimate's own)
 
 
 # ------------------------------------------------------------ the launcher
@@ -1001,8 +1001,8 @@ class Launcher:
         Ultimate's: the settings files (*.ini) copied from Firestorm's (its
         ctcl.ini starting the pod from Ultimate's folder), the shim (ddraw.dll)
         too - the one there set aside as ddraw.dll.before-sync-DATE - and its
-        profiles, mw4files, reports, stats and d3d11 folders made links to
-        Firestorm's - a folder already there is kept beside it as
+        profiles, mw4files, reports and stats folders made links to
+        Firestorm's (its d3d11 folder is its own) - a folder already there is kept beside it as
         NAME.before-ultimate.
         Returns an error, or ""."""
         if edition == "firestorm":
