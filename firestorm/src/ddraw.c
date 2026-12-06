@@ -3853,6 +3853,7 @@ static void ctl_poll(void)
 			Sleep(600);
 			say("mlrcap: in 0.4 s %ld DrawShape calls, %ld MLR sorted draws", (long)g_cap_ds, (long)g_cap_sd);
 		}
+		else if (!strncmp(buf, "r11 ", 4)) r11_ctl(buf + 4);
 		else if (!strncmp(buf, "where", 5)) {	/* the camera: place, heading (degrees, 0 = +z, 90 = +x); the nearest water seen */
 			const float *c = r11_view();
 			if (!c) rio_tell("where none");

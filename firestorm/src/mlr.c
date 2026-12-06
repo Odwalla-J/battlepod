@@ -177,7 +177,7 @@ static int mlr_shape_prims(void *shape, void ***prims)
  * vtables met in live shapes (memory freed and reused fails that). */
 #define MLR_KEEP 1024
 #define MLR_KEEP_FRAMES 90
-static struct { void *shape; float m[12]; DWORD frame; } g_mlr_keep[MLR_KEEP];
+static struct { void *shape; float m[12]; DWORD frame; const void *clipper; } g_mlr_keep[MLR_KEEP];
 static int g_mlr_nkeep, g_mlr_keep_on;
 static DWORD g_mlr_frameno;
 static DWORD g_mlr_pvt[16];			/* primitive vtables met */
@@ -205,11 +205,21 @@ static void mlr_keep_frame(void)
 			vt = *(const DWORD *)prims[k];
 			if (!mlr_pvt_known(vt)) g_mlr_pvt[g_mlr_npvt++] = vt;
 		}
+		{	/* one at its view's camera (the sky box, the cockpit shell) is never kept: drawn again
+			 * from where the camera was, the sky box's 500 m walls cast over everything - a great
+			 * dark square that came and went as the 'Mech turned (5 December) */
+			const float *cc = g_mlr_shapes[i].clipper, *M = g_mlr_shapes[i].m;
+			if (cc && mlr_readable(cc, 0x74)) {
+				float dx = M[3] - cc[20], dy = M[7] - cc[24], dz = M[11] - cc[28];
+				if (dx * dx + dy * dy + dz * dz < 4.0f) continue;
+			}
+		}
 		for (k = 0; k < g_mlr_nkeep && g_mlr_keep[k].shape != g_mlr_shapes[i].shape; k++) ;
 		if (k == g_mlr_nkeep) { if (g_mlr_nkeep == MLR_KEEP) continue; g_mlr_nkeep++; }
 		g_mlr_keep[k].shape = g_mlr_shapes[i].shape;
 		memcpy(g_mlr_keep[k].m, g_mlr_shapes[i].m, 48);
 		g_mlr_keep[k].frame = g_mlr_frameno;
+		g_mlr_keep[k].clipper = g_mlr_shapes[i].clipper;
 	}
 	for (k = 0; k < g_mlr_nkeep; )
 		if (g_mlr_frameno - g_mlr_keep[k].frame > MLR_KEEP_FRAMES) g_mlr_keep[k] = g_mlr_keep[--g_mlr_nkeep];

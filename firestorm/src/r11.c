@@ -116,7 +116,7 @@ static struct {
 	ID3D11PixelShader *ps_bright, *ps_blur_h, *ps_blur_v;
 	float bloom, bloom_thr;
 	/* sun shadows: MLR's sun (an MLRInfiniteLight, found by its vtable) and the camera */
-	int sun_on;
+	int sun_on, sh_water;
 	float sun_strength, sun_len, sun_thick, sun_flip, sun_flipz;
 	DWORD *sun_obj;			/* the light, once found */
 	char *sun_scan;			/* the scan's place in memory; NULL when done */
@@ -2310,6 +2310,28 @@ static int r11_sun_view(float *out)
 	return 1;
 }
 
+#define MLR_WATER_VT 0x6F791C		/* the class of MLR's flat meshes: water (Jungle's pond, the lakes) */
+
+/* The control port's "r11 NAME VALUE" (research, same-moment comparisons): sun 0/1 (sun shadows),
+ * strength F (how dark), ssao 0/1, debug N (ssao_debug's views), shadows 0/1 (MLR's casters). */
+static int g_r11_dbg = -1, g_r11_allviews, g_r11_watercasts;
+static void r11_ctl(const char *s)
+{
+	char name[32];
+	float v;
+	if (sscanf(s, "%31s %f", name, &v) != 2) return;
+	if (!strcmp(name, "sun")) R.sun_on = v != 0;
+	else if (!strcmp(name, "strength")) R.sun_strength = v;
+	else if (!strcmp(name, "ssao")) R.ssao = v != 0;
+	else if (!strcmp(name, "debug")) g_r11_dbg = (int)v;
+	else if (!strcmp(name, "shadows")) R.mlr_shadows = v != 0;
+	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
+	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
+	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 3) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's */	/* every view's shapes cast, as before 5 December */
+	else { say("r11: no setting %s", name); return; }
+	say("r11: %s = %g", name, v);
+}
+
 /* The shadow map from MLR's meshes: every triangle of every shape drawn this
  * frame, shape -> world -> camera (view) -> the map, on the CPU; drawn
  * depth-only. The shadow pass's state is set. 1 if drawn. */
@@ -2322,6 +2344,17 @@ static UINT r11_mlr_shadow_shape(void *shape, const float *M, const float *c, co
 			const BYTE *ix;
 			int nv, ni, e;
 			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
+			if (!g_r11_watercasts && *(const DWORD *)prims[k] == MLR_WATER_VT) {	/* water (flat) casts no shadow: */
+				float y0 = 0, y1 = 0;				/* a pond's sheet lay as a great dark square */
+				int e;
+				for (e = 0; e < nv; e++) {
+					const float *P = pv + e * 3;
+					float y = M[4] * P[0] + M[5] * P[1] + M[6] * P[2];
+					if (!e || y < y0) y0 = y;
+					if (!e || y > y1) y1 = y;
+				}
+				if (y1 - y0 < 0.3f) { R.sh_water++; continue; }
+			}
 			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
 				float q[3][4];
 				for (e = 0; e < 3; e++) {
@@ -2349,6 +2382,19 @@ static UINT r11_mlr_shadow_shape(void *shape, const float *M, const float *c, co
 	return n;
 }
 
+/* A shape of the main view's own, not at the camera: what the scene is drawn from, and casts its
+ * shadows. Another view's - the target display's 'Mech - has its own camera (its clipper's at
+ * +0x44). One at the camera is the sky box (1 km across, 500 m up) or the pilot's cockpit shell:
+ * until 5 December their shapes cast (only vertices within 3 m of the eye were left out), and the
+ * sky box's walls darkened great squares of the ground, coming and going as the 'Mech turned. */
+static int r11_main_view_shape(const float *M, const float *cc, const float *c)
+{
+	float dx = M[3] - c[3], dy = M[7] - c[7], dz = M[11] - c[11];
+	if (g_r11_allviews) return 1;
+	if (dx * dx + dy * dy + dz * dz < 4.0f) return 0;
+	return cc && mlr_readable(cc, 0x74) && fabsf(cc[20] - c[3]) <= 0.5f && fabsf(cc[24] - c[7]) <= 0.5f && fabsf(cc[28] - c[11]) <= 0.5f;
+}
+
 static int r11_mlr_shadow(const float *rows)
 {
 	const float *c;
@@ -2362,12 +2408,15 @@ static int r11_mlr_shadow(const float *rows)
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
 	out = m.pData;
 	mlr_regions_forget();				/* (the frame's shapes, read again at its end: some may be gone) */
+	R.sh_water = 0;
 	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++)
-		n = r11_mlr_shadow_shape(g_mlr_shapes[i].shape, g_mlr_shapes[i].m, c, rows, out, n, max);
+		if (r11_main_view_shape(g_mlr_shapes[i].m, g_mlr_shapes[i].clipper, c))
+			n = r11_mlr_shadow_shape(g_mlr_shapes[i].shape, g_mlr_shapes[i].m, c, rows, out, n, max);
 	for (i = 0; g_mlr_keep_on && i < g_mlr_nkeep && n + 3 <= max; i++) {	/* out of view lately: casters still */
 		const float *M = g_mlr_keep[i].m;
 		float dx = M[3] - c[3], dy = M[7] - c[7], dz = M[11] - c[11];
 		if (dx * dx + dy * dy + dz * dz > (R.smap_range + 200.0f) * (R.smap_range + 200.0f)) continue;
+		if (!r11_main_view_shape(M, g_mlr_keep[i].clipper, c)) continue;
 		for (j = 0; j < g_mlr_nshapes && g_mlr_shapes[j].shape != g_mlr_keep[i].shape; j++) ;
 		if (j < g_mlr_nshapes) continue;
 		g_mlr_fresh = 1;
@@ -2378,7 +2427,8 @@ static int r11_mlr_shadow(const float *rows)
 	R.mlr_tris = n / 3;
 	if (GetTickCount() - told > 10000) {
 		told = GetTickCount();
-		say("mlr: the shadow map from %d shapes and %d kept ones (of %d), %u triangles", g_mlr_nshapes, kept, g_mlr_nkeep, n / 3);
+		say("mlr: the shadow map from %d shapes and %d kept ones (of %d), %u triangles; %d water pieces left out",
+		    g_mlr_nshapes, kept, g_mlr_nkeep, n / 3, R.sh_water);
 	}
 	if (!n) return 0;
 	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
@@ -3029,9 +3079,9 @@ draw:
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &bbv, R.mlr_dsv);
 	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
 	ID3D11DeviceContext_RSSetState(R.ctx, R.rs_mlr);
-	if (R.mlr_replace == 2 && !gbuffer) {		/* compare: ours on the left half only */
+	if (R.mlr_replace >= 2 && !gbuffer) {		/* compare: ours on the left half only (3: nowhere - the game's own, whole) */
 		static ID3D11RasterizerState *half;
-		D3D11_RECT sc = { 0, 0, R.w / 2, R.h };
+		D3D11_RECT sc = { 0, 0, R.mlr_replace == 3 ? 0 : R.w / 2, R.h };
 		if (!half) {
 			D3D11_RASTERIZER_DESC rd;
 			memset(&rd, 0, sizeof rd);
@@ -3183,7 +3233,7 @@ static int r11_present(struct dev *d)
 		cp[8] = R.ao_radius; cp[9] = R.ao_strength; cp[10] = R.ssao ? 1.0f : 0.0f; cp[11] = R.sharpen;
 		cp[19] = 0;
 		cp[12] = (float)(R.frame & 255);
-		cp[13] = (float)cfg_int("d3d11", "ssao_debug", 0);
+		cp[13] = (float)(g_r11_dbg >= 0 ? g_r11_dbg : cfg_int("d3d11", "ssao_debug", 0));
 		cp[14] = R.bloom;
 		cp[15] = R.bloom_thr;
 		r11_sun_scan();
@@ -3265,7 +3315,7 @@ static int r11_present(struct dev *d)
 	if (R.ibpos > R11_IB_BYTES / 2) R.ibpos = R11_IB_BYTES;
 	R.fresh = 1;			/* a start from the top here is not a wrap within a frame */
 	ID3D11RenderTargetView_Release(bbv);
-	if (R.mlr_draw && ((!R.mlr_gbuffer && !R.mlr_replace) || R.mlr_replace == 2)) r11_mlr_draw(bbv, 0);
+	if (R.mlr_draw && ((!R.mlr_gbuffer && !R.mlr_replace) || R.mlr_replace >= 2)) r11_mlr_draw(bbv, 0);
 	if (R.mlr_debug) { mlr_dump_once(); mlr_dump_detail(); r11_mlr_debug(bbv); }
 	if (g_mlr_nflight > 2) {		/* research: the frame's other lights (not ambient, sun) */
 		static DWORD told;
