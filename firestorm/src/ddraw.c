@@ -2741,7 +2741,8 @@ static void *g_cam_obj;			/* the main view's camera (for d3d11's camera dump) */
  * that far - MLR then sends the terrain and objects out to it. Its fog is stretched to match by
  * [d3d11] fog_scale (r11.c). */
 static float g_far_want = -1, g_far_now;	/* far_clip; the far clip in use (adaptive), 0 till the first */
-static struct { void *cam; float n, f_game, fov, h2w; int ok; } g_persp;	/* the cockpit camera's last SetPerspective */
+static struct { void *cam; float n, f_game, fov, h2w; int ok; DWORD vt; } g_persp;	/* the cockpit camera's last SetPerspective */
+static unsigned long r11_frames(void);	/* (r11.c) main-view frames drawn so far */
 
 static float far_clip_for(DWORD from, float f)
 {
@@ -2770,6 +2771,16 @@ static void far_adapt(double frame_ms)
 	double fps;
 	if (on < 0) on = cfg_int("d3d11", "far_clip_adaptive", 1);
 	if (!on || !g_persp.ok || g_far_want <= g_persp.f_game || frame_ms <= 0 || frame_ms > 500) return;
+	{	/* only while the mission's view is being drawn: after it the camera is freed (a set on it faulted,
+		 * the mission over, 6 December) - forgotten till the next mission sets one up */
+		static unsigned long last;
+		unsigned long now = r11_frames();
+		MEMORY_BASIC_INFORMATION mi;
+		if (now == last && n > 30) { g_persp.ok = 0; sum = 0; n = 0; return; }
+		last = now;
+		if (!VirtualQuery(g_persp.cam, &mi, sizeof mi) || mi.State != MEM_COMMIT || (mi.Protect & (PAGE_NOACCESS | PAGE_GUARD))
+		    || *(const DWORD *)g_persp.cam != g_persp.vt) { g_persp.ok = 0; return; }
+	}
 	sum += frame_ms; n++;
 	if (frame_ms > worst) worst = frame_ms;
 	if (sum < 1000) return;
@@ -2823,14 +2834,14 @@ static void __fastcall h_SetPerspective(void *cam, void *edx, float n, float f, 
 		    nf * 57.29578f, *fov * 57.29578f);
 		if (from == 0x514710 || from == 0x57AE86) {
 			g_cam_fov = nf; g_cam_obj = cam;
-			g_persp.cam = cam; g_persp.n = n; g_persp.fov = nf; g_persp.h2w = want; g_persp.ok = 1;
+			g_persp.cam = cam; g_persp.n = n; g_persp.fov = nf; g_persp.h2w = want; g_persp.ok = 1; g_persp.vt = *(const DWORD *)cam;
 		}
 		((SetPersp_t)SET_PERSPECTIVE)(cam, 0, n, f, &nf, want);
 		return;
 	}
 	if (fov && from == 0x514710 && fabsf(h2w - 0.75f) < 0.001f) {
 		g_cam_fov = *fov; g_cam_obj = cam;
-		g_persp.cam = cam; g_persp.n = n; g_persp.fov = *fov; g_persp.h2w = h2w; g_persp.ok = 1;
+		g_persp.cam = cam; g_persp.n = n; g_persp.fov = *fov; g_persp.h2w = h2w; g_persp.ok = 1; g_persp.vt = *(const DWORD *)cam;
 	}
 	((SetPersp_t)SET_PERSPECTIVE)(cam, 0, n, f, fov, h2w);
 }

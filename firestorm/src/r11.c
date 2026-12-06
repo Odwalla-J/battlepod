@@ -588,9 +588,10 @@ static const char R11_HLSL[] =
 "    }\n"
 "    float3 r0 = dc_ref[g0].rgb, r1 = dc_ref[g1].rgb, dr = r0 - r1;\n"
 "    float t = saturate(dot(base - r1, dr) / max(dot(dr, dr), 1e-4));\n"	/* where the map's colour lies between the two */
+"    float conf = saturate(1.5 - length(base - (r1 + dr * t)) / 0.06);\n"	/* only where the colour lies on the line between the two (Hotplate's red rock does not: it was pushed to other colours) */
 "    float2 m = i.t * dc_run.xy;\n"							/* metres */
 "    float nz = vnoise(m / 2.2) * 0.65 + vnoise(m / 0.7) * 0.35 - 0.5;\n"	/* ragged edges, about a metre */
-"    float ks = abs(dc_up.w) * saturate(fade / max(dc_par.x, 1e-3));\n"
+"    float ks = abs(dc_up.w) * saturate(fade / max(dc_par.x, 1e-3)) * conf;\n"
 "    float e = 0.5 / (1 + 6 * ks);\n"
 "    float t2 = smoothstep(0.5 - e, 0.5 + e, t + nz * 0.45 * saturate(ks));\n"
 "    base = max(base + dr * (t2 - t) * saturate(ks), 0);\n"
@@ -2379,6 +2380,8 @@ static int r11_sun_view(float *out)
 				    out[0], out[1], out[2], c[2], c[6], c[10]);
 	return 1;
 }
+
+static unsigned long r11_frames(void) { return R.frame; }	/* (for ddraw.c's view distance) */
 
 #define MLR_WATER_VT 0x6F791C		/* the class of MLR's flat meshes: water (Jungle's pond, the lakes) */
 
