@@ -503,8 +503,23 @@ def game_teslas(ctcl):
     return out
 
 
-def processes():
-    """The centre's programs that are running, with their command lines."""
+_procs = {"at": 0.0, "list": []}
+_procs_lock = threading.Lock()
+
+
+def processes(fresh=False):
+    """The centre's programs that are running, with their command lines - asked of Windows at most every
+    1.5 s (each asking starts PowerShell for a third of a second, and several pollers ask while the
+    game runs on the same PC)."""
+    with _procs_lock:
+        if not fresh and time.time() - _procs["at"] < 1.5:
+            return [dict(p) for p in _procs["list"]]
+        out = _processes()
+        _procs["at"], _procs["list"] = time.time(), out
+        return [dict(p) for p in out]
+
+
+def _processes():
     ps = ("Get-CimInstance Win32_Process -Filter \"Name='MW4.exe' or Name='Launcher.exe' or "
           "Name='mw4print.exe' or ((Name='python.exe' or Name='pythonw.exe') and CommandLine like '%bridge.py%')\" | Select-Object ProcessId,Name,CommandLine | "
           "ConvertTo-Json -Compress")
@@ -1296,7 +1311,7 @@ class Launcher:
         # a running pod leaves the pod alone.
         roles = {"pod": ("pod", "pod launcher", "MFD bridge"), "console": ("console", "report printer")}.get(
             what, ("pod", "pod launcher", "MFD bridge", "console", "report printer", "camera", "game"))
-        old = [p["pid"] for p in processes() if p["role"] in roles]
+        old = [p["pid"] for p in processes(fresh=True) if p["role"] in roles]
         if old:
             subprocess.run(["taskkill", "/F"] + sum([["/PID", str(p)] for p in old], []),
                            capture_output=True, creationflags=0x08000000)
