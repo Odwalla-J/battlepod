@@ -172,7 +172,8 @@ static struct {
 	ID3D11Buffer *cbf;		/* its fog: colour; a, b (fog = a + b * distance), on */
 	double fs[5];			/* the fog's fit this frame: n, sum z, sum f, sum zz, sum zf */
 	float fog_a, fog_b;
-	int ground_fog;			/* [d3d11] ground_fog: the game's own fog where the ground is (r11_fog_*) */
+	int ground_fog;
+	float layer_bias;		/* [d3d11] layer_bias, per mille of the distance (r11_update_consts) */			/* [d3d11] ground_fog: the game's own fog where the ground is (r11_fog_*) */
 	ID3D11Texture2D *fg_tex; ID3D11ShaderResourceView *fg_srv; ID3D11SamplerState *fg_smp;
 	int mlr_n[4], mlr_t[4];		/* MLR's draws this frame: [0] opaque, [1] blended, [2] no z-write, [3] not MLR's */		/* [d3d11] mlr_gbuffer: exact normals and distances for the passes */
 	ID3D11Texture2D *gb;
@@ -242,7 +243,7 @@ static const char R11_HLSL[] =
 "  float rhw = i.p.w > 1e-9 ? i.p.w : 1e-9;\n"
 "  float w = 1.0 / rhw;\n"
 "  float2 n = float2((i.p.x + vp.z) * vp.x - 1.0, (i.p.y + vp.w) * vp.y + 1.0);\n"
-"  o.p = float4(n * w, saturate(i.p.z) * w, w);\n"
+"  o.p = float4(n * w, max(saturate(i.p.z) - asfloat(misc2.z) * rhw, 0) * w, w);\n"
 "  o.d = i.d; o.s = i.s; o.t = i.t; o.fd = i.d; o.fs = i.s;\n"
 "  o.vw = i.p.w > 0.9999 && misc2.y == 0 ? 0.0 : w;\n"	/* rhw 1: the HUD and the rest of the 2D */
 "  o.vv = wa.w > 0.5 ? float3(n.x / we.x * w, n.y / we.y * w, w) : 0;\n"	/* water: its place in view space */
@@ -1298,6 +1299,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.shadow_relight = cfg_int("d3d11", "shadow_relight", 1);
 			R.shadowlight_turn = cfg_int("d3d11", "shadowlight_turn", 1);
 			R.ground_fog = cfg_int("d3d11", "ground_fog", 1);
+			R.layer_bias = cfg_int("d3d11", "layer_bias", 10) / 1000.0f;
 			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
 			if (!(R.fog_scale >= 0.25f && R.fog_scale <= 10.0f)) R.fog_scale = 1.0f;
@@ -1801,6 +1803,12 @@ static int r11_prepare(void)
 	c->misc[3] = R.rs[D3DRENDERSTATE_SHADEMODE] == D3DSHADE_FLAT;
 	c->misc2[0] = R.rs[D3DRENDERSTATE_SPECULARENABLE] != 0;
 	c->misc2[1] = g_mlr_drawing;	/* MLR's: a vertex at rhw 1 is on its near plane (1 m), not the HUD */
+	{	/* [d3d11] layer_bias: MLR's blended, not depth-writing layers (the ground's, Grassland's lighter
+		 * grey-blue one) pulled towards the camera by this share of their distance - drawn LESSEQUAL over
+		 * our ground, which lies at the same distance give or take its rounding, most of them failed */
+		float b = g_mlr_drawing && R.mlr_replace == 1 && !R.rs[D3DRENDERSTATE_ZWRITEENABLE] && R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] ? R.layer_bias : 0.0f;
+		memcpy(&c->misc2[2], &b, 4);
+	}
 	if (R.wnow) {
 		struct r11_tex *wt = r11_texture(R.tex[0]);
 		DWORD fc2 = R.rs[D3DRENDERSTATE_FOGCOLOR];
@@ -2577,6 +2585,9 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "shadows")) R.mlr_shadows = v != 0;
 	else if (!strcmp(name, "terrainfine")) R.terrain_fine = v != 0;
 	else if (!strcmp(name, "groundfog")) R.ground_fog = v != 0;
+	else if (!strcmp(name, "detail") && v >= 0) R.det_strength = v / 100.0f;	/* ground_detail, percent */
+	else if (!strcmp(name, "groundlight")) R.ground_light = v != 0;
+	else if (!strcmp(name, "layerbias") && v >= 0) R.layer_bias = v / 1000.0f;
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
 	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 3) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's */	/* every view's shapes cast, as before 5 December */
