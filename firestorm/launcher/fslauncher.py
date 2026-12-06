@@ -734,6 +734,9 @@ def overlaps(a, b):
 # its pilots, match records, reports and stats folders are links to
 # Firestorm's, so careers and leaderboards cover both.
 EDITIONS = {"firestorm": "BattleTech: Firestorm", "ultimate": "BattleTech: Ultimate"}
+# shim.ini sections each edition keeps for itself (not copied from Firestorm's): the Direct3D 11
+# renderer - HD textures, lighting, shadows, the new radar - is Ultimate's; Firestorm stays as it shipped.
+EDITION_SECTIONS = ("d3d11",)
 SHARED_DIRS = ("profiles", "mw4files", "reports", "stats", "d3d11")    # (d3d11: the renderer's HD textures, detail, grass, water)
 
 
@@ -1019,6 +1022,8 @@ class Launcher:
                     new = folder.encode("latin-1")
                     data = re.sub(re.escape(self.game.encode("latin-1")), lambda m: new, data, flags=re.IGNORECASE)
                 dst = os.path.join(folder, name)
+                if name.lower() == "shim.ini":     # the renderer's settings are the edition's own
+                    data = self.keep_sections(data, dst, EDITION_SECTIONS)
                 try:
                     with open(dst, "rb") as f:
                         if f.read() == data:
@@ -1050,6 +1055,30 @@ class Launcher:
             if r.returncode:
                 return "Could not link %s to %s: %s" % (dst, src, (r.stderr or r.stdout).strip())
         return ""
+
+    @staticmethod
+    def keep_sections(data, dst, sections):
+        """DATA (an ini file's bytes) with the SECTIONS as they are in the file DST - each replaced, or
+        added at the end; one DST does not have is left out of DATA."""
+        try:
+            with open(dst, "rb") as f:
+                old = f.read()
+        except OSError:
+            old = b""
+
+        def section(text, name):
+            return re.search(rb"(?im)^\[" + re.escape(name.encode()) + rb"\][^\n]*\n(?:(?!\[)[^\n]*(?:\n|$))*", text)
+        nl = b"\r\n" if b"\r\n" in data else b"\n"
+        for name in sections:
+            mine, theirs = section(data, name), section(old, name)
+            body = theirs.group(0) if theirs else b""
+            if body and not body.endswith(b"\n"):
+                body += nl
+            if mine:
+                data = data[:mine.start()] + body + data[mine.end():]
+            elif body:
+                data = data.rstrip(b"\r\n") + nl + nl + body
+        return data
 
     def sync_shim(self, folder):
         """The edition's ddraw.dll made Firestorm's, which is the one installed and qualified (Ultimate's
@@ -1374,12 +1403,15 @@ class Launcher:
                 self.sync_teslas()
                 if not self.teslas_ready():
                     return
-                # the match console does the slots itself: the shim's clicks filling the console's screen
-                # (fill_console) would only take the front from it
-                shim = self.ini("shim.ini")
-                shim.set("profiles", "fill_console", "0" if me.get("launcher", "match_window", "1") != "0" else None)
-                shim.save()
                 self.prepare_edition(self.edition)  # the pod list just synced, into this edition's folder
+                # Ultimate's match console does the slots itself: the shim's clicks filling the console's
+                # screen (fill_console) would only take the front from it. Firestorm keeps its own console.
+                for ed in EDITIONS:
+                    if ed != "firestorm" and not self.edition_available(ed):
+                        continue
+                    shim = Ini(os.path.join(self.edition_folder(ed), "shim.ini"))
+                    shim.set("profiles", "fill_console", "0" if self.uses_match_window(ed) else None)
+                    shim.save()
                 self.pods_firestorm(True, wait=True)
                 if me.get("launcher", "start_printer", "1") == "1":
                     run([fsrun, "-exe", "mw4print.exe"], minimised=True)
@@ -1749,10 +1781,16 @@ class Launcher:
     def console_running(self):
         return bool(self.console_pid and process_alive(self.console_pid))
 
+    def uses_match_window(self, edition=None):
+        """The new match console replaces the stock one's screen in Ultimate only ([launcher] match_window,
+        default on): Firestorm stays as it shipped."""
+        return (edition or self.edition) == "ultimate" and \
+            self.ini("launcher.ini").get("launcher", "match_window", "1") != "0"
+
     def match_window(self, force=False):
         """The match console's window: brought forward if it is open, else opened - when the console
         starts ([launcher] match_window, default on) or when asked (force)."""
-        if not force and self.ini("launcher.ini").get("launcher", "match_window", "1") == "0":
+        if not force and not self.uses_match_window():
             return {"opened": False}
         hw, _ = window_titled(MATCH_TITLE)
         if hw:

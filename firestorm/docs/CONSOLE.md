@@ -26,7 +26,7 @@ The page remembers the mode, map, conditions and bots between visits.
 
 ### Its own window
 
-When the console starts, the launcher opens the match console full screen in a window of its own
+In **BattleTech: Ultimate**, when the console starts, the launcher opens the match console full screen in a window of its own
 (`match.html`, an Edge app window; the Match tab's **Open full screen** opens it too, and it closes
 with the console). `[launcher] match_window = 0` in `launcher.ini` turns this off.
 
@@ -37,6 +37,13 @@ with the console). `[launcher] match_window = 0` in `launcher.ini` turns this of
 - **A console PC of its own:** the window just stays up, with the time left and End mission.
 
 ### Editions
+
+Firestorm stays as it shipped: its console is the stock screen (no match window; the shim's
+`fill_console` slots as before), and `[d3d11]` in its `shim.ini` is `enable=0 radar=0`. The Direct3D 11
+renderer, HD textures, lighting and the new radar are Ultimate's: each edition keeps its own `[d3d11]`
+section (the launcher copies the other settings from Firestorm's, never that one). The shim's console
+hook is only put in when a match command arrives, so Firestorm's console code is untouched unless the
+Match tab is used on it.
 
 Ultimate runs from its own folder (`game-combined`). Each start from Play makes that folder's shim
 (`ddraw.dll`) Firestorm's - the installed one - setting the old one aside as
