@@ -2406,6 +2406,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "relight")) R.shadow_relight = v != 0;
 	else if (!strcmp(name, "sunturn")) R.shadowlight_turn = v != 0;	/* the game's unlit primitives drawn white (0: lit, as before) */	/* ground_sharpen, percent (< 0: the right half only) */
 	else if (!strcmp(name, "shadows")) R.mlr_shadows = v != 0;
+	else if (!strcmp(name, "terrainfine")) R.terrain_fine = v != 0;
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
 	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 3) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's */	/* every view's shapes cast, as before 5 December */
