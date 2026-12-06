@@ -657,6 +657,13 @@ def main_window(pid):
     return best[0], best[1]
 
 
+def fg_pid():
+    """The process whose window is in front."""
+    p = wintypes.DWORD()
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.windll.user32.GetForegroundWindow(), ctypes.byref(p))
+    return p.value
+
+
 def topmost(hw):
     return bool(ctypes.windll.user32.GetWindowLongW(hw, -20) & 0x8)   # GWL_EXSTYLE, WS_EX_TOPMOST
 
@@ -736,6 +743,8 @@ class Launcher:
         self.mfd_tester = None
         self.mfd_flasher = None
         self.url = None                 # this launcher's page
+        self.match_proc = None          # the match console's window (match.html)
+        self.match_over = False         # its match over: the pod no longer brought forward
         self.agent = None               # podagent.PodAgent: a pod run from the console
         self.pods = None                # podagent.PodDirectory: the console's pods
         self.window = None              # the Edge window this launcher opened
@@ -1316,6 +1325,11 @@ class Launcher:
                 self.sync_teslas()
                 if not self.teslas_ready():
                     return
+                # the match console does the slots itself: the shim's clicks filling the console's screen
+                # (fill_console) would only take the front from it
+                shim = self.ini("shim.ini")
+                shim.set("profiles", "fill_console", "0" if me.get("launcher", "match_window", "1") != "0" else None)
+                shim.save()
                 self.prepare_edition(self.edition)  # the pod list just synced, into this edition's folder
                 self.pods_firestorm(True, wait=True)
                 if me.get("launcher", "start_printer", "1") == "1":
@@ -1686,6 +1700,25 @@ class Launcher:
     def console_running(self):
         return bool(self.console_pid and process_alive(self.console_pid))
 
+    def match_window(self, force=False):
+        """The match console's window: brought forward if it is open, else opened - when the console
+        starts ([launcher] match_window, default on) or when asked (force)."""
+        if not force and self.ini("launcher.ini").get("launcher", "match_window", "1") == "0":
+            return {"opened": False}
+        hw, _ = window_titled(MATCH_TITLE)
+        if hw:
+            window_in_front(hw)
+            return {"opened": False, "forward": True}
+        if not self.url:
+            return {"opened": False}
+        self.match_proc = open_match_window(self.url + "match.html")
+        return {"opened": True}
+
+    def match_window_close(self):
+        hw, _ = window_titled(MATCH_TITLE)
+        if hw:
+            ctypes.windll.user32.PostMessageW(hw, 0x0010, 0, 0)     # WM_CLOSE
+
     def console_watch(self):
         """Find the console's MW4 once it is up; when it ends - however - the
         report printer goes too, and the launcher's window comes forward."""
@@ -1699,6 +1732,8 @@ class Launcher:
                 self.pods_firestorm(False)
             return
         self.console_pid = pid
+        if self.role() != "pod":
+            self.match_window()                 # the operator's match console, full screen
         threading.Thread(target=self.console_over_pod, args=(pid,), daemon=True).start()
         wait_process(pid)
         if self.console_pid != pid:
@@ -1706,6 +1741,7 @@ class Launcher:
         self.console_pid = None
         subprocess.run(["taskkill", "/F", "/IM", "mw4print.exe"], capture_output=True, creationflags=0x08000000)
         self.message = "The console is closed. The pods leave Firestorm and show Ready."
+        self.match_window_close()
         bring_forward("BattleTech Launcher")
         self.pods_firestorm(False)
 
@@ -1728,7 +1764,9 @@ class Launcher:
             pos = os.path.getsize(log)
         except OSError:
             pos = 0
-        state, shown, down = "setup", None, False
+        state, shown, down, front = "setup", None, False, None
+        asked, seen_live, reclaim = 0, False, 0  # (the match console's match: asked the console when; seen in one;
+                                                 # its window kept in front until)
         pod_pid, looked = None, 0
         while process_alive(pid) and self.console_pid == pid:
             try:
@@ -1749,9 +1787,30 @@ class Launcher:
                 pod_pid = next((p["pid"] for p in processes() if p["role"] == "pod"), None)
                 shown = None
             con, con_rect = main_window(pid)
+            mwin, mrect = window_titled(MATCH_TITLE)
+            if mwin:                                    # the match console (match.html) stands in for the console's screen
+                con, con_rect = mwin, mrect
             pod, pod_rect = main_window(pod_pid) if pod_pid else (None, None)
+            if mwin:
+                step = self.match.job.get("step")
+                if step == "running" and state != "match" and not self.match_over:
+                    state = "match"                     # launched from it: the pod comes forward
+                if step != "running":
+                    self.match_over = False
+                if state == "match" and time.time() - asked > 2:
+                    # the match over: no pod in one any more (the console says; the pod's log need not)
+                    asked = time.time()
+                    try:
+                        live = any(p.get("game_state") in (2, 3) for p in self.match.link.state().get("pod", []))
+                    except Exception:
+                        live = True
+                    if live:
+                        seen_live = True
+                    elif seen_live:
+                        state, seen_live, self.match_over = "setup", False, True
+                        reclaim = time.time() + 25     # the pod's screens change after a match, taking the front
             if con and pod and overlaps(con_rect, pod_rect):
-                if state == "loaded":
+                if state == "loaded" and not mwin:
                     now = clicked_in(con, self.LAUNCH_BUTTON) and ctypes.windll.user32.GetForegroundWindow() == con
                     if down and not now:                # released: LAUNCH pressed
                         state = "match"
@@ -1760,9 +1819,12 @@ class Launcher:
                     if shown != "match":
                         window_in_front(pod)
                         shown = "match"
-                elif shown != "setup" or topmost(pod):
-                    window_in_front(con, behind=pod)
-                    shown = "setup"
+                        print("windows: the pod in front (the match is on)")
+                elif shown != "setup" or topmost(pod) or front != con or (mwin and fg_pid() == pid) or                         (mwin and time.time() < reclaim and fg_pid() in (pid, pod_pid)):
+                    # (the console's own screen in front while the match console stands in for it: never wanted)
+                    window_in_front(con, behind=pod)    # (front: the match console's window may come after the console's)
+                    shown, front = "setup", con
+                    print("windows: the %s in front" % ("match console" if mwin else "console"))
             time.sleep(0.05 if state == "loaded" else 0.5)
 
     def console_stop(self):
@@ -2750,6 +2812,10 @@ def make_handler(app):
                         app.bridge_stop()
                         return self.send(200, {"ok": True, "message": "The battle is over: the pods show Ready."})
                     return self.send(404, {"error": "not found"})
+                elif self.path == "/api/match/window":
+                    out = app.match_window(force=True)
+                    out["ok"] = True
+                    return self.send(200, out)
                 elif self.path in ("/api/match/launch", "/api/match/end"):
                     try:
                         out = app.match.launch(body) if self.path.endswith("launch") else app.match.end()
@@ -2859,6 +2925,41 @@ def open_window(url, maximised):
     argv = [e, "--app=" + url, "--user-data-dir=" + profile, "--no-first-run", "--disable-features=Translate"]
     argv += ["--start-maximized"] if maximised else ["--window-size=1280,860"]
     return subprocess.Popen(argv)
+
+
+MATCH_TITLE = "BattleTech Match"         # match.html's <title>: how its window is found
+
+
+def open_match_window(url):
+    """The match console (match.html) in an Edge app window of its own, full screen."""
+    e = edge()
+    if not e:
+        import webbrowser
+        webbrowser.open(url)
+        return None
+    profile = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "FirestormLauncher", "match")
+    return subprocess.Popen([e, "--app=" + url, "--user-data-dir=" + profile, "--no-first-run",
+                             "--disable-features=Translate", "--start-fullscreen"])
+
+
+def window_titled(title):
+    """The first visible top-level window whose title starts so, and its rect: (None, None) if none."""
+    u = ctypes.windll.user32
+    proto = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    found = []
+
+    def cb(hw, lp):
+        n = u.GetWindowTextLengthW(hw)
+        if n and u.IsWindowVisible(hw):
+            b = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(hw, b, n + 1)
+            if b.value.startswith(title):
+                r = wintypes.RECT()
+                u.GetWindowRect(hw, ctypes.byref(r))
+                found.append((hw, (r.left, r.top, r.right, r.bottom)))
+        return True
+    u.EnumWindows(proto(cb), 0)
+    return found[0] if found else (None, None)
 
 
 class Server(ThreadingHTTPServer):

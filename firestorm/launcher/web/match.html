@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BattleTech Match</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="match.css">
+</head>
+<!-- The match console in a window of its own, full screen (the launcher opens it when the console
+     starts): the same screen as the launcher's Match tab (match.js). -->
+<body class="mx-window">
+<div class="hazard"></div>
+<header class="mx-top">
+  <div class="mx-brand">BattleTech <span>Match Console</span></div>
+  <div class="mx-clock" id="mx-clock"></div>
+</header>
+<main class="mx-main"><div id="mx-window-root"></div></main>
+<script>
+  // the clock, top right
+  (function tick() {
+    const d = new Date();
+    document.getElementById("mx-clock").textContent = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    setTimeout(tick, 10000 - d.getSeconds() % 10 * 1000);
+  })();
+</script>
+<script src="match.js"></script>
+</body>
+</html>

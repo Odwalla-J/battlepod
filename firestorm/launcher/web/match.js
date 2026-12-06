@@ -3,10 +3,73 @@
 // /api/match/end - launcher/console.py, which uses the console's own natives through the shim).
 "use strict";
 {   // (a block of its own: its names stay out of the other scripts' way)
+// Its own helpers: it runs in the launcher's Match tab (app.js loaded) and on its own, full screen, in
+// match.html - the match console's window.
+const $ = (sel, el = document) => el.querySelector(sel);
+const api = (path, body) => fetch(path, body === undefined ? {} : {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+}).then(r => r.json());
+const status = (t, bad) => typeof window.status === "function" ? window.status(t, bad) : mxNote(t);
+const STANDALONE = !!document.getElementById("mx-window-root");
+function mxNote(t) { const el = $("#mx-status"); if (el) el.textContent = t; }
+const MX_MARKUP = `
+      <div class="mx">
+        <div class="mx-col mx-roster card">
+          <div class="card-head"><h3>Pilots</h3><span class="hint" id="mx-rcount"></span></div>
+          <input id="mx-search" class="mx-search" placeholder="Find a pilot..." autocomplete="off">
+          <div id="mx-roster" class="mx-list"></div>
+          <p class="hint">Click a pilot to put them in the next free pod. Pilots and their 'Mechs come from the Mech Bay.</p>
+        </div>
+        <div class="mx-col mx-lineup card">
+          <div class="card-head"><h3>Line-up</h3><span class="mx-count" id="mx-count"></span></div>
+          <div id="mx-lines" class="mx-list"></div>
+          <div class="mx-botbar">
+            <select id="mx-skill" title="Bot skill"></select>
+            <button class="btn" id="mx-addbot" title="Add one bot with a random 'Mech">+ Bot</button>
+            <button class="btn" id="mx-fill" title="Fill the match with bots">Fill to</button>
+            <select id="mx-fillto" title="Players in the match"></select>
+            <button class="btn ghost" id="mx-clearbots">Clear bots</button>
+          </div>
+        </div>
+        <div class="mx-col mx-mission">
+          <div class="card">
+            <div class="card-head"><h3>Game mode</h3></div>
+            <div id="mx-modes" class="mx-modes"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Map</h3><span class="hint" id="mx-mapname"></span></div>
+            <div id="mx-maps" class="mx-maps"></div>
+          </div>
+          <div class="card mx-opts">
+            <div class="card-head"><h3>Conditions</h3></div>
+            <div class="mx-optgrid">
+              <label>Time of day<select id="mx-o-night"><option value="0">Day</option><option value="1">Night</option></select></label>
+              <label>Time limit<select id="mx-o-time"></select></label>
+              <label>Visibility<select id="mx-o-vis"><option value="0">Default</option><option value="1">Clear</option><option value="2">Light fog</option><option value="3">Heavy fog</option><option value="4">Pea soup</option></select></label>
+              <label>Weather<select id="mx-o-weather"><option value="0">Off</option><option value="1">On</option></select></label>
+              <label>Radar<select id="mx-o-radar"><option value="0">Novice</option><option value="1">Normal</option><option value="2">Team only</option><option value="3">No radar</option></select></label>
+            </div>
+            <div class="mx-checks">
+              <label class="check"><input type="checkbox" id="mx-o-heat"> Heat management</label>
+              <label class="check"><input type="checkbox" id="mx-o-ff"> Friendly fire</label>
+              <label class="check"><input type="checkbox" id="mx-o-splash"> Splash damage</label>
+              <label class="check"><input type="checkbox" id="mx-o-ammo"> Limited ammo</label>
+              <label class="check"><input type="checkbox" id="mx-o-print" checked> Print the battle report</label>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="mx-launchbar">
+        <div class="mx-status" id="mx-status">Connecting to the console...</div>
+        <button class="btn ghost" id="mx-end" hidden>End mission</button>
+        <button class="big mx-launch" id="mx-launch">LAUNCH</button>
+      </div>
+`;
+(STANDALONE ? $("#mx-window-root") : $("#mx-root")).innerHTML = MX_MARKUP;
 const MX = { cat: null, roster: [], images: {}, pods: [], state: null, lines: [], mode: 0, map: "", loaded: false };
 const MX_TIMES = [1, 2, 3, 4, 5, 7, 9, 10, 12, 15, 30];
 const TEAM_COLOURS = ["#2f6bff", "#e23b2e", "#f0c419", "#2fb34a", "#9b4dff", "#5fc8ff", "#ff8c1a", "#555"];
-const mxOn = () => $("#page-match").classList.contains("on");
+const mxOn = () => STANDALONE || $("#page-match").classList.contains("on");
 const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 function mxSave() {
@@ -203,7 +266,7 @@ function addBot(skill) {
   return true;
 }
 
-$("#page-match").addEventListener("click", e => {
+$(STANDALONE ? "#mx-window-root" : "#page-match").addEventListener("click", e => {
   const t = e.target.closest("[data-pilot],[data-mode],[data-map],[data-remove],[data-unseat],[data-reroll]");
   if (!t) return;
   if (t.dataset.pilot) seatPilot(t.dataset.pilot);
@@ -214,7 +277,7 @@ $("#page-match").addEventListener("click", e => {
   else if (t.dataset.reroll) MX.lines[+t.dataset.reroll].mech = randomMech();
   mxSave(); mxRender();
 });
-$("#page-match").addEventListener("change", e => {
+$(STANDALONE ? "#mx-window-root" : "#page-match").addEventListener("change", e => {
   const t = e.target, d = t.dataset;
   if (d.skill) MX.lines[+d.skill].skill = +t.value;
   else if (d.mech) MX.lines[+d.mech].mech = +t.value;
@@ -253,6 +316,10 @@ $("#mx-end").addEventListener("click", async () => {
   await api("/api/match/end", {}).catch(() => null);
   mxPoll();
 });
-window.addEventListener("hashchange", () => { if (location.hash === "#match") loadMatch(); });
-if (location.hash === "#match") loadMatch();
+if (STANDALONE) loadMatch();
+else {
+  window.addEventListener("hashchange", () => { if (location.hash === "#match") loadMatch(); });
+  if (location.hash === "#match") loadMatch();
+  $("#mx-window").addEventListener("click", () => api("/api/match/window", {}));
+}
 }

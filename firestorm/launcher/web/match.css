@@ -66,3 +66,17 @@
 .mx-launch:disabled { filter: grayscale(.8); opacity: .5; cursor: default; }
 
 @media (max-width: 1250px) { .mx { grid-template-columns: 1fr 1.4fr; } .mx-mission { grid-column: 1 / -1; } }
+
+/* the match console's own window (match.html): full screen, its title plate over the screen */
+body.mx-window { height: 100vh; overflow: hidden; }
+.mx-top { display: flex; align-items: center; justify-content: space-between; padding: 10px 22px;
+  background: linear-gradient(#0c0d0b, #000); border-bottom: 2px solid var(--rule); }
+.mx-brand { font: 24px var(--head); color: var(--accent); letter-spacing: .8px; text-shadow: 0 0 6px rgba(255,90,20,.55); }
+.mx-brand span { color: #fff; font-size: 18px; margin-left: 8px; }
+.mx-clock { font: 22px var(--head); color: var(--accent2); }
+.mx-main { padding: 16px 22px 0; height: calc(100vh - 16px - 58px); overflow: hidden; }
+body.mx-window .mx-list { max-height: calc(100vh - 290px); }
+body.mx-window .mx-mission { max-height: calc(100vh - 200px); }
+body.mx-window .mx-launchbar { position: fixed; left: 22px; right: 22px; bottom: 14px; }
+.mx-head { display: flex; align-items: center; gap: 16px; }
+.mx-head h1 { margin: 0 0 12px; }
