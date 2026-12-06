@@ -104,6 +104,15 @@ D3D11_VIEW = {"game": (None, None), "far": ("1500", "1.25"), "farther": ("2000",
 D3D11_GRASS_RADIUS = ("80", "120", "160")
 
 
+def ground_sharpen_get(shim):
+    """[d3d11] ground_sharpen: 0-120 (percent), in steps of 10."""
+    try:
+        v = int(shim.get("d3d11", "ground_sharpen", "0"))
+    except ValueError:
+        v = 0
+    return str(max(0, min(120, round(v / 10) * 10)))
+
+
 def d3d11_get(shim):
     scale, msaa = shim.get("d3d11", "scale", "1"), shim.get("d3d11", "msaa", "4")
     quality = next((q for q, v in D3D11_QUALITY.items() if v == (scale, msaa)), "high")
@@ -116,6 +125,7 @@ def d3d11_get(shim):
             "d3d11_grass": shim.get("d3d11", "grass", "0") == "1",
             "d3d11_view": next((k for k, v in D3D11_VIEW.items()
                                 if v[0] == (shim.get("d3d11", "far_clip", None) or None)), "game"),
+            "d3d11_ground_sharpen": ground_sharpen_get(shim),
             "d3d11_grass_radius": shim.get("d3d11", "grass_radius", "80") if shim.get("d3d11", "grass_radius", "80")
             in D3D11_GRASS_RADIUS else "80",
             "d3d11_water": shim.get("d3d11", "water", "0") == "1"}
@@ -144,6 +154,11 @@ def d3d11_set(shim, s):
     far, fog = D3D11_VIEW.get(s.get("d3d11_view"), (None, None))
     shim.set("d3d11", "far_clip", far)
     shim.set("d3d11", "fog_scale", fog)
+    try:
+        gs = max(0, min(120, round(int(s.get("d3d11_ground_sharpen") or 0) / 10) * 10))
+    except ValueError:
+        gs = 0
+    shim.set("d3d11", "ground_sharpen", str(gs) if gs else None)
     r = s.get("d3d11_grass_radius")
     shim.set("d3d11", "grass_radius", r if r in D3D11_GRASS_RADIUS and r != "80" else None)
 

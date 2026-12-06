@@ -150,7 +150,7 @@ setInterval(() => { if (!document.hidden && $("#page-home").classList.contains("
 const TEXT = ["gfx_shadows", "gfx_effects", "plasma_width", "mode", "bitdepth", "main_monitor", "main_x", "main_y", "main_w", "main_h", "mfd_layout", "mfd_tint",
   "wall_cols", "radar_rotate", "pad_index", "pad_deadzone", "ramp_ms", "capture_mouse", "vsync", "max_fps",
   "print_to_file", "print_folder", "console_addr", "joy_deadzone", "radar_monitor", "d3d11_quality", "d3d11_view",
-  "d3d11_grass_radius"];
+  "d3d11_grass_radius", "d3d11_ground_sharpen"];
 const CHECK = ["keep_aspect", "show_surface", "plasma", "plasma_ranks", "pad_enabled", "pad_invert_y", "gpu_present", "frame_stats",
   "start_printer", "joy_enabled", "mfd_windows", "plasma_window",
   "gfx_culturals", "gfx_antialias", "gfx_detailtexture", "gfx_fancywater", "gfx_lightmaps", "gfx_footsteps", "gfx_movietextures",
@@ -191,6 +191,7 @@ function fillFields() {
 function labels() {
   $("#pad_deadzone_v").textContent = Math.round(V.pad_deadzone / 327.67) + "%";
   $("#joy_deadzone_v").textContent = V.joy_deadzone + "%";
+  $("#d3d11_ground_sharpen_v").textContent = V.d3d11_ground_sharpen == 0 ? "off" : V.d3d11_ground_sharpen + "%";
   $("#ramp_ms_v").textContent = V.ramp_ms == 0 ? "off: full at once" : (V.ramp_ms / 1000).toFixed(2) + " s";
   const full = V.main_fullscreen;
   $$(".only-full").forEach(e => e.style.display = full ? "" : "none");
