@@ -92,7 +92,12 @@ class Link:
         raise ConsoleError("the console does not answer (is it running?)")
 
     def state(self):
-        return json.loads(self.ask("state"))
+        r = self.ask("state")
+        try:
+            return json.loads(r)
+        except ValueError:
+            raise ConsoleError("the console answers, but its shim (ddraw.dll) has no match API - it is older "
+                               "than 6 December. Start the console again from Play: the launcher updates it.")
 
     def num(self, cmd, timeout=4.0):
         """An answer ending in a number ("con load 0")."""

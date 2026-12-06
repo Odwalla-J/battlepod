@@ -229,7 +229,11 @@ function mxStatus() {
   end.hidden = !running;
   const busy = ["setting up", "loading", "launching"].includes(job.step);
   btn.disabled = !st.reachable || busy || running;
-  if (!st.reachable) { el.innerHTML = '<span class="err">The console is not running.</span> Start it from Play (Firestorm &amp; Ultimate), then come back.'; return; }
+  if (!st.reachable) {
+    el.innerHTML = /no match API/.test(st.error || "") ? `<span class="err">${esc(st.error)}</span>`
+      : '<span class="err">The console is not running.</span> Start it from Play (Firestorm &amp; Ultimate), then come back.';
+    return;
+  }
   if (job.step === "failed") { el.innerHTML = `<span class="err">Could not start: ${esc(job.error)}</span>`; return; }
   if (busy) { el.innerHTML = `<span class="warn">${{ "setting up": "Setting up the match...", loading: "Loading the pods...", launching: "Launching..." }[job.step]}</span>`; return; }
   if (running) {
@@ -244,7 +248,7 @@ function mxStatus() {
 }
 
 async function mxPoll() {
-  const s = await api("/api/match/state").catch(() => null);
+  const s = await api("/api/match/state").catch(e => ({ reachable: false, error: String(e && e.message || e), pod: [], players: [], job: {} }));
   if (s) { MX.state = s; if (mxOn()) { mxRender(); } }
 }
 setInterval(() => { if (mxOn() && !document.hidden && MX.loaded) mxPoll(); }, 2000);

@@ -36,6 +36,14 @@ with the console). `[launcher] match_window = 0` in `launcher.ini` turns this of
   from it, and the shim's `fill_console` clicks are turned off while it is in use.
 - **A console PC of its own:** the window just stays up, with the time left and End mission.
 
+### Editions
+
+Ultimate runs from its own folder (`game-combined`). Each start from Play makes that folder's shim
+(`ddraw.dll`) Firestorm's - the installed one - setting the old one aside as
+`ddraw.dll.before-sync-DATE`, and links its `d3d11` folder (HD textures, detail, grass, water) to
+Firestorm's. A console whose shim has no match API (older than 6 December) gets a message on the
+page that says so, instead of "Connecting to the console...".
+
 ## How it works
 
 The console's screen is a shell script (`resource\props.mw4`: `shellscripts\ConLobby.script`, and

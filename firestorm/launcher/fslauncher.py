@@ -734,7 +734,7 @@ def overlaps(a, b):
 # its pilots, match records, reports and stats folders are links to
 # Firestorm's, so careers and leaderboards cover both.
 EDITIONS = {"firestorm": "BattleTech: Firestorm", "ultimate": "BattleTech: Ultimate"}
-SHARED_DIRS = ("profiles", "mw4files", "reports", "stats")
+SHARED_DIRS = ("profiles", "mw4files", "reports", "stats", "d3d11")    # (d3d11: the renderer's HD textures, detail, grass, water)
 
 
 # ------------------------------------------------------------ the launcher
@@ -996,9 +996,11 @@ class Launcher:
         """Make an edition's folder run with this launcher's settings, pilots
         and records. Firestorm's is this launcher's own folder: nothing to do.
         Ultimate's: the settings files (*.ini) copied from Firestorm's (its
-        ctcl.ini starting the pod from Ultimate's folder), and its profiles,
-        mw4files, reports and stats folders made links to Firestorm's - a
-        folder already there is kept beside it as NAME.before-ultimate.
+        ctcl.ini starting the pod from Ultimate's folder), the shim (ddraw.dll)
+        too - the one there set aside as ddraw.dll.before-sync-DATE - and its
+        profiles, mw4files, reports, stats and d3d11 folders made links to
+        Firestorm's - a folder already there is kept beside it as
+        NAME.before-ultimate.
         Returns an error, or ""."""
         if edition == "firestorm":
             return ""
@@ -1026,6 +1028,9 @@ class Launcher:
                 with open(dst + ".tmp", "wb") as f:
                     f.write(data)
                 os.replace(dst + ".tmp", dst)
+        problem = self.sync_shim(folder)
+        if problem:
+            return problem
         for d in SHARED_DIRS:
             src, dst = os.path.join(self.game, d), os.path.join(folder, d)
             os.makedirs(src, exist_ok=True)
@@ -1044,6 +1049,35 @@ class Launcher:
                                creationflags=0x08000000)
             if r.returncode:
                 return "Could not link %s to %s: %s" % (dst, src, (r.stderr or r.stdout).strip())
+        return ""
+
+    def sync_shim(self, folder):
+        """The edition's ddraw.dll made Firestorm's, which is the one installed and qualified (Ultimate's
+        had been left at 2 December's, with no console API: the Match page waited on it for ever). One in
+        use (the game running from there) is renamed aside, which Windows allows. Returns an error, or ""."""
+        src, dst = os.path.join(self.game, "ddraw.dll"), os.path.join(folder, "ddraw.dll")
+        try:
+            with open(src, "rb") as f:
+                new = f.read()
+        except OSError:
+            return ""
+        try:
+            with open(dst, "rb") as f:
+                if f.read() == new:
+                    return ""
+        except OSError:
+            pass
+        try:
+            if os.path.exists(dst):
+                aside = dst + time.strftime(".before-sync-%Y%m%d-%H%M%S")
+                os.rename(dst, aside)
+                print("edition: %s set aside as %s" % (dst, os.path.basename(aside)), flush=True)
+            with open(dst + ".tmp", "wb") as f:
+                f.write(new)
+            os.replace(dst + ".tmp", dst)
+            print("edition: %s now Firestorm's shim" % dst, flush=True)
+        except OSError as e:
+            return "Could not put the shim (ddraw.dll) into %s: %s" % (folder, e)
         return ""
 
     def ini(self, name):
