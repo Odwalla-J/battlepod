@@ -1,0 +1,118 @@
+/* The Mech Bay on a phone (mobile.html), over mechbay.css: its colours, buttons, inputs, swatches and the
+   sign-in card are the desktop's. */
+body.mobile { min-height: 100%; background: radial-gradient(ellipse at 50% 0%, #1a222b 0, #07090b 60%), var(--bg0); }
+body.mobile #signin { min-height: 100vh; min-height: 100dvh; padding: 24px 16px max(24px, env(safe-area-inset-bottom)); }
+body.mobile.menu-open { overflow: hidden; }
+#app { min-height: 100vh; min-height: 100dvh; }
+
+/* the header: the brand, the pilot, the menu */
+.m-head { position: sticky; top: 0; z-index: 30; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px;
+  height: 56px; padding: 0 8px 0 14px; padding-top: env(safe-area-inset-top); box-sizing: content-box;
+  background: linear-gradient(#141a20, #0b0e11); border-bottom: 1px solid var(--line); }
+.m-head .brand.small { font-size: 15px; letter-spacing: 4px; white-space: nowrap; }
+.m-pilot { text-align: center; font: 700 19px var(--head); letter-spacing: 1px; text-transform: uppercase; color: #e9eef1;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.burger { width: 48px; height: 48px; padding: 12px 10px; border: 0; background: transparent; display: grid; align-content: space-between; }
+.burger span { display: block; height: 3px; border-radius: 2px; background: #c9d2d8; transition: transform .2s, opacity .2s; }
+.burger:hover span, .burger:focus-visible span { background: var(--accent2); }
+.burger.x span:nth-child(1) { transform: translateY(8.5px) rotate(45deg); }
+.burger.x span:nth-child(2) { opacity: 0; }
+.burger.x span:nth-child(3) { transform: translateY(-8.5px) rotate(-45deg); }
+
+/* the menu: a panel from the right */
+.m-scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .55); }
+.m-menu { position: fixed; z-index: 50; top: 0; right: 0; bottom: 0; width: min(330px, 86vw); overflow-y: auto;
+  padding: calc(64px + env(safe-area-inset-top)) 12px max(16px, env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, #151b21, #0c1014); border-left: 1px solid var(--line2); box-shadow: -18px 0 40px rgba(0, 0, 0, .5);
+  transform: translateX(105%); visibility: hidden; transition: transform .22s ease, visibility 0s .22s; }
+.m-menu.open { transform: none; visibility: visible; transition: transform .22s ease; }
+.m-head { z-index: 60; }
+.m-menu-sec { color: var(--muted); font-size: 11px; letter-spacing: 2px; text-transform: uppercase; margin: 14px 6px 6px; }
+.m-menu-sec:first-child { margin-top: 0; }
+.m-item { display: grid; grid-template-columns: 36px 1fr auto; align-items: center; gap: 10px; width: 100%; min-height: 54px; padding: 8px 10px;
+  margin: 0 0 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg2); color: var(--text); text-decoration: none;
+  text-align: left; letter-spacing: 0; }
+.m-item:hover { border-color: var(--line2); }
+.m-item.on { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.m-item b { display: block; font-weight: 600; font-size: 14px; }
+.m-item small { display: block; color: var(--muted); font-size: 12px; }
+.m-item .m-ico { display: grid; place-items: center; }
+.m-item svg { width: 22px; height: 22px; fill: none; stroke: var(--accent2); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.m-n { font: 700 20px var(--head); color: var(--muted); text-align: center; }
+.m-item.on .m-n { color: var(--accent2); }
+.m-slot.empty b { color: var(--muted); font-weight: 400; font-style: italic; }
+.m-liv { display: flex; gap: 4px; }
+.m-liv img { width: 22px; height: 22px; border-radius: 3px; border: 1px solid #000; object-fit: cover; background: #000; }
+.m-signout { margin-top: 14px; background: transparent; }
+.m-item .star { margin-left: 4px; font-size: 10px; }
+
+/* a screen */
+.m-main { display: block; padding: 0 0 max(16px, env(safe-area-inset-bottom)); }   /* (not mechbay.css's desktop grid) */
+.m-view > .card { margin: 12px; }
+
+/* the 'Mech: the 3D view */
+.m-viewport { position: relative; height: 54vh; height: 54svh; min-height: 300px; max-height: 620px; overflow: hidden;
+  background: radial-gradient(ellipse at 50% 80%, #2b3540 0, #10151a 55%, #07090b 100%); }
+.m-viewport .plate { left: 14px; top: 12px; right: 96px; }
+.m-viewport .mech-title { font-size: 24px; line-height: 1.1; }
+.m-viewport .mech-sub { font-size: 11px; font-weight: 700; }
+.m-viewport .badge { left: 12px; bottom: 12px; max-width: 70%; }
+.m-viewport .drag-hint { bottom: 10px; }
+.ov-toggle { position: absolute; top: 12px; right: 12px; z-index: 2; padding: 7px 12px; font-size: 12px; font-weight: 700; letter-spacing: 1.5px;
+  text-transform: uppercase; background: rgba(7, 9, 11, .6); border-color: var(--line2); color: var(--muted); }
+.ov-toggle.on { color: #181006; background: var(--accent); border-color: var(--accent); }
+
+/* its overlay: the 'Mech's stats and loadout over the lower part of the view */
+.m-overlay { position: absolute; left: 10px; right: 10px; bottom: 10px; max-height: calc(100% - 70px); overflow-y: auto; z-index: 1;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; padding: 10px 12px; font-size: 11px;
+  background: rgba(7, 9, 11, .72); border: 1px solid var(--line); border-radius: 6px; backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+.ov-sec { color: var(--accent2); letter-spacing: 1.5px; text-transform: uppercase; font-size: 10px; font-weight: 700; margin-bottom: 3px; }
+.m-overlay .stat { grid-template-columns: 62px 1fr 26px; gap: 6px; margin: 4px 0; font-size: 10px; }
+.m-overlay .lo-row { grid-template-columns: 22px 1fr; font-size: 11px; }
+@media (max-width: 340px) { .m-overlay { grid-template-columns: 1fr; } }
+
+/* the 'Mech: the editor and its tabs */
+.m-editor { margin: 12px; }
+.m-tabs { display: grid; grid-template-columns: 1fr 1fr; margin: 12px 0 4px; border: 1px solid var(--line2); border-radius: 5px; overflow: hidden; }
+.m-tabs button { border: 0; border-radius: 0; padding: 10px 6px; background: #0a0d10; color: var(--muted); font-weight: 600;
+  letter-spacing: 1px; text-transform: uppercase; font-size: 12px; }
+.m-tabs button + button { border-left: 1px solid var(--line2); }
+.m-tabs button[aria-selected="true"] { background: linear-gradient(#2a2216, #1b160e); color: var(--accent2); box-shadow: inset 0 -2px 0 var(--accent); }
+.m-pane { min-height: 196px; }
+.m-pane .swatches { grid-template-columns: repeat(8, 1fr); }
+.msg.warn { color: var(--accent2); }
+.m-actions { flex-wrap: wrap; }
+.m-actions #ed-save { flex: 1 1 100%; padding: 12px; font-size: 15px; }
+.m-actions .ghost { flex: 1 1 40%; }
+
+/* the pilot: career and highscores */
+.ed-head .hint { margin: 0; text-transform: none; letter-spacing: 0; font: 12px "Segoe UI", system-ui, sans-serif; }
+.cr-title { font: 600 18px var(--head); margin: 10px 0 8px; display: flex; align-items: center; gap: 8px; }
+.bar { height: 7px; background: #1c242b; border-radius: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: linear-gradient(90deg, #e48f1f, #ffc970); }
+.bar-note { color: var(--muted); font-size: 12px; margin-top: 4px; }
+.cr-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+.cr-grid div { background: #0a0d10; border: 1px solid var(--line); border-radius: 5px; padding: 7px 4px; text-align: center; }
+.cr-grid b { display: block; font: 700 16px var(--head); }
+.cr-grid span { display: block; color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .5px; }
+.hs-list { margin-top: 8px; }
+.hs-row { display: grid; grid-template-columns: 30px 1fr auto; align-items: center; gap: 8px; padding: 8px; border-bottom: 1px solid var(--line); }
+.hs-row:last-child { border-bottom: 0; }
+.hs-row.me { background: rgba(242, 163, 58, .12); border: 1px solid var(--accent); border-radius: 5px; }
+.hs-pos { font: 700 18px var(--head); color: var(--muted); text-align: center; }
+.hs-row.me .hs-pos { color: var(--accent2); }
+.hs-who b { display: block; font-weight: 600; }
+.hs-who small, .hs-xp small { display: block; color: var(--muted); font-size: 11px; }
+.hs-xp { text-align: right; }
+.hs-xp b { font: 700 15px var(--head); }
+.hs-gap { text-align: center; color: var(--muted); letter-spacing: 4px; padding: 2px; }
+.hs-note { margin-top: 10px; }
+
+/* rank badges (the launcher's) */
+.rk { display: inline-flex; align-items: center; gap: 2px; padding: 1px 6px; border-radius: 3px; font: 700 10px var(--head); letter-spacing: 1px;
+  background: #2a333c; color: #dfe6ea; vertical-align: middle; }
+.rk.enl { background: #34404b; }
+.rk.vet { background: #3e5a3a; color: #e4f5df; }
+.rk.off { background: #6b4a16; color: #ffe2b0; }
+.rk.gen { background: linear-gradient(#ffcf6b, #d08a1a); color: #1d1204; }
+.rk .pip { width: 4px; height: 4px; border-radius: 50%; background: currentColor; display: inline-block; }

@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import career  # noqa: E402
 import mechbay  # noqa: E402
 from fslauncher import CHASSIS, Pilots  # noqa: E402
 
@@ -29,7 +30,9 @@ def main():
     a = ap.parse_args()
     game = os.path.abspath(a.game)
     pilots = Pilots(game)
-    bay = mechbay.MechBay(game, pilots.mechs, CHASSIS, lambda c, v: bool(pilots.index_of(c, v)), lock=pilots.lock)
+    careers = career.Careers(game)
+    bay = mechbay.MechBay(game, pilots.mechs, CHASSIS, lambda c, v: bool(pilots.index_of(c, v)), lock=pilots.lock,
+                          careers=careers.summary)
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *x):

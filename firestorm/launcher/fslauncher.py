@@ -751,7 +751,8 @@ class Launcher:
         self.pilots = Pilots(game)
         self.mechbay = mechbay.MechBay(game, self.pilots.mechs, CHASSIS,
                                        lambda c, v: bool(self.pilots.index_of(c, v)), self._mechbay_changed,
-                                       self.pilots.lock)
+                                       self.pilots.lock,
+                                       careers=lambda roster: self.careers.summary(roster))
         self.careers = career.Careers(game)
         # the match console (console.py): the operator's match, run on the console by its own natives
         self.match = console.Console(game, lambda: mech_table(self.game), seat=self._match_seat)
@@ -805,7 +806,7 @@ class Launcher:
             raise ValueError("cannot reach the console's launcher at %s (%s)" % (addr, getattr(e, "reason", e)))
 
     def _mechbay_changed(self, prof):
-        """A pilot's primary 'Mech changed in the Mech Bay: a pod they sit in flies it next match."""
+        """A pilot's primary 'Mech or name changed in the Mech Bay: a pod they sit in flies it next match."""
         with self.pilots.lock:
             for ip, s in self.pilots.seats().items():
                 if s["profile"] == prof["id"]:

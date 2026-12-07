@@ -23,7 +23,12 @@ API (JSON; a session's token in the X-MechBay-Token header):
   GET  /mechbay/api/me                            -> {pilot}
   PUT  /mechbay/api/slot     {slot, mech|null}    -> {pilot}
   PUT  /mechbay/api/primary  {slot}               -> {pilot}
+  PUT  /mechbay/api/name     {name}               -> {pilot}           (the pilot renamed; careers follow the id)
+  PUT  /mechbay/api/pin      {old, new}           -> {ok}              (the pilot's other sessions end)
+  GET  /mechbay/api/career                        -> {me, board}       (their stats; the highscore list)
   GET  /mechbay/api/catalog                       -> chassis, variants, specs, livery pictures, models
+
+The pages: index.html (desktop) and mobile.html (phones: index.html sends narrow screens there).
 """
 import hashlib
 import json
@@ -52,16 +57,18 @@ class BayError(Exception):
 
 
 class MechBay:
-    def __init__(self, game, catalog, chassis, variant_ok, on_change=None, lock=None):
+    def __init__(self, game, catalog, chassis, variant_ok, on_change=None, lock=None, careers=None):
         """catalog() -> the launcher's Pilots.mechs() (chassis, variants, images, specs, livery);
         chassis - the 65 names; variant_ok(chassis, variant) -> bool; on_change(profile) after the
-        primary changed (the launcher seats the pilot again); lock - the one the roster's other writers hold."""
+        primary or the name changed (the launcher seats the pilot again); lock - the one the roster's
+        other writers hold; careers(roster) -> career.Careers.summary's list (None: no stats here)."""
         self.game = game
         self.dir = os.path.join(game, "profiles")
         self.models = os.path.join(self.dir, "mechbay", "models")
         self.livery = os.path.join(self.dir, "mechbay", "livery")         # tools\mechbay_livery.py: the game's camos and units
         self.livery_hd = os.path.join(self.dir, "mechbay", "livery_hd")   # tools\mechbay_hd.py: the camos at 1024
         self.catalog_fn, self.chassis, self.variant_ok, self.on_change = catalog, chassis, variant_ok, on_change
+        self.careers = careers
         self.lock = lock or threading.Lock()
         self.sessions = {}               # token -> (pilot id, expiry)
         self.tries = {}                  # name -> (failures, until): a PIN guessed at is held off a while
@@ -209,7 +216,7 @@ class MechBay:
             raise BayError("a nickname is plain letters, digits and punctuation")
         return {"chassis": ch, "variant": var, "camo": camo, "unit": unit, "nickname": nick}
 
-    def _update(self, token, fn):
+    def _update(self, token, fn, reseat=False):
         me = self._who(token)
         with self.lock:
             r = self._read()
@@ -221,7 +228,7 @@ class MechBay:
             fn(p)
             self._sync(p)
             self._write(r)
-        if self.on_change and was != (p.get("chassis"), p.get("variant"), p.get("camo"), p.get("unit")):
+        if self.on_change and (reseat or was != (p.get("chassis"), p.get("variant"), p.get("camo"), p.get("unit"))):
             self.on_change(p)
         return {"pilot": self._view(p)}
 
@@ -245,6 +252,61 @@ class MechBay:
                 raise BayError("slot %d is empty" % (slot + 1))
             p["primary"] = slot
         return self._update(token, f)
+
+    def rename(self, token, name):
+        name = self._check_name(name)
+        me = self._who(token)
+        with self.lock:
+            if any(x["name"].lower() == name.lower() and x["id"] != me["id"] for x in self._read()):
+                raise BayError("there is already a pilot called %s" % name, 409)
+
+        def f(p):
+            p["name"] = name
+        return self._update(token, f, reseat=True)          # (a seated pilot's name goes to the pod)
+
+    def change_pin(self, token, old, new):
+        self._check_pin(new)
+        me = self._who(token)
+        key = me["name"].lower()
+        f, until = self.tries.get(key, (0, 0))
+        if until > time.time():
+            raise BayError("too many wrong PINs: try again in %d s" % (until - time.time() + 1), 429)
+        with self.lock:
+            r = self._read()
+            p = next((x for x in r if x["id"] == me["id"]), None)
+            if not p:
+                raise BayError("no such pilot any more", 401)
+            pin = p.get("pin")
+            if pin and not secrets.compare_digest(self._hash(str(old or ""), pin["salt"]), pin["hash"]):
+                f += 1
+                self.tries[key] = (f, time.time() + (min(3600, 30 * 2 ** (f - 5)) if f >= 5 else 0))
+                raise BayError("the current PIN is not right", 403)
+            salt = secrets.token_hex(16)
+            p["pin"] = {"salt": salt, "hash": self._hash(new, salt)}
+            self._write(r)
+        self.tries.pop(key, None)
+        # signed in elsewhere with the old PIN: those sessions end, this one stays
+        self.sessions = {t: v for t, v in self.sessions.items() if v[0] != me["id"] or t == token}
+        return {"ok": True}
+
+    def career(self, token, top=10):
+        """The pilot's career and the highscore list (by experience, then score - the launcher's
+        leaderboard order): its top, and the pilot's own place if lower."""
+        me = self._who(token)
+        if not self.careers:
+            return {"me": None, "board": [], "error": "no stats here: they are kept on the console"}
+        with self.lock:
+            roster = self._read()
+        rows = self.careers(roster)
+        mine = next((c for c in rows if c.get("profile") == me["id"]), None)
+        flown = sorted((c for c in rows if c.get("matches")), key=lambda c: (-c["xp"], -c["score"], c["name"].lower()))
+        board = []
+        for i, c in enumerate(flown):
+            if i < top or c.get("profile") == me["id"]:
+                board.append({"place": i + 1, "name": c["name"], "title": c.get("title"), "short": c.get("short"),
+                              "rank": c.get("rank"), "xp": c["xp"], "matches": c["matches"], "kills": c["kills"],
+                              "score": c["score"], "me": c.get("profile") == me["id"]})
+        return {"me": mine, "board": board, "pilots": len(flown)}
 
     def catalog(self):
         c = self.catalog_fn()
@@ -307,6 +369,12 @@ class MechBay:
                 return 200, self.set_slot(tok, b.get("slot"), b.get("mech")), "application/json"
             if method == "PUT" and what == "primary":
                 return 200, self.set_primary(tok, b.get("slot")), "application/json"
+            if method == "PUT" and what == "name":
+                return 200, self.rename(tok, b.get("name")), "application/json"
+            if method == "PUT" and what == "pin":
+                return 200, self.change_pin(tok, b.get("old"), str(b.get("new") or "")), "application/json"
+            if method == "GET" and what == "career":
+                return 200, self.career(tok), "application/json"
             return 404, {"error": "no such call"}, "application/json"
         except BayError as e:
             return e.code, {"error": str(e)}, "application/json"

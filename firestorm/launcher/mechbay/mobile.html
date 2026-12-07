@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<base href="/mechbay/">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e11">
+<title>Mech Bay</title>
+<link rel="stylesheet" href="mechbay.css">
+<link rel="stylesheet" href="mobile.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.min.js" } }</script>
+</head>
+<body class="mobile">
+<div id="signin" class="screen" hidden>
+  <div class="card signin-card">
+    <div class="brand">MECH&nbsp;BAY</div>
+    <div class="sub">Firestorm pilot hangar</div>
+    <label>Pilot name<input id="si-name" maxlength="15" autocomplete="username" spellcheck="false" autocapitalize="off"></label>
+    <label>PIN<input id="si-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
+    <label id="si-pin2-row" hidden>PIN again<input id="si-pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"></label>
+    <div class="msg" id="si-msg"></div>
+    <div class="row">
+      <button id="si-go" class="primary">Sign in</button>
+      <button id="si-new" class="ghost">New pilot</button>
+    </div>
+    <div class="hint" id="si-hint">First time here with a pilot made on the launcher? Sign in with the PIN you want to use.</div>
+  </div>
+</div>
+
+<div id="app" hidden>
+  <header class="m-head">
+    <div class="brand small">MECH&nbsp;BAY</div>
+    <div class="m-pilot" id="m-pilot"></div>
+    <button class="burger" id="burger" aria-label="Menu" aria-controls="menu" aria-expanded="false"><span></span><span></span><span></span></button>
+  </header>
+
+  <div class="m-scrim" id="scrim" hidden></div>
+  <nav class="m-menu" id="menu" aria-label="Menu">
+    <div class="m-menu-sec">'Mechs</div>
+    <div id="menu-slots"></div>
+    <div class="m-menu-sec">Pilot</div>
+    <a class="m-item" href="#pilot" data-route="pilot"><span class="m-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg></span><span><b>Name &amp; stats</b><small>Your name, career and the highscores</small></span></a>
+    <a class="m-item" href="#pin" data-route="pin"><span class="m-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></svg></span><span><b>Change PIN</b><small>The PIN you sign in with</small></span></a>
+    <button class="m-item m-signout" id="m-signout" type="button"><span class="m-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10"/></svg></span><span><b>Sign out</b></span></button>
+  </nav>
+
+  <main class="m-main">
+    <section id="v-mech" class="m-view" hidden>
+      <div class="m-viewport">
+        <canvas id="view"></canvas>
+        <div class="plate">
+          <div class="mech-title" id="mech-title">&mdash;</div>
+          <div class="mech-sub" id="mech-sub"></div>
+        </div>
+        <button class="ov-toggle" id="ov-toggle" type="button" aria-pressed="false" aria-controls="overlay">Stats</button>
+        <div class="m-overlay" id="overlay" hidden>
+          <div class="ov-col"><div class="ov-sec">Stats</div><div id="ov-stats"></div></div>
+          <div class="ov-col"><div class="ov-sec">Loadout</div><div id="ov-loadout"></div></div>
+        </div>
+        <div class="badge" id="model-note" hidden></div>
+        <div class="drag-hint" id="drag-hint">drag to turn</div>
+      </div>
+      <div class="card m-editor">
+        <div class="ed-head"><span id="ed-title">Slot 1</span><span class="primary-tag" id="ed-primary" hidden>PRIMARY</span></div>
+        <div class="m-tabs" role="tablist">
+          <button role="tab" type="button" id="tab-btn-mech" data-tab="mech" aria-selected="true">'Mech</button>
+          <button role="tab" type="button" id="tab-btn-paint" data-tab="paint" aria-selected="false">Camo &amp; decal</button>
+        </div>
+        <div class="m-pane" id="tab-mech" role="tabpanel" aria-labelledby="tab-btn-mech">
+          <label>'Mech<select id="ed-chassis"></select></label>
+          <label>Variant<select id="ed-variant"></select></label>
+          <label>Nickname (optional)<input id="ed-nick" maxlength="20" spellcheck="false"></label>
+        </div>
+        <div class="m-pane" id="tab-paint" role="tabpanel" aria-labelledby="tab-btn-paint" hidden>
+          <div class="lbl">Camo <span class="pick" id="ed-camo-n"></span></div>
+          <div class="swatches" id="ed-camo"></div>
+          <div class="lbl">Decal <span class="pick" id="ed-unit-n"></span></div>
+          <div class="swatches units" id="ed-unit"></div>
+        </div>
+        <div class="msg" id="ed-msg"></div>
+        <div class="row m-actions">
+          <button id="ed-save" class="primary" type="button">Save to slot</button>
+          <button id="ed-primary-btn" class="ghost" type="button">Make primary</button>
+          <button id="ed-clear" class="ghost danger" type="button">Empty</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="v-pilot" class="m-view" hidden>
+      <div class="card">
+        <div class="ed-head"><span>Pilot name</span></div>
+        <label>Name<input id="pl-name" maxlength="15" spellcheck="false" autocapitalize="off"></label>
+        <div class="hint">Your name in the pods, on the console and on the highscore list.</div>
+        <div class="msg" id="pl-msg"></div>
+        <div class="row"><button id="pl-save" class="primary" type="button">Save name</button></div>
+      </div>
+      <div class="card" id="pl-career"></div>
+      <div class="card">
+        <div class="ed-head"><span>Highscores</span><span class="hint" id="hs-count"></span></div>
+        <div id="hs-list" class="hs-list"></div>
+      </div>
+    </section>
+
+    <section id="v-pin" class="m-view" hidden>
+      <div class="card">
+        <div class="ed-head"><span>Change PIN</span></div>
+        <label>Current PIN<input id="pn-old" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
+        <label>New PIN (4 to 8 digits)<input id="pn-new" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
+        <label>New PIN again<input id="pn-new2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
+        <div class="msg" id="pn-msg"></div>
+        <div class="row"><button id="pn-save" class="primary" type="button">Change PIN</button></div>
+        <div class="hint">Signed in anywhere else? Those sign out. Forgotten your PIN? The console can reset it from the launcher's Pilots page.</div>
+      </div>
+    </section>
+  </main>
+</div>
+<script type="module" src="mobile.js"></script>
+</body>
+</html>
