@@ -181,6 +181,7 @@ static struct {
 	int twoside;			/* [d3d11] twoside: cut-out foliage lit from both sides */
 	int cut_shadows;		/* [d3d11] cut_shadows: cut-out primitives cast into the shadow map (whole cards) */
 	DWORD thread;			/* the main view's draws' (the radar's must be the same: they share the context) */
+	int ground_pl;			/* [d3d11] ground_lights: the point and projected lights on our ground (with ground_light) */
 	int ground_tint, gtint_ok; float gtint[3]; DWORD gtint_at;	/* [d3d11] ground_tint: the game's ground vertex colour on ours */		/* [d3d11] layer_bias, per mille of the distance (r11_update_consts) */			/* [d3d11] ground_fog: the game's own fog where the ground is (r11_fog_*) */
 	ID3D11Texture2D *fg_tex; ID3D11ShaderResourceView *fg_srv; ID3D11SamplerState *fg_smp;
 	int mlr_n[4], mlr_t[4];		/* MLR's draws this frame: [0] opaque, [1] blended, [2] no z-write, [3] not MLR's */		/* [d3d11] mlr_gbuffer: exact normals and distances for the passes */
@@ -556,6 +557,17 @@ static const char R11_HLSL[] =
 "    f += FG.SampleLevel(FGS, (w - mf_fw2.xy) * mf_fw2.z, 0); }\n"
 "  return saturate(f);\n"
 "}\n"
+"float3 mlr_pl(float3 n, float3 v, float two) {\n"	/* the point and projected lights (n normalised) */
+"  float3 c = 0;\n"
+"  for (int k = 0; k < (int)mf_nl.x; k++) {\n"
+"    float3 l = mf_lp[k].xyz - v; float d = length(l); l /= max(d, 1e-4);\n"
+"    float a = saturate(1 - (d - mf_lp[k].w) * mf_lc[k].w);\n"
+"    if (mf_ld[k].w > -1.5) a *= saturate((dot(-l, mf_ld[k].xyz) - mf_ld[k].w) / (1 - mf_ld[k].w) * 3);\n"
+"    c += mf_lc[k].rgb * a * saturate(two > 0.5 ? abs(dot(n, l)) : dot(n, l));\n"
+"  }\n"
+"  return c;\n"
+"}\n"
+"float3 mlr_sunlit(float3 n) { n = normalize(n); return saturate(mf_amb.rgb + mf_sun.rgb * saturate(dot(n, sun.xyz))); }\n"
 "float3 mlr_lit(float3 n, float3 v) {\n"
 "  float l2 = dot(n, n);\n"
 "  if (l2 > 4) return 1;\n"
@@ -563,13 +575,7 @@ static const char R11_HLSL[] =
 "  n = normalize(n);\n"
 "  float ns = dot(n, sun.xyz);\n"
 "  float3 c = mf_amb.rgb + mf_sun.rgb * saturate(two > 0.5 ? abs(ns) : ns);\n"
-"  for (int k = 0; k < (int)mf_nl.x; k++) {\n"
-"    float3 l = mf_lp[k].xyz - v; float d = length(l); l /= max(d, 1e-4);\n"
-"    float a = saturate(1 - (d - mf_lp[k].w) * mf_lc[k].w);\n"
-"    if (mf_ld[k].w > -1.5) a *= saturate((dot(-l, mf_ld[k].xyz) - mf_ld[k].w) / (1 - mf_ld[k].w) * 3);\n"
-"    c += mf_lc[k].rgb * a * saturate(two > 0.5 ? abs(dot(n, l)) : dot(n, l));\n"
-"  }\n"
-"  return saturate(c);\n"
+"  return saturate(c + mlr_pl(n, v, two));\n"
 "}\n"
 "float4 ps_mlr(MO i) : SV_Target {\n"
 "  float4 c = MT.Sample(MS, i.t);\n"
@@ -601,8 +607,10 @@ static const char R11_HLSL[] =
 "  PO o;\n"
 "  float4 c = MT.Sample(MSC, i.t);\n"
 "  float3 v = mlr_vpos(i.p, i.vz);\n"
-"  float3 lit = mlr_lit(i.n, v);\n"
-"  if (dc_par.w > 0.5) lit = min(dot(lit, 0.333) / max(dot(mlr_lit(dc_up.xyz, v), 0.333), 0.2), 1.4);\n"
+"  float3 lit = mlr_lit(i.n, v) * dc_tint.rgb;\n"
+"  if (dc_par.w > 0.5) lit = min(dot(mlr_sunlit(i.n), 0.333) / max(dot(mlr_sunlit(dc_up.xyz), 0.333), 0.2), 1.4) * dc_tint.rgb\n"
+"                           + mlr_pl(normalize(i.n), v, 0) * dc_tint.w;\n"	/* level ground at its map's colour by the sun; the point and projected lights on top
+								 * (in the ratio they had cancelled out; the game lights its ground with light maps instead) */
 "  float3 base = c.rgb;\n"
 "  float fade = saturate(1 - i.vz / dc_par.y) * dc_par.x;\n"
 "  if (dc_up.w != 0 && fade > 0 && dc_par.z > 1.5 && (dc_up.w > 0 || i.p.x > out_size.x * cam.z * 0.5)) {\n"	/* ground_sharpen: the map's soft patches (snow and grass, sand and rock) given crisp, ragged edges (< 0: the right half only, to compare) */
@@ -636,7 +644,7 @@ static const char R11_HLSL[] =
 "    float3 d = max(lerp(d1, d0, a) * (255.0 / 256.0), 0.05);\n"	/* stored halved: the two sizes' sum is their mean */
 "    base *= exp2(clamp(log2(d), -2, 2) * fade);\n"			/* stronger than 1 without going below 0 */
 "  }\n"
-"  float3 col = base * lit * dc_tint.rgb;\n"
+"  float3 col = base * lit;\n"
 "  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, mlr_fog(i.p, i.vz));\n"
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
 "  return o;\n"
@@ -1349,6 +1357,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.twoside = cfg_int("d3d11", "twoside", 1);
 			R.cut_shadows = cfg_int("d3d11", "cut_shadows", 0);
 			R.ground_tint = cfg_int("d3d11", "ground_tint", 1);
+			R.ground_pl = cfg_int("d3d11", "ground_lights", 1);
 			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
 			if (!(R.fog_scale >= 0.25f && R.fog_scale <= 10.0f)) R.fog_scale = 1.0f;
@@ -1373,6 +1382,8 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.mlr_lights = cfg_int("d3d11", "mlr_lights", 1);
 			g_scene_lights_on = cfg_int("d3d11", "scene_lights", 1);
 			if (R.mlr_lights && g_scene_lights_on) mlr_lights_install();
+			if (cfg_int("d3d11", "lightmap_hook", 1)) mlr_lightmaps_install();
+			g_lightmaps_on = cfg_int("d3d11", "game_lightmaps", R.mlr_replace ? 0 : 1);	/* ours light our ground (the game's, on its own coarser ground, showed in slivers) */
 			R.water_on = cfg_int("d3d11", "water", 0);
 			R.terrain_fine = cfg_int("d3d11", "terrain_fine", 1);
 			if (R.water_on) { mlr_install(); mlr_sort_install(); }
@@ -2749,8 +2760,10 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "groundlight")) R.ground_light = v != 0;
 	else if (!strcmp(name, "layerbias") && v >= 0) R.layer_bias = v / 1000.0f;
 	else if (!strcmp(name, "groundtint")) R.ground_tint = v != 0;
+	else if (!strcmp(name, "groundlights")) R.ground_pl = v != 0;
 	else if (!strcmp(name, "twoside")) R.twoside = v != 0;
 	else if (!strcmp(name, "cutshadows")) R.cut_shadows = v != 0;
+	else if (!strcmp(name, "lightmaps")) g_lightmaps_on = v != 0;	/* research: MLR's light maps (glows, searchlight cones, blob shadows) drawn by the game, or not */
 	else if (!strcmp(name, "scenelights")) g_scene_lights_on = v != 0;	/* every light of the scene (0: only those on shapes drawn, as before) */
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
@@ -3039,6 +3052,8 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 		told = GetTickCount();
 		say("mlr: %d point/projected lights lit by us (+%d unused); shapes' lights %d, scene's %d live (%d new to us this frame, %d lost)",
 			n, nc, g_mlr_nflight, g_scene_nlight, nscene, g_scene_lost);
+		say("mlr: light maps: %u calls, %u primitives in the last 10 s%s", g_lm_calls, g_lm_prims, g_lightmaps_on ? "" : " (not drawn)");
+		g_lm_calls = g_lm_prims = 0;
 	}
 	return n;
 }
@@ -3545,6 +3560,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				d[8] = dc_mu; d[9] = dc_mv; d[10] = R.det_size; d[11] = R.det_size * 2.5f;	/* (sizes that 640 m divides: no seam where frames meet) */
 				for (e = 0; e < R.det_n; e++) memcpy(d + 12 + 4 * e, R.det_ref[e], 16);
 				d[44] = d[45] = d[46] = 1;
+				d[47] = R.ground_pl ? 1.0f : 0.0f;	/* the point and projected lights on the ground (ground_lights) */
 				if (R.ground_tint && R.gtint_ok && R.frame - R.gtint_at < 30) { d[44] = R.gtint[0]; d[45] = R.gtint[1]; d[46] = R.gtint[2]; }
 				if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbd, 0, D3D11_MAP_WRITE_DISCARD, 0, &dm))) {
 					memcpy(dm.pData, d, sizeof d);

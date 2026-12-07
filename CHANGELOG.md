@@ -14,6 +14,12 @@ All notable changes to this project are documented here. The format follows
   objects drawn that frame, so a flash over open ground lights it too; the
   16 lights reaching nearest the camera are used. `[d3d11] scene_lights=0`
   turns it off; `r11 scenelights 0/1` on the control port switches it live.
+- **Searchlights, lamps and flashes light the ground (Direct3D 11)**: our
+  ground shader now adds point and projected lights per pixel (they had
+  cancelled out in its level-ground brightness ratio), and the game's own
+  light maps, which only showed as slivers on our finer ground, are no
+  longer drawn in replace mode. `[d3d11] ground_lights=0` and
+  `game_lightmaps=1` bring back the old picture.
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder

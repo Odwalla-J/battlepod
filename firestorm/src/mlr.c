@@ -191,6 +191,41 @@ static void mlr_lights_install(void)
 	say(g_lctor_tramp ? "mlr: the scene's lights followed (Adept light constructor/destructor hooked)" : "mlr: scene light hooks failed");
 }
 
+/* MLR's light maps: a light with a light map (a lamp's glow, a searchlight's
+ * cone, a mech's blob shadow) has the ground's triangles under it projected
+ * into the map (MLR_Terrain2::LightMapLighting, vf40) and written to a stream
+ * (0x7F827C); MLRLightMap::DrawLightMaps (0x4869D0, cdecl (sorter, flag),
+ * called after each shape from DrawShape and from MLRSortByOrder) turns it
+ * into primitives (0x7F8258 of them) and hands each to sorter->vtable[6]
+ * (thiscall (primitive, 0)). Those are blended draws we leave to the game.
+ * Research ("r11 lightmaps 0"): a stand-in sorter whose slot 6 does nothing,
+ * so the stream is used up as ever but nothing is drawn. */
+#define MLR_DRAWLIGHTMAPS 0x4869D0
+#define MLR_LIGHTMAP_PRIMS 0x7F8258
+typedef void (__cdecl *DrawLightMaps_t)(void *sorter, int flag);
+static BYTE *g_lm_tramp;
+static int g_lightmaps_on = 1;			/* "r11 lightmaps 0/1" */
+static unsigned g_lm_calls, g_lm_prims;		/* (counted, for the log) */
+static void __fastcall mlr_lm_add_none(void *self, void *edx, void *prim, int z) { (void)self; (void)edx; (void)prim; (void)z; }
+static void *g_lm_none_vt[16];
+static void *g_lm_none = g_lm_none_vt;		/* the stand-in sorter: its vtable pointer, then nothing */
+
+static void __cdecl mlr_DrawLightMaps(void *sorter, int flag)
+{
+	if (!g_lm_none_vt[6]) { int k; for (k = 0; k < 16; k++) g_lm_none_vt[k] = (void *)mlr_lm_add_none; }
+	((DrawLightMaps_t)g_lm_tramp)(g_lightmaps_on ? sorter : (void *)&g_lm_none, flag);
+	g_lm_calls++;
+	g_lm_prims += *(const int *)MLR_LIGHTMAP_PRIMS;
+}
+
+static void mlr_lightmaps_install(void)
+{
+	static const BYTE want[6] = { 0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x74 };	/* push ebp; mov ebp, esp; sub esp, 74h */
+	if (g_lm_tramp) return;
+	g_lm_tramp = mlr_detour((BYTE *)MLR_DRAWLIGHTMAPS, want, 6, mlr_DrawLightMaps);
+	say(g_lm_tramp ? "mlr: MLRLightMap::DrawLightMaps hooked" : "mlr: DrawLightMaps is not where this build has it");
+}
+
 /* MLR's sorted draws (SortData, vtable 0x764748: slot 0 triangles, 1 indexed,
  * 2 points, 3 quads, 4 lines - each a call of GameOS's): wrapped so that the
  * renderer knows which Direct3D draws are MLR's. */
