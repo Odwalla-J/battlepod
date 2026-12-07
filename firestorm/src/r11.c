@@ -1414,6 +1414,8 @@ static int r11_mine(void *dev7)
 static int r11_shift(DWORD m) { int s = 0; if (!m) return 0; while (!(m & 1)) { m >>= 1; s++; } return s; }
 static int r11_bits(DWORD m) { int b = 0; while (m) { b += m & 1; m >>= 1; } return b; }
 
+static int gt_atlas_hd(struct r11_tex *t, const uint32_t *px);	/* (gditext.c) */
+
 static struct r11_tex *r11_find(LPDIRECTDRAWSURFACE7 s)
 {
 	int i;
@@ -1606,7 +1608,10 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 		init[k].SysMemPitch = w * 4;
 		init[k].SysMemSlicePitch = 0;
 	}
-	if (ok && t->nlv && !t->rendered && t->gen == 1) {	/* named by what it holds (not ones the game rewrites, like the HUD's text) */
+	if (ok && t->nlv && !t->rendered && t->am && gt_atlas_hd(t, px[0])) {	/* a glyph atlas (read again whenever the game writes it): drawn sharper (gditext.c) */
+		ok = 2;
+		t->hd = 1;
+	} else if (ok && t->nlv && !t->rendered && t->gen == 1) {	/* named by what it holds (not ones the game rewrites, like the HUD's text) */
 		char name[48];
 		r11_tex_name(name, sizeof name, px[0], t->w, t->h);
 		snprintf(t->name, sizeof t->name, "%s", name);
