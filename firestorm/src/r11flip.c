@@ -193,6 +193,139 @@ static void fb_swap(int in)
 	}
 }
 
+/* ---- HD skins ([d3d11] radar_flipbook_skins, default 1). The 'Mech of the flipbook is drawn with one
+ * texture the game painted at load (a * skin + (1 - a) * camo: MECH-BAY-HANDBOOK.md) - no name, no alpha.
+ * Reduced to 64x64 it is compared with every skin and camo (profiles\mechbay\skinmatch.bin, from
+ * tools\skinmatch.py): the pair that paints it (by a clear margin) is painted again from the HD skin
+ * (bases_hd, 1024) and HD camo (livery_hd, 1024), and that drawn in its place - in the flipbook only. */
+
+#define SK_N 64
+static struct { int loaded, ns, nc; char (*code)[9]; BYTE *sp; int *cn; BYTE *cp; } SK;
+static struct { LPDIRECTDRAWSURFACE7 s; ID3D11ShaderResourceView *srv; } g_fbsk[32];
+static int g_nfbsk;
+static struct { char code[9]; int camo; ID3D11ShaderResourceView *srv; } g_fbhd[16];
+static int g_nfbhd;
+
+static int sk_load(void)
+{
+	char path[MAX_PATH];
+	FILE *f;
+	BYTE *b = NULL;
+	long n;
+	int i;
+	if (SK.loaded) return SK.loaded > 0;
+	SK.loaded = -1;
+	snprintf(path, sizeof path, "%sprofiles\\mechbay\\skinmatch.bin", g_dir);
+	if (!(f = fopen(path, "rb"))) { say("d3d11: no %s - the flipbook's skins as the game painted them", path); return 0; }
+	fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+	if (n > 16 && (b = malloc(n)) && fread(b, 1, n, f) == (size_t)n && !memcmp(b, "SKM1", 4)) {
+		UINT ns, nc, nn;
+		memcpy(&ns, b + 4, 4); memcpy(&nc, b + 8, 4); memcpy(&nn, b + 12, 4);
+		if (nn == SK_N && ns < 512 && nc <= 64 && (long)(16 + ns * (8 + SK_N * SK_N * 4) + nc * (4 + SK_N * SK_N * 3)) <= n) {
+			BYTE *q = b + 16;
+			SK.ns = ns; SK.nc = nc;
+			SK.code = calloc(ns, 9); SK.sp = malloc((size_t)ns * SK_N * SK_N * 4);
+			SK.cn = calloc(nc, sizeof(int)); SK.cp = malloc((size_t)nc * SK_N * SK_N * 3);
+			for (i = 0; i < (int)ns; i++) { memcpy(SK.code[i], q, 8); q += 8; memcpy(SK.sp + (size_t)i * SK_N * SK_N * 4, q, SK_N * SK_N * 4); q += SK_N * SK_N * 4; }
+			for (i = 0; i < (int)nc; i++) { memcpy(&SK.cn[i], q, 4); q += 4; memcpy(SK.cp + (size_t)i * SK_N * SK_N * 3, q, SK_N * SK_N * 3); q += SK_N * SK_N * 3; }
+			SK.loaded = 1;
+		}
+	}
+	fclose(f);
+	free(b);
+	if (SK.loaded > 0) say("d3d11: %d skins and %d camos to name the flipbook's 'Mech with", SK.ns, SK.nc);
+	return SK.loaded > 0;
+}
+
+/* The HD painting of skin `code` in camo `camo` (made once, kept). */
+static ID3D11ShaderResourceView *sk_paint(const char *code, int camo)
+{
+	char path[MAX_PATH];
+	UINT w, h, cw = 0, ch = 0, i;
+	uint32_t *sp, *cp;
+	D3D11_TEXTURE2D_DESC td;
+	ID3D11Texture2D *tx = NULL;
+	ID3D11ShaderResourceView *srv = NULL;
+	for (i = 0; i < (UINT)g_nfbhd; i++) if (!strcmp(g_fbhd[i].code, code) && g_fbhd[i].camo == camo) return g_fbhd[i].srv;
+	snprintf(path, sizeof path, "%sprofiles\\mechbay\\bases_hd\\%s.png", g_dir, code);
+	if (!(sp = r11_pic_load(path, &w, &h))) return NULL;
+	snprintf(path, sizeof path, "%sprofiles\\mechbay\\livery_hd\\camo_%02d.jpg", g_dir, camo);
+	if (!(cp = r11_pic_load(path, &cw, &ch)) || cw != w || ch != h) { free(sp); free(cp); return NULL; }
+	for (i = 0; i < w * h; i++) {	/* a * skin + (1 - a) * camo, as the game paints */
+		uint32_t a = sp[i] >> 24, k, o = 0xFF000000u;
+		for (k = 0; k < 24; k += 8) o |= ((((sp[i] >> k) & 255) * a + ((cp[i] >> k) & 255) * (255 - a) + 127) / 255) << k;
+		sp[i] = o;
+	}
+	free(cp);
+	memset(&td, 0, sizeof td);
+	td.Width = w; td.Height = h; td.MipLevels = 0; td.ArraySize = 1; td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+	td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET; td.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+	if (SUCCEEDED(ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &tx)) &&
+	    SUCCEEDED(ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)tx, NULL, &srv))) {
+		ID3D11DeviceContext_UpdateSubresource(R.ctx, (ID3D11Resource *)tx, 0, NULL, sp, w * 4, 0);
+		ID3D11DeviceContext_GenerateMips(R.ctx, srv);
+	}
+	if (tx) ID3D11Texture2D_Release(tx);
+	free(sp);
+	if (srv && g_nfbhd < 16) { snprintf(g_fbhd[g_nfbhd].code, 9, "%s", code); g_fbhd[g_nfbhd].camo = camo; g_fbhd[g_nfbhd].srv = srv; g_nfbhd++; }
+	return srv;
+}
+
+/* The flipbook draws with texture s: its HD painting, if it is a painted skin we can name (else NULL). */
+static ID3D11ShaderResourceView *fb_skin(LPDIRECTDRAWSURFACE7 s)
+{
+	static int on = -1;
+	static double T[SK_N * SK_N][3];
+	struct r11_tex *t;
+	uint32_t *px;
+	double best = 1e9, next = 1e9;
+	int i, j, k, bi = -1, bj = -1, B;
+	ID3D11ShaderResourceView *srv = NULL;
+	if (on < 0) on = cfg_int("d3d11", "radar_flipbook_skins", 1);
+	if (!on || !s) return NULL;
+	for (i = 0; i < g_nfbsk; i++) if (g_fbsk[i].s == s) return g_fbsk[i].srv;
+	if (g_nfbsk == 32) return NULL;
+	g_fbsk[g_nfbsk].s = s; g_fbsk[g_nfbsk].srv = NULL; g_nfbsk++;		/* (no, unless found) */
+	if (!sk_load() || !(t = r11_texture(s)) || t->am || t->w != t->h || t->w < 256 || t->w > 2048 || t->w % SK_N) return NULL;
+	if (!(px = malloc((size_t)t->w * t->h * 4))) return NULL;
+	if (!r11_read_level(t->lv[0], px, t->w, t->h, t)) { free(px); return NULL; }
+	B = t->w / SK_N;
+	memset(T, 0, sizeof T);
+	for (j = 0; j < (int)t->h; j++)
+		for (i = 0; i < (int)t->w; i++) {
+			uint32_t p = px[j * t->w + i];
+			double *o = T[(j / B) * SK_N + i / B];
+			o[0] += (p >> 16) & 255; o[1] += (p >> 8) & 255; o[2] += p & 255;
+		}
+	free(px);
+	for (i = 0; i < SK_N * SK_N; i++) for (k = 0; k < 3; k++) T[i][k] /= B * B;
+	for (i = 0; i < SK.ns; i++) {
+		const BYTE *sp = SK.sp + (size_t)i * SK_N * SK_N * 4;
+		for (j = 0; j < SK.nc; j++) {
+			const BYTE *cp = SK.cp + (size_t)j * SK_N * SK_N * 3;
+			double e = 0;
+			int q;
+			for (q = 0; q < SK_N * SK_N; q++) {
+				double na = 1.0 - sp[q * 4 + 3] / 255.0;
+				for (k = 0; k < 3; k++) e += fabs(T[q][k] - (sp[q * 4 + k] + na * cp[q * 3 + k]));
+			}
+			e /= SK_N * SK_N * 3;
+			if (e < best) { next = best; best = e; bi = i; bj = j; } else if (e < next) next = e;
+		}
+	}
+	if (bi < 0 || best > 8 || next < best * 2) {
+		say("d3d11: the flipbook's texture %p %lux%lu is no skin we know (nearest %s camo %d: %.1f, next %.1f)", (void *)s, t->w, t->h,
+		    bi >= 0 ? SK.code[bi] : "-", bj >= 0 ? SK.cn[bj] : 0, best, next);
+		return NULL;
+	}
+	srv = sk_paint(SK.code[bi], SK.cn[bj]);
+	say("d3d11: the flipbook's 'Mech: skin %s in camo %d (%.1f; next %.1f)%s", SK.code[bi], SK.cn[bj], best, next,
+	    srv ? ", painted again from the HD pictures" : " - no HD picture of it");
+	g_fbsk[g_nfbsk - 1].srv = srv;
+	return srv;
+}
+
 /* A draw on the frame's device, while a frame is drawn: ours too. 1: it was. */
 static int fb_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
@@ -203,11 +336,31 @@ static int fb_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWO
 	if (!v || !nv || fvf != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1)) return 1;
 	if (t != D3DPT_TRIANGLELIST && t != D3DPT_TRIANGLESTRIP && t != D3DPT_TRIANGLEFAN) return 1;
 	fb_sync();
+	if (cfg_int("probe", "flipbook", 0)) {	/* PROBE: the textures and stages the 'Mech is drawn with */
+		static LPDIRECTDRAWSURFACE7 seen[64][2];
+		static int ns;
+		int q;
+		for (q = 0; q < ns && (seen[q][0] != FB.tex[0] || seen[q][1] != FB.tex[1]); q++) ;
+		if (q == ns && ns < 64) {
+			DDSURFACEDESC2 a, b;
+			seen[ns][0] = FB.tex[0]; seen[ns][1] = FB.tex[1]; ns++;
+			memset(&a, 0, sizeof a); a.dwSize = sizeof a; memset(&b, 0, sizeof b); b.dwSize = sizeof b;
+			if (FB.tex[0]) IDirectDrawSurface7_GetSurfaceDesc(FB.tex[0], &a);
+			if (FB.tex[1]) IDirectDrawSurface7_GetSurfaceDesc(FB.tex[1], &b);
+			say("flipbook draw: t0 %p %lux%lu a%08lX | t1 %p %lux%lu a%08lX | op0 %lu %lu %lu a %lu %lu %lu | op1 %lu %lu %lu a %lu | blend %lu %lu/%lu | %lu verts",
+			    (void *)FB.tex[0], a.dwWidth, a.dwHeight, a.ddpfPixelFormat.dwRGBAlphaBitMask, (void *)FB.tex[1], b.dwWidth, b.dwHeight, b.ddpfPixelFormat.dwRGBAlphaBitMask,
+			    FB.tss[0][D3DTSS_COLOROP], FB.tss[0][D3DTSS_COLORARG1], FB.tss[0][D3DTSS_COLORARG2], FB.tss[0][D3DTSS_ALPHAOP], FB.tss[0][D3DTSS_ALPHAARG1], FB.tss[0][D3DTSS_ALPHAARG2],
+			    FB.tss[1][D3DTSS_COLOROP], FB.tss[1][D3DTSS_COLORARG1], FB.tss[1][D3DTSS_COLORARG2], FB.tss[1][D3DTSS_ALPHAOP],
+			    FB.rs[D3DRENDERSTATE_ALPHABLENDENABLE], FB.rs[D3DRENDERSTATE_SRCBLEND], FB.rs[D3DRENDERSTATE_DESTBLEND], nv);
+		}
+	}
 	mlrd = g_mlr_drawing;
 	g_mlr_drawing = 0;
 	fb_swap(1);
 	if (r11_prepare()) {
+		ID3D11ShaderResourceView *hd = fb_skin(R.tex[0]);	/* its skin, from the HD pictures */
 		D3D11_PRIMITIVE_TOPOLOGY topo = t == D3DPT_TRIANGLESTRIP ? D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP : D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+		if (hd) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &hd);
 		if ((base = r11_put_vertices(v, nv)) >= 0) {
 			ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, topo);
 			if (t == D3DPT_TRIANGLEFAN) {
