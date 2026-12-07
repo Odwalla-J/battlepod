@@ -805,6 +805,62 @@ class Launcher:
         except OSError as e:
             raise ValueError("cannot reach the console's launcher at %s (%s)" % (addr, getattr(e, "reason", e)))
 
+    def bay_start(self):
+        """The Mech Bay served to the network for phones (make_bay_handler)."""
+        try:
+            port = int(self.ini("launcher.ini").get("launcher", "mechbay_port", str(MECHBAY_PORT)) or 0)
+        except ValueError:
+            port = MECHBAY_PORT
+        self.bay_port = 0
+        if not port:
+            return
+        try:
+            srv = Server(("0.0.0.0", port), make_bay_handler(self))
+        except OSError as e:
+            print("Mech Bay for phones: port %d not free (%s)" % (port, e), flush=True)
+            return
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.bay_port = port
+        print("Mech Bay for phones: %s" % ", ".join(self.bay_urls()), flush=True)
+
+    def bay_urls(self):
+        """Where a phone on the network finds the Mech Bay."""
+        port = getattr(self, "bay_port", 0)
+        if not port:
+            return []
+        return ["http://%s:%d/mechbay/" % (a, port) for a in local_addresses() if not a.startswith("127.")]
+
+    def bay_firewall(self):
+        """Whether Windows Firewall lets phones in to the bay's port: True, False, or None (unknown)."""
+        port = getattr(self, "bay_port", 0)
+        if not port:
+            return None
+        try:
+            r = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", "name=" + BAY_RULE, "verbose"],
+                               capture_output=True, text=True, timeout=10, creationflags=0x08000000)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode:
+            return False                        # (no such rule)
+        return bool(re.search(r"LocalPort:\s*%d\b" % port, r.stdout)) and "Allow" in r.stdout
+
+    def bay_firewall_allow(self):
+        """The rule for the bay's port added, by netsh run as administrator: Windows asks first (UAC).
+        Inbound TCP on that port alone, private networks only."""
+        port = getattr(self, "bay_port", 0)
+        if not port:
+            return {"error": "the Mech Bay is not served to the network ([launcher] mechbay_port)"}
+        args = ('advfirewall firewall add rule name="%s" dir=in action=allow protocol=TCP localport=%d profile=private'
+                % (BAY_RULE, port))
+        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "netsh", args, None, 0)
+        if rc <= 32:
+            return {"error": "Windows did not run it (%s)" % ("declined" if rc == 5 else "error %d" % rc)}
+        for _ in range(20):                     # the prompt answered, the rule there
+            time.sleep(0.5)
+            if self.bay_firewall():
+                return {"ok": True}
+        return {"error": "no rule yet: was the Windows prompt declined?"}
+
     def _mechbay_changed(self, prof):
         """A pilot's primary 'Mech or name changed in the Mech Bay: a pod they sit in flies it next match."""
         with self.pilots.lock:
@@ -821,7 +877,8 @@ class Launcher:
         roster = [dict({k: v for k, v in x.items() if k != "pin"}, has_pin=bool(x.get("pin")))   # (a PIN's hash stays here)
                   for x in self.pilots.roster()]
         return {"local": True, "roster": roster, "seats": self.pilots.seats(),
-                "mechs": self.pilots.mechs(), "pods": teslas, "you": None, "careers": self.career_of(roster)}
+                "mechs": self.pilots.mechs(), "pods": teslas, "you": None, "careers": self.career_of(roster),
+                "bay_urls": self.bay_urls(), "bay_firewall": self.bay_firewall()}
 
     # ---- careers (career.py): each match's record, from the pod that flew it,
     # kept on the console and summed into ranks and leaderboards.
@@ -2838,6 +2895,8 @@ def make_handler(app):
             raw = self.rfile.read(n)
             if self.path.startswith("/mechbay"):
                 return self.bay("POST", raw)
+            if self.path == "/api/bay/firewall":    # phones let in to the Mech Bay (Windows asks first)
+                return self.send(200, app.bay_firewall_allow())
             if self.path == "/api/bye":         # the window closing (navigator.sendBeacon)
                 app.bye = time.time()
                 return self.send(200, {"ok": True})
@@ -3050,6 +3109,61 @@ def window_titled(title):
     return found[0] if found else (None, None)
 
 
+MECHBAY_PORT = 8765
+BAY_RULE = "BattleTech Mech Bay (phones)"     # Windows Firewall: the bay's port, inbound, private networks
+
+
+def make_bay_handler(app):
+    """The Mech Bay alone, for phones on the network ([launcher] mechbay_port): /mechbay/ and the game
+    pictures it shows (mechbay.GAME_FILES) - none of the launcher's own pages or controls, which stay
+    on 127.0.0.1. One MechBay, so one lock, with the launcher's own /mechbay/: the roster is never
+    written by two at once. (Its API needs the X-MechBay-Token header, which another site's page
+    cannot send without a CORS answer this never gives.)"""
+    class B(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def send(self, code, data, ctype="application/json"):
+            if not isinstance(data, bytes):
+                data = json.dumps(data).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def go(self, method):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 65536:
+                return self.send(413, {"error": "too big"})
+            raw = self.rfile.read(n) if n else b""
+            path = self.path.split("?")[0]
+            if path in ("/", "", "/mechbay"):
+                self.send_response(302)
+                self.send_header("Location", "/mechbay/")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if method == "GET" and path.startswith("/game/"):
+                return self.send(*mechbay.game_file(app.game, urllib.parse.unquote(path[6:])))
+            r = app.mechbay.handle(method, path, self.headers, raw) if path.startswith("/mechbay/") else None
+            if r is None:
+                return self.send(404, {"error": "not found"})
+            self.send(*r)
+
+        def do_GET(self):
+            self.go("GET")
+
+        def do_POST(self):
+            self.go("POST")
+
+        def do_PUT(self):
+            self.go("PUT")
+    return B
+
+
 class Server(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR lets a second program bind a port already in
     # use, both then answering at random: a second launcher must fail instead.
@@ -3234,6 +3348,10 @@ def main():
             print("pilots for the pods: port %d" % port, flush=True)
         except OSError as e:
             app.message = "Cannot offer pilots to the pods on port %d: %s" % (port, e)
+
+    # On the console, the Mech Bay for phones on the network ([launcher] mechbay_port; 0: none).
+    if app.role() in ("console", "both") and not agent:
+        app.bay_start()
 
     # On a pod, its finished matches to the console's careers.
     if app.role() in ("pod", "both") or app.bt3.available:

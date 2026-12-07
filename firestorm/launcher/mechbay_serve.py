@@ -2,9 +2,10 @@
 
     python mechbay_serve.py --game C:\\path\\to\\MW4 [--port 8765] [--host 127.0.0.1]
 
-For trying it out, and the start of serving it at the makerspace (phones on the network: --host
-0.0.0.0). Seats are the launcher's to change: here a primary chosen is written to the pilot's
-profile, and the launcher seats it at the next seating.
+For trying it out without the launcher. With the launcher running, phones need not this: it serves
+the bay to the network itself ([launcher] mechbay_port, 8765) - and two servers of one roster would
+write it without a lock between them. Seats are the launcher's to change: here a primary chosen is
+written to the pilot's profile, and the launcher seats it at the next seating.
 """
 import argparse
 import os
@@ -17,9 +18,6 @@ sys.path.insert(0, HERE)
 import career  # noqa: E402
 import mechbay  # noqa: E402
 from fslauncher import CHASSIS, Pilots  # noqa: E402
-
-# The game's pictures the bay shows: the livery's and the 'Mechs' portraits.
-GAME_FILES = re.compile(r"^(hsh/Mechs/[^/\\]+\.bmp|profiles/livery/(camo|unit)_\d\d\.png|profiles/portraits/[^/\\]+\.png)$", re.I)
 
 
 def main():
@@ -62,12 +60,7 @@ def main():
                 return
             if method == "GET" and path.startswith("/game/"):
                 import urllib.parse
-                rel = urllib.parse.unquote(path[6:])
-                f = os.path.join(game, *rel.split("/"))
-                if not GAME_FILES.match(rel) or not os.path.isfile(f):
-                    return self.send(404, {"error": "not found"}, "application/json")
-                with open(f, "rb") as fh:
-                    return self.send(200, fh.read(), "image/png" if f.lower().endswith(".png") else "image/bmp")
+                return self.send(*mechbay.game_file(game, urllib.parse.unquote(path[6:])))
             r = bay.handle(method, path, self.headers, raw)
             if r is None:
                 return self.send(404, {"error": "not found"}, "application/json")

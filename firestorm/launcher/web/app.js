@@ -904,6 +904,18 @@ function podName(ip) {
 }
 async function loadPilots() {
   P = await api("/api/pilots");
+  const phones = $("#bay-phones"), urls = P.bay_urls || [];
+  phones.hidden = !urls.length;
+  phones.innerHTML = !urls.length ? "" : "On a phone (same network): " + urls.map(u => `<b>${esc(u)}</b>`).join(" or ") +
+    (P.bay_firewall === false ? ` <span style="color: var(--hazard)">Windows Firewall keeps phones out:</span> <button id="bay-fw" class="small">Allow phones</button>` : "");
+  const fw = $("#bay-fw");
+  if (fw) fw.onclick = async () => {
+    fw.disabled = true; fw.textContent = "Windows is asking...";
+    const r = await api("/api/bay/firewall", {}).catch(e => ({ error: String(e) }));
+    if (r.error) { status(r.error, false, true); fw.disabled = false; fw.textContent = "Allow phones"; return; }
+    status("Phones can reach the Mech Bay now");
+    loadPilots();
+  };
   const err = $("#pilots-error");
   err.hidden = !P.error;
   if (P.error) {

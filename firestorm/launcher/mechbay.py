@@ -50,6 +50,20 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
          ".json": "application/json"}
 
 
+# The game's pictures the bay's pages show (the 'Mechs' portraits, the console's livery): the only game
+# files a server of the bay hands out (GET /game/<path>).
+GAME_FILES = re.compile(r"^(hsh/Mechs/[^/\\]+\.bmp|profiles/livery/(camo|unit)_\d\d\.png|profiles/portraits/[^/\\]+\.png)$", re.I)
+
+
+def game_file(game, rel):
+    """(code, data, content type) for one of GAME_FILES under the game folder."""
+    f = os.path.join(game, *rel.split("/"))
+    if not GAME_FILES.match(rel) or not os.path.isfile(f):
+        return 404, {"error": "not found"}, "application/json"
+    with open(f, "rb") as fh:
+        return 200, fh.read(), "image/png" if f.lower().endswith(".png") else "image/bmp"
+
+
 class BayError(Exception):
     def __init__(self, msg, code=400):
         super().__init__(msg)
