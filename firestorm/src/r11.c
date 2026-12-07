@@ -1415,6 +1415,10 @@ static int r11_shift(DWORD m) { int s = 0; if (!m) return 0; while (!(m & 1)) { 
 static int r11_bits(DWORD m) { int b = 0; while (m) { b += m & 1; m >>= 1; } return b; }
 
 static int gt_atlas_hd(struct r11_tex *t, const uint32_t *px);	/* (gditext.c) */
+static void fb_clear(void *dev7, DWORD flags, D3DCOLOR color);	/* (r11flip.c: the radar's 'Mech flipbook) */
+static int fb_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni);
+static void fb_unlocked(void *s, LPRECT r);
+static int fb_sheet_for(struct r11_tex *t);
 
 static struct r11_tex *r11_find(LPDIRECTDRAWSURFACE7 s)
 {
@@ -1476,6 +1480,7 @@ static HRESULT WINAPI r11_Unlock(void *s, LPRECT r)
 {
 	HRESULT hr = ((R11Unlock_t)orig_in(g_r11sf, g_nr11sf, s, 32))(s, r);
 	r11_surface_written(s);
+	fb_unlocked(s, r);		/* (a flipbook frame read back) */
 	return hr;
 }
 
@@ -1608,7 +1613,10 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 		init[k].SysMemPitch = w * 4;
 		init[k].SysMemSlicePitch = 0;
 	}
-	if (ok && t->nlv && !t->rendered && t->am && gt_atlas_hd(t, px[0])) {	/* a glyph atlas (read again whenever the game writes it): drawn sharper (gditext.c) */
+	if (ok && t->nlv && !t->rendered && fb_sheet_for(t)) {	/* the radar's 'Mech flipbook: ours (r11flip.c) */
+		ok = 2;
+		t->hd = 1;
+	} else if (ok && t->nlv && !t->rendered && t->am && gt_atlas_hd(t, px[0])) {	/* a glyph atlas (read again whenever the game writes it): drawn sharper (gditext.c) */
 		ok = 2;
 		t->hd = 1;
 	} else if (ok && t->nlv && !t->rendered && t->gen == 1) {	/* named by what it holds (not ones the game rewrites, like the HUD's text) */
@@ -1809,6 +1817,12 @@ static void r11_clear(void *dev7, DWORD n, LPD3DRECT rects, DWORD flags, D3DCOLO
 {
 	float c[4];
 	if (r11r_is(dev7)) { r11r_clear(n, rects, flags, color); return; }
+	fb_clear(dev7, flags, color);	/* (a flipbook frame begun) */
+	if ((flags & D3DCLEAR_ZBUFFER) && !r11_mine(dev7) && cfg_int("probe", "radar", 0) == 2) {	/* PROBE: the flipbook's frames */
+		static int nc;
+		if (nc++ < 40) say("probe: device %p Clear flags %lX %lu rect(s) [%ld,%ld-%ld,%ld] colour %08lX", dev7, (unsigned long)flags, (unsigned long)n,
+				   n && rects ? rects[0].x1 : -1, n && rects ? rects[0].y1 : -1, n && rects ? rects[0].x2 : -1, n && rects ? rects[0].y2 : -1, (unsigned long)color);
+	}
 	if (!r11_mine(dev7)) return;
 	c[0] = ((color >> 16) & 255) / 255.0f;
 	c[1] = ((color >> 8) & 255) / 255.0f;
@@ -2497,6 +2511,7 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	DWORD sh_fan_n = 0;
 
 	if (r11r_is(dev7)) { r11r_draw(t, fvf, v, nv, ix, ni); return; }
+	if (fb_draw(dev7, t, fvf, v, nv, ix, ni)) return;	/* (a flipbook frame's) */
 	if (!r11_mine(dev7) || !v || !nv) return;
 	if (!R.thread) R.thread = GetCurrentThreadId();
 	if (fvf != (D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_SPECULAR | D3DFVF_TEX1)) {
@@ -4127,3 +4142,4 @@ static void r11_mlr_capture(void *clipper, DWORD *info)
 }
 
 #include "r11radar.c"
+#include "r11flip.c"

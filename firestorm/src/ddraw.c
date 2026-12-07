@@ -1451,7 +1451,7 @@ static int rs_of(void *s)
 	for (i = 0; i < g_nrs; i++) if (g_rs[i].s == s) return i;
 	for (i = 0; i < MAX_DEVS; i++) {
 		d = &g_dev[i];
-		if (d->dd && d->kind == K_RADAR && (s == d->prim || s == d->back) && g_nrs < 16) {
+		if (d->dd && (d->kind == K_RADAR || (g_rprobe == 2 && d->kind == K_MAIN)) && (s == d->prim || s == d->back) && g_nrs < 16) {	/* (2: the main view's too) */
 			g_rs[g_nrs].s = s; g_rs[g_nrs].w = d->w; g_rs[g_nrs].h = d->h; g_rs[g_nrs].caps = s == d->prim ? 1 : 2;
 			return g_nrs++;
 		}
@@ -1465,7 +1465,7 @@ static void rs_note(int k, int what, const char *fmt, ...)
 	char b[400];
 	va_list a;
 	if (k >= 0) g_rs[k].n[what]++;
-	if (g_rlogged < 60) {
+	if (g_rlogged < (g_rprobe == 2 ? 400 : 60)) {
 		g_rlogged++;
 		va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
 		say("radar probe: %s", b);
@@ -1482,7 +1482,7 @@ static void rs_note(int k, int what, const char *fmt, ...)
 static HRESULT WINAPI h_Blt(void *s, LPRECT dr, LPDIRECTDRAWSURFACE7 src, LPRECT sr, DWORD fl, LPDDBLTFX fx)
 {
 	int k = rs_of(s), j = src ? rs_of(src) : -1;
-	if (k >= 0 || j >= 0)
+	if (k >= 0 || (j >= 0 && g_rprobe != 2))	/* (2: not the main view's presents) */
 		rs_note(k >= 0 ? k : j, 0, "Blt %p [%ld,%ld %ldx%ld] <- %p [%ld,%ld %ldx%ld] flags %08lX fx %08lX", s,
 			dr ? dr->left : -1, dr ? dr->top : -1, dr ? dr->right - dr->left : 0, dr ? dr->bottom - dr->top : 0, (void *)src,
 			sr ? sr->left : -1, sr ? sr->top : -1, sr ? sr->right - sr->left : 0, sr ? sr->bottom - sr->top : 0, fl,

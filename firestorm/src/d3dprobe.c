@@ -275,11 +275,19 @@ static HRESULT WINAPI pr_SetTransform(void *dev, D3DTRANSFORMSTATETYPE t, LPD3DM
 	{ HRESULT hr_ = ((PrXF_t)PR_ORIG(11))(dev, t, m); pr_after(dev); return hr_; }
 }
 
+static int pr_flip_probe(void) { static int on = -1; if (on < 0) on = cfg_int("probe", "radar", 0) == 2; return on; }
 static HRESULT WINAPI pr_Clear(void *dev, DWORD n, LPD3DRECT r, DWORD fl, D3DCOLOR c, D3DVALUE z, DWORD s)
 {
 	PR_ENTER(10);
 	if (p) pr_add(p->clears, &p->nclears, 16, fl, c, n);
 	PR_LEAVE;
+	if (pr_flip_probe() && (fl & D3DCLEAR_ZBUFFER)) {
+		static int nc;
+		LPDIRECTDRAWSURFACE7 rt = NULL;
+		if (nc < 60) { nc++; IDirect3DDevice7_GetRenderTarget((LPDIRECT3DDEVICE7)dev, &rt);
+			say("probe: device %p Clear %lX into %p [%ld,%ld-%ld,%ld]", dev, (unsigned long)fl, (void *)rt, n && r ? r[0].x1 : -1, n && r ? r[0].y1 : -1, n && r ? r[0].x2 : -1, n && r ? r[0].y2 : -1);
+			if (rt) IDirectDrawSurface7_Release(rt); }
+	}
 	if (p && p->frames > 600 && p->frames < 604) {	/* who clears, in a mission: the stack's code addresses */
 		DWORD *fp = (DWORD *)__builtin_frame_address(0), k;
 		char line[256];
@@ -323,6 +331,16 @@ static HRESULT WINAPI pr_SetRenderTarget(void *dev, void *s, DWORD f)
 {
 	PR_ENTER(8);
 	PR_LEAVE;
+	if (pr_flip_probe() && s) {	/* PROBE ([probe] radar = 2): who renders into what (the radar's 'Mech flipbook) */
+		static void *last[8]; static int n;
+		DDSURFACEDESC2 sd; int k;
+		for (k = 0; k < 8 && last[k] != dev; k++) ;
+		memset(&sd, 0, sizeof sd); sd.dwSize = sizeof sd;
+		IDirectDrawSurface7_GetSurfaceDesc((LPDIRECTDRAWSURFACE7)s, &sd);
+		if (n < 120 && (sd.dwWidth != 512 || sd.dwHeight != 1024) && (sd.dwWidth != 640 || sd.dwHeight != 480)) {
+			n++; say("probe: device %p SetRenderTarget %p %lux%lu caps %08lX", dev, s, sd.dwWidth, sd.dwHeight, sd.ddsCaps.dwCaps);
+		}
+	}
 	r11r_set_rt(dev, (LPDIRECTDRAWSURFACE7)s);	/* (the radar's: its back buffer or a texture) */
 	{ HRESULT hr_ = ((PrPtrD_t)PR_ORIG(8))(dev, s, f); pr_after(dev); return hr_; }
 }
