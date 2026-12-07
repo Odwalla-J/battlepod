@@ -19,8 +19,11 @@ screen.
 - **Game mode, Map, Conditions** (right): the modes that have maps, the maps of the chosen mode as
   thumbnails, and the conditions (time of day, time limit, visibility, weather, radar, heat,
   friendly fire, splash damage, limited ammo, the battle report).
-- **LAUNCH**: sets the console up, loads the pods and launches; the bar shows how far it has got,
-  then the time left. **End mission** ends it on every pod.
+- **LOAD**: sets the console up and loads the pods, then waits (the pods at their pre-match screens,
+  the radar showing the turning 'Mech). **LAUNCH** then starts it; with nothing loaded, LAUNCH loads and
+  launches in one. The bar shows how far it has got, then the time left. **End mission** ends it on
+  every pod; while only loaded it is **Unload** - the console's own Unload order was "disabled for
+  release", so as its operator did: Kill the pod's game (order 0) and Load it again (100), about 7 s.
 
 The page remembers the mode, map, conditions and bots between visits.
 
@@ -84,6 +87,7 @@ What it took to call them from outside the script:
 - **LOAD** first sets every mission option, as the console's own LOAD does.
 - **Maps**: a map's number for a mode is its place among the maps that have that mode, in the
   `.nfo` files' A-Z order (the console's own list).
+  The list is the running edition's folder: Ultimate has 47 missions (Firestorm 29).
 
 ### The console API
 
