@@ -180,8 +180,9 @@ static int r11r_ready(void)
 {
 	D3D11_BUFFER_DESC bd;
 	ID3DBlob *b;
-	if (RR.failed || !R.active || !R.dev || !R.ctx) return 0;
+	if (RR.failed || R.failed) return 0;
 	if (RR.vb) return 1;
+	if (!r11_core("radar") || !R.dev || !R.ctx) return 0;	/* (before the main view's: the pre-match 'Mech) */
 	memset(&bd, 0, sizeof bd);
 	bd.Usage = D3D11_USAGE_DYNAMIC;
 	bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -626,6 +627,7 @@ static void rr_ring(int k)
 	D3D11_MAPPED_SUBRESOURCE m;
 	ID3D11ShaderResourceView *none = NULL;
 	if (RR.ring_done || !RR.bg_srv || RR.bg_target != k || RR.ring[3] <= 0 || !RR.ps_ring || !t->rtv) return;
+	if (!R.dev7) return;		/* in a mission only: the pre-match readout has no ring (its 'Mech was cut by one) */
 	RR.ring_done = 1;
 	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)(t->w * RR.scale); v.Height = (float)(t->h * RR.scale); v.MinDepth = 0; v.MaxDepth = 1;
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &t->rtv, NULL);

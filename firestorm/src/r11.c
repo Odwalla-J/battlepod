@@ -67,6 +67,7 @@ struct r11_consts {
 
 static struct {
 	int want, failed, active;
+	int core, main_made;		/* r11_core done (the device); the main view's own made (r11_init) */
 	void *dev7;			/* the IDirect3DDevice7 mirrored */
 	struct dev *d;
 	HWND hwnd;
@@ -957,7 +958,10 @@ static int r11_sun_view(float *out);
 static int r11_surf_was_drawn(LPDIRECTDRAWSURFACE7 s);
 static const float *r11_view(void);
 
-static int r11_init(void)
+/* The Direct3D 11 device, and what every drawing on it needs (the main view's and the radar's: shaders,
+ * buffers, the blit sampler). Made once, by whichever needs it first - the radar can be drawn before the
+ * main view's first mission display (its pre-match 'Mech, 6 December 2026). why: who asked. */
+static int r11_core(const char *why)
 {
 	static const D3D_FEATURE_LEVEL fl[] = { D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
 	IDXGIFactory1 *f1 = NULL;
@@ -971,6 +975,8 @@ static int r11_init(void)
 	HRESULT hr;
 	char name[128];
 
+	if (R.core) return 1;
+	if (R.failed) return 0;
 	hr = CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&f1);
 	if (FAILED(hr)) { r11_fail("CreateDXGIFactory1", hr); return 0; }
 	a = r11_adapter(f1);
@@ -984,13 +990,7 @@ static int r11_init(void)
 				       D3D11_CREATE_DEVICE_BGRA_SUPPORT, fl + 1, 1, D3D11_SDK_VERSION, &R.dev, NULL, &R.ctx);
 	if (FAILED(hr)) { r11_fail("D3D11CreateDevice", hr); goto out; }
 	ID3D11DeviceContext_QueryInterface(R.ctx, &IID_ID3D11DeviceContext1, (void **)&R.ctx1);
-	say("d3d11: the main view on %s (%lu MB), %lux%lu drawn at %lux%lu, %ux MSAA, %ux anisotropic",
-	    name, (unsigned long)(ad.DedicatedVideoMemory >> 20), (unsigned long)R.w, (unsigned long)R.h,
-	    (unsigned long)R.rw, (unsigned long)R.rh, R.msaa, R.aniso);
-
-	if (!r11_swapchain()) goto out;
-
-	if (!r11_targets()) goto out;
+	say("d3d11: the device on %s (%lu MB), made for the %s", name, (unsigned long)(ad.DedicatedVideoMemory >> 20), why);
 
 	if (!(b = r11_compile("vs_main", "vs_5_0"))) { r11_fail("the vertex shader", E_FAIL); goto out; }
 	hr = ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.vs);
@@ -1044,6 +1044,31 @@ static int r11_init(void)
 	if (FAILED(hr)) { r11_fail("the buffers", hr); goto out; }
 	R.vbpos = R11_VB_BYTES;			/* the first draw starts a fresh buffer */
 	R.ibpos = R11_IB_BYTES;
+
+	memset(&smp, 0, sizeof smp);
+	smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+	smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+	smp.MaxLOD = D3D11_FLOAT32_MAX;
+	hr = ID3D11Device_CreateSamplerState(R.dev, &smp, &R.blit_sampler);
+	if (FAILED(hr)) { r11_fail("the blit sampler", hr); goto out; }
+	R.core = 1;
+out:
+	if (f2) IDXGIFactory2_Release(f2);
+	if (a) IDXGIAdapter1_Release(a);
+	if (f1) IDXGIFactory1_Release(f1);
+	return R.core;
+}
+
+/* The main view's own: its window's swap chain, its targets, the sun's shadow map, MLR's drawing. */
+static int r11_init(void)
+{
+	if (!r11_core("main view")) return 0;
+	say("d3d11: the main view %lux%lu drawn at %lux%lu, %ux MSAA, %ux anisotropic",
+	    (unsigned long)R.w, (unsigned long)R.h, (unsigned long)R.rw, (unsigned long)R.rh, R.msaa, R.aniso);
+
+	if (!r11_swapchain()) goto out;
+
+	if (!r11_targets()) goto out;
 
 	if (R.sun_map) {			/* the shadow map's pieces; without them, the screen-space shadow */
 		D3D11_TEXTURE2D_DESC td;
@@ -1218,17 +1243,9 @@ static int r11_init(void)
 		else { g_mlr_tscan = (char *)0x10000; g_mlr_tscan_at = GetTickCount(); }	/* find MLR's textures */
 	}
 
-	memset(&smp, 0, sizeof smp);
-	smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
-	smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-	smp.MaxLOD = D3D11_FLOAT32_MAX;
-	hr = ID3D11Device_CreateSamplerState(R.dev, &smp, &R.blit_sampler);
-	if (FAILED(hr)) { r11_fail("the blit sampler", hr); goto out; }
 	R.active = 1;
+	R.main_made = 1;
 out:
-	if (f2) IDXGIFactory2_Release(f2);
-	if (a) IDXGIAdapter1_Release(a);
-	if (f1) IDXGIFactory1_Release(f1);
 	return R.active;
 }
 
@@ -1290,17 +1307,17 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 		R.tss[i][D3DTSS_MINFILTER] = D3DTFN_POINT;
 		R.tss[i][D3DTSS_MIPFILTER] = D3DTFP_NONE;
 	}
-	if (R.dev && (R.w != d->w || R.h != d->h)) {
+	if (R.main_made && (R.w != d->w || R.h != d->h)) {
 		say("d3d11: the main view is %lux%lu now; the device was made for %ux%u - staying with it",
 		    (unsigned long)d->w, (unsigned long)d->h, R.w, R.h);
 		R.dev7 = NULL;
 		return;
 	}
-	if (R.dev && !R.sc) {
+	if (R.main_made && !R.sc) {
 		R.hwnd = d->hwnd;
 		if (!r11_swapchain()) return;
 	}
-	if (!R.dev) {
+	if (!R.main_made) {
 		R.w = d->w;
 		R.h = d->h;
 		R.scale = cfg_int("d3d11", "scale", 1);
@@ -1401,11 +1418,13 @@ static struct r11_tex *r11_find(LPDIRECTDRAWSURFACE7 s)
 	return NULL;
 }
 
-/* A surface the game wrote: whatever texture it is a level of has changed. */
+/* A surface the game wrote: whatever texture it is a level of has changed. (Whenever the device is up -
+ * the radar's pre-match readout is redrawn before the main view has its own: stale copies of it, half
+ * drawn, showed dark boxes behind its text.) */
 static void r11_surface_written(void *s)
 {
 	int i, k;
-	if (!R.active) return;
+	if (!R.core) return;
 	for (i = 0; i < R.ntx; i++)
 		for (k = 0; k < R.tx[i].nlv; k++)
 			if (R.tx[i].lv[k] == s) { R.tx[i].gen++; return; }
