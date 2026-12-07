@@ -350,6 +350,37 @@ static DWORD rr_lines(D3DPRIMITIVETYPE t, const float *v, DWORD nv, const WORD *
 
 static void rr_ring(int k);
 
+/* The states a radar draw depends on, read from its Direct3D 7 device itself before each draw. What its
+ * SetRenderState calls alone said was not all: the readout's text (Arial atlases, ARGB 4444) is drawn
+ * blended SRCALPHA/INVSRCALPHA, set by a way those calls never saw (state blocks, it seems) - ours drew
+ * each letter's quad solid, a black box (6 December 2026). A few dozen cheap calls a frame. */
+static void rr_sync_states(void)
+{
+	static const D3DRENDERSTATETYPE rs[] = { D3DRENDERSTATE_ALPHABLENDENABLE, D3DRENDERSTATE_SRCBLEND, D3DRENDERSTATE_DESTBLEND,
+		D3DRENDERSTATE_ALPHATESTENABLE, D3DRENDERSTATE_ALPHAREF, D3DRENDERSTATE_ALPHAFUNC, D3DRENDERSTATE_COLORKEYENABLE,
+		D3DRENDERSTATE_TEXTUREFACTOR, D3DRENDERSTATE_SPECULARENABLE, D3DRENDERSTATE_SHADEMODE, D3DRENDERSTATE_CULLMODE };
+	static const D3DTEXTURESTAGESTATETYPE ts[] = { D3DTSS_COLOROP, D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+		D3DTSS_ALPHAOP, D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_ADDRESSU, D3DTSS_ADDRESSV, D3DTSS_MAGFILTER, D3DTSS_MINFILTER };
+	LPDIRECT3DDEVICE7 dv = (LPDIRECT3DDEVICE7)RR.dev7;
+	static int told;
+	DWORD v;
+	unsigned i, st;
+	int changed = 0;
+	if (!dv) return;
+	for (i = 0; i < sizeof rs / sizeof rs[0]; i++)
+		if (SUCCEEDED(IDirect3DDevice7_GetRenderState(dv, rs[i], &v)) && rs[i] < 256) {
+			if (RR.rs[rs[i]] != v) changed++;
+			RR.rs[rs[i]] = v;
+		}
+	for (st = 0; st < 2; st++)
+		for (i = 0; i < sizeof ts / sizeof ts[0]; i++)
+			if (SUCCEEDED(IDirect3DDevice7_GetTextureStageState(dv, st, ts[i], &v)) && ts[i] < 32) {
+				if (RR.tss[st][ts[i]] != v) changed++;
+				RR.tss[st][ts[i]] = v;
+			}
+	if (changed && told++ < 3) say("d3d11: the radar's states read from its device: %d differed from what we had seen set", changed);
+}
+
 static void r11r_draw(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
 	static float lv[8 * 4 * 2048];
@@ -375,6 +406,7 @@ static void r11r_draw(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, co
 	case D3DPT_TRIANGLESTRIP: topo = D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP; break;
 	default: return;
 	}
+	rr_sync_states();
 	mlrd = g_mlr_drawing;
 	g_mlr_drawing = 0;
 	rr_swap(1);

@@ -32,6 +32,8 @@ struct r11_tex {
 	int nlv;
 	DWORD w, h, rm, gm, bm, am, bits;
 	int cut;				/* alpha cut out (foliage, fences): lit from both sides (mlr_lit) */
+	int ckey;				/* a source colour key: its texels (ckval) read as alpha 0, discarded */
+	DWORD ckval;				/* when the colour key's on (D3DRENDERSTATE_COLORKEYENABLE) */
 	int rendered;				/* another device draws into it: read every frame */
 	DWORD gen, upgen;			/* changed / uploaded */
 	DWORD used;				/* frame last used */
@@ -47,7 +49,7 @@ struct r11_tex {
 struct r11_consts {
 	float vp[4];		/* 2/W, -2/H, the half-pixel offset in game pixels */
 	UINT st0[4];		/* colorop, colorarg1, colorarg2, alphaop */
-	UINT st0b[4];		/* alphaarg1, alphaarg2, a texture bound, - */
+	UINT st0b[4];		/* alphaarg1, alphaarg2, a texture bound, its colour key on */
 	UINT st1[4];
 	UINT st1b[4];
 	float tfactor[4];
@@ -291,6 +293,7 @@ static const char R11_HLSL[] =
 "  float4 dif = misc.w ? i.fd : i.d;\n"
 "  float4 spe = misc.w ? i.fs : i.s;\n"
 "  float4 t0 = st0b.z ? T0.Sample(S0, i.t) : float4(1, 1, 1, 1);\n"
+"  if (st0b.w && t0.a < 0.5) discard;\n"	/* Direct3D 7's colour key: the key's texels (alpha 0 here) not drawn */
 "  float4 cur = dif, c, a;\n"
 "  c = op(st0.x, arg(st0.y, t0, dif, spe, cur), arg(st0.z, t0, dif, spe, cur), t0, dif, cur);\n"
 "  a = op(st0.w, arg(st0b.x, t0, dif, spe, cur), arg(st0b.y, t0, dif, spe, cur), t0, dif, cur);\n"
@@ -299,6 +302,7 @@ static const char R11_HLSL[] =
 "  cur = float4(c.rgb, a.a);\n"
 "  if (st0.x != 1 && st1.x != 1) {\n"
 "    float4 t1 = st1b.z ? T1.Sample(S1, i.t) : float4(1, 1, 1, 1);\n"
+"    if (st1b.w && t1.a < 0.5) discard;\n"
 "    c = op(st1.x, arg(st1.y, t1, dif, spe, cur), arg(st1.z, t1, dif, spe, cur), t1, dif, cur);\n"
 "    a = st1.w == 1 ? cur : op(st1.w, arg(st1b.x, t1, dif, spe, cur), arg(st1b.y, t1, dif, spe, cur), t1, dif, cur);\n"
 "    cur = float4(c.rgb, a.a);\n"
@@ -1510,6 +1514,7 @@ static int r11_read_level(LPDIRECTDRAWSURFACE7 s, uint32_t *out, DWORD w, DWORD 
 			DWORD g = gb ? ((p & t->gm) >> gs) * 255 / ((1u << gb) - 1) : 0;
 			DWORD b = bb ? ((p & t->bm) >> bs) * 255 / ((1u << bb) - 1) : 0;
 			DWORD a = ab ? ((p & t->am) >> as) * 255 / ((1u << ab) - 1) : 255;
+			if (t->ckey && (t->bits == 16 ? (p & 0xFFFF) == (t->ckval & 0xFFFF) : p == t->ckval)) { o[x] = 0; continue; }
 			o[x] = a << 24 | r << 16 | g << 8 | b;
 		}
 	}
@@ -1573,6 +1578,12 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 		t->bm = sd.ddpfPixelFormat.dwBBitMask;
 		t->am = (sd.ddpfPixelFormat.dwFlags & DDPF_ALPHAPIXELS) ? sd.ddpfPixelFormat.dwRGBAlphaBitMask : 0;
 		t->rendered = (sd.ddsCaps.dwCaps & DDSCAPS_3DDEVICE) != 0;
+		{	/* Direct3D 7's colour keying: the radar's text glyphs sit on black, keyed out (ours drew
+			 * them as black boxes, 6 December 2026) */
+			DDCOLORKEY ck;
+			t->ckey = SUCCEEDED(IDirectDrawSurface7_GetColorKey(s, DDCKEY_SRCBLT, &ck));
+			t->ckval = t->ckey ? ck.dwColorSpaceLowValue : 0;
+		}
 		t->lv[t->nlv++] = s;
 		r11_hook_surface(s);
 		memset(&caps, 0, sizeof caps);
@@ -1850,6 +1861,7 @@ static int r11_prepare(void)
 	c->vp[3] = 0.5f;
 	r11_stage_consts(0, c->st0, c->st0b);
 	r11_stage_consts(1, c->st1, c->st1b);
+	c->st0b[3] = c->st1b[3] = 0;
 	for (st = 0; st < 2; st++) {
 		struct r11_tex *t;
 		if (st == 1 && (R.tss[0][D3DTSS_COLOROP] == D3DTOP_DISABLE || R.tss[1][D3DTSS_COLOROP] == D3DTOP_DISABLE)) break;
@@ -1857,6 +1869,11 @@ static int r11_prepare(void)
 			srv[st] = t->srv;
 			smp[st] = r11_sampler(st);
 			(st ? c->st1b : c->st0b)[2] = 1;
+			if (t->ckey) {
+				static int told;
+				if (R.rs[D3DRENDERSTATE_COLORKEYENABLE]) (st ? c->st1b : c->st0b)[3] = 1;
+				else if (told++ < 3) say("d3d11: a colour-keyed texture %p drawn with the colour key off", (void *)R.tex[st]);
+			}
 		}
 	}
 	c->tfactor[0] = ((R.rs[D3DRENDERSTATE_TEXTUREFACTOR] >> 16) & 255) / 255.0f;

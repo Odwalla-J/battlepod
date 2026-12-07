@@ -1499,11 +1499,14 @@ static HRESULT WINAPI h_BltFast(void *s, DWORD x, DWORD y, LPDIRECTDRAWSURFACE7 
 	return ((BltFast_t)SF_ORIG(s, SF_BltFast))(s, x, y, src, sr, fl);
 }
 
+static void gt_surface_dc(void *s, HDC dc);		/* (gditext.c) */
 static HRESULT WINAPI h_GetDC(void *s, HDC *dc)
 {
 	int k = rs_of(s);
-	if (k >= 0) rs_note(k, 2, "GetDC %p", s);
-	return ((GetDC_t)SF_ORIG(s, SF_GetDC))(s, dc);
+	HRESULT hr = ((GetDC_t)SF_ORIG(s, SF_GetDC))(s, dc);
+	if (k >= 0) rs_note(k, 2, "GetDC %p -> dc %p", s, SUCCEEDED(hr) && dc ? (void *)*dc : NULL);
+	if (SUCCEEDED(hr) && dc) gt_surface_dc(s, *dc);
+	return hr;
 }
 
 static HRESULT WINAPI h_Lock(void *s, LPRECT r, LPDDSURFACEDESC2 sd, DWORD fl, HANDLE h)
@@ -3133,6 +3136,7 @@ static void text_hooks(void)
 #include "r11.c"
 #include "d3dprobe.c"
 #include "mlrprobe.c"
+#include "gditext.c"
 typedef void (__fastcall *HudQuad_t)(void *q, void *edx, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5);
 typedef void (__stdcall *DrawQuads_t)(float *v, int n);
 static HudQuad_t o_HudQuad, o_HudQuadDraw;
@@ -3389,6 +3393,7 @@ static void redirect_ctcl(void)
 	iat_hook("USER32.dll", "FindWindowA", i_FindWindowA, (void **)&o_FindWindowA);
 	iat_hook("KERNEL32.dll", "CreateFileMappingA", i_CreateFileMappingA, (void **)&o_CreateFileMappingA);
 	iat_hook("KERNEL32.dll", "ExitProcess", i_ExitProcess, (void **)&o_ExitProcess);
+	gdi_text_install();			/* the game's GDI text ([probe] text; the radar's HD text) */
 	iat_hook("MSVCRT.dll", "exit", i_exit, (void **)&o_exit);
 	iat_hook("MSVCRT.dll", "_exit", i__exit, (void **)&o__exit);
 	snprintf(g_ctcl, sizeof g_ctcl, "%sctcl.ini", g_dir);
