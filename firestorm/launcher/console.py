@@ -217,15 +217,21 @@ def thumbnail(game, file):
 
 class Console:
     """The operator's match, run on the console. mech_table(): [(chassis, variant file or "")] in the
-    console's order; seat(pod_ip, profile_id): the launcher's seating (so the pod's own shim agrees)."""
+    console's order; seat(pod_ip, profile_id): the launcher's seating (so the pod's own shim agrees).
+    game: the console's game folder, or a function giving it (the edition running: Ultimate's has its own
+    missions, and a map's number is its place in that folder's list)."""
 
     def __init__(self, game, mech_table, seat=None, link=None):
-        self.game = game
+        self._game = game
         self.mech_table = mech_table
         self.seat = seat
         self.link = link or Link()
         self.job = {"step": "idle", "error": "", "started": 0}
         self.lock = threading.Lock()
+
+    @property
+    def game(self):
+        return self._game() if callable(self._game) else self._game
 
     def catalog(self):
         mp = maps(self.game)
@@ -264,14 +270,24 @@ class Console:
             if step == "loading":
                 self.job["started"] = time.time()
 
-    def launch(self, match):
-        """Start a match in the background: validated here, its progress in state()["job"]."""
+    def launch(self, match, load_only=False):
+        """Start a match in the background: validated here, its progress in state()["job"]. load_only: set
+        up and LOAD, then wait at "loaded" for launch_loaded() (the console's own LOAD, then LAUNCH)."""
         with self.lock:
             if self.job["step"] in ("setting up", "loading", "launching"):
                 raise ConsoleError("a match is already starting")
         plan = self._plan(match)
-        threading.Thread(target=self._run, args=(plan,), daemon=True).start()
+        threading.Thread(target=self._run, args=(plan, load_only), daemon=True).start()
         return {"players": len(plan["lines"])}
+
+    def launch_loaded(self):
+        """LAUNCH the match LOADed (launch(..., load_only=True))."""
+        with self.lock:
+            if self.job["step"] != "loaded":
+                raise ConsoleError("nothing is loaded: LOAD first")
+            self.job["step"] = "launching"
+        threading.Thread(target=self._launch, daemon=True).start()
+        return {}
 
     def _plan(self, m):
         rule_set = int(m.get("mode") or 0)
@@ -323,7 +339,7 @@ class Console:
                 "print": 1 if (m.get("options") or {}).get("print", True) else 0,
                 "review": 1 if (m.get("options") or {}).get("review", False) else 0}
 
-    def _run(self, plan):
+    def _run(self, plan, load_only=False):
         L = self.link
         try:
             self._step("setting up")
@@ -347,14 +363,26 @@ class Console:
             if L.num("load") != 0:
                 raise ConsoleError("the console would not load")
             self._wait(3, 240, "loading")
-            self._step("launching")
+        except ConsoleError as e:
+            return self._step("failed", str(e))
+        except Exception as e:                  # shown on the page, not lost
+            return self._step("failed", "%s: %s" % (type(e).__name__, e))
+        if load_only:
+            self._step("loaded")                # the pods at their pre-match screens: LAUNCH next
+            return
+        self._step("launching")
+        self._launch()
+
+    def _launch(self):
+        L = self.link
+        try:
             if L.num("launch") != 0:
                 raise ConsoleError("the console would not launch")
             self._wait(5, 120, "launching")
             self._step("running")
         except ConsoleError as e:
             self._step("failed", str(e))
-        except Exception as e:                  # shown on the page, not lost
+        except Exception as e:
             self._step("failed", "%s: %s" % (type(e).__name__, e))
 
     def _wait(self, state, limit, what):
@@ -369,7 +397,11 @@ class Console:
         raise ConsoleError("%s took too long" % what)
 
     def end(self):
-        """End the mission on every pod in one."""
+        """End the mission on every pod in one - or, a match only LOADed, unload it (unload())."""
+        with self.lock:
+            loaded = self.job["step"] == "loaded"
+        if loaded:
+            return self.unload()
         st = self.link.state()
         n = 0
         for p in st.get("pod", []):
@@ -378,3 +410,31 @@ class Console:
                 n += 1
         self._step("idle")
         return {"ended": n}
+
+    def unload(self):
+        """A LOADed match taken off the pods. End Mission does nothing before LAUNCH, and the console's own
+        Unload order (103) was "disabled for release"; its operator Kills the pod's game (order 0) and Loads
+        it again (100): done here, then the pods waited for to be ready (about 7 s each)."""
+        pods = [p["i"] for p in self.link.state().get("pod", []) if p.get("game_state") == 2]
+        self._step("unloading")
+        threading.Thread(target=self._unload, args=(pods,), daemon=True).start()
+        return {"unloading": len(pods)}
+
+    def _unload(self, pods):
+        try:
+            for i in pods:
+                self.link.num("order %d 0" % i)
+            end = time.time() + 60
+            while time.time() < end and any(p.get("game_link") == 1 for p in self.link.state().get("pod", []) if p["i"] in pods):
+                time.sleep(1)
+            for i in pods:
+                self.link.num("order %d 100" % i)
+            end = time.time() + 120
+            while time.time() < end:
+                st = {p["i"]: p for p in self.link.state().get("pod", [])}
+                if all(st.get(i, {}).get("game_link") == 1 and st.get(i, {}).get("game_state") == 1 for i in pods):
+                    return self._step("idle")
+                time.sleep(1.5)
+            self._step("failed", "the pods did not come back after unloading: start them again from Play")
+        except Exception as e:
+            self._step("failed", "unloading: %s" % e)

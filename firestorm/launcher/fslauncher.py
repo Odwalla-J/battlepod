@@ -755,7 +755,8 @@ class Launcher:
                                        careers=lambda roster: self.careers.summary(roster))
         self.careers = career.Careers(game)
         # the match console (console.py): the operator's match, run on the console by its own natives
-        self.match = console.Console(game, lambda: mech_table(self.game), seat=self._match_seat)
+        self.match = console.Console(lambda: self.edition_folder(self.edition), lambda: mech_table(self.game),
+                                     seat=self._match_seat)       # (the maps: the edition's own folder)
         self.bt3 = bt3.BT3(os.path.dirname(os.path.dirname(game)))
         self.mfd_boards = []
         self.mfd_new = []               # CH340 ports with no MFD firmware answering: boards to flash
@@ -2832,7 +2833,7 @@ def make_handler(app):
             if path == "/api/match/state":
                 return self.send(200, app.match.state())
             if path.startswith("/api/match/thumb/"):
-                png = console.thumbnail(app.game, urllib.parse.unquote(path[len("/api/match/thumb/"):]).replace(".png", ""))
+                png = console.thumbnail(app.match.game, urllib.parse.unquote(path[len("/api/match/thumb/"):]).replace(".png", ""))
                 if not png:
                     return self.send(404, {"error": "no picture"})
                 return self.send(200, png, "image/png")
@@ -2963,9 +2964,16 @@ def make_handler(app):
                     out = app.match_window(force=True)
                     out["ok"] = True
                     return self.send(200, out)
-                elif self.path in ("/api/match/launch", "/api/match/end"):
+                elif self.path in ("/api/match/launch", "/api/match/load", "/api/match/end"):
                     try:
-                        out = app.match.launch(body) if self.path.endswith("launch") else app.match.end()
+                        if self.path.endswith("load"):
+                            out = app.match.launch(body, load_only=True)
+                        elif self.path.endswith("end"):
+                            out = app.match.end()
+                        elif body.get("loaded"):        # what LOAD put on the pods
+                            out = app.match.launch_loaded()
+                        else:
+                            out = app.match.launch(body)
                     except console.ConsoleError as e:
                         return self.send(400, {"error": str(e)})
                     out["ok"] = True

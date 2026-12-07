@@ -62,6 +62,7 @@ const MX_MARKUP = `
       <div class="mx-launchbar">
         <div class="mx-status" id="mx-status">Connecting to the console...</div>
         <button class="btn ghost" id="mx-end" hidden>End mission</button>
+        <button class="big mx-load" id="mx-load" title="Set the match up and load it on the pods; LAUNCH starts it">LOAD</button>
         <button class="big mx-launch" id="mx-launch">LAUNCH</button>
       </div>
 `;
@@ -223,19 +224,30 @@ function podLive(i) {
 }
 
 function mxStatus() {
-  const st = MX.state, el = $("#mx-status"), btn = $("#mx-launch"), end = $("#mx-end");
-  if (!st) { el.textContent = "Connecting to the console..."; btn.disabled = true; return; }
-  const job = st.job || {}, running = (st.pod || []).some(p => p.game_state === 2 || p.game_state === 3);
-  end.hidden = !running;
-  const busy = ["setting up", "loading", "launching"].includes(job.step);
+  const st = MX.state, el = $("#mx-status"), btn = $("#mx-launch"), load = $("#mx-load"), end = $("#mx-end");
+  if (!st) { el.textContent = "Connecting to the console..."; btn.disabled = load.disabled = true; return; }
+  const job = st.job || {}, pods = st.pod || [];
+  // LOADed: the pods at their pre-match screens (2), waiting for LAUNCH
+  const loaded = job.step === "loaded" && pods.some(p => p.game_state === 2) && !pods.some(p => p.game_state === 3);
+  const running = !loaded && pods.some(p => p.game_state === 2 || p.game_state === 3);
+  const busy = ["setting up", "loading", "launching", "unloading"].includes(job.step);
+  end.hidden = busy || !(running || loaded);
+  end.textContent = loaded ? "Unload" : "End mission";
   btn.disabled = !st.reachable || busy || running;
+  load.disabled = !st.reachable || busy || running || loaded;
   if (!st.reachable) {
     el.innerHTML = /no match API/.test(st.error || "") ? `<span class="err">${esc(st.error)}</span>`
       : '<span class="err">The console is not running.</span> Start it from Play (Firestorm &amp; Ultimate), then come back.';
     return;
   }
   if (job.step === "failed") { el.innerHTML = `<span class="err">Could not start: ${esc(job.error)}</span>`; return; }
-  if (busy) { el.innerHTML = `<span class="warn">${{ "setting up": "Setting up the match...", loading: "Loading the pods...", launching: "Launching..." }[job.step]}</span>`; return; }
+  if (busy) { el.innerHTML = `<span class="warn">${{ "setting up": "Setting up the match...", loading: "Loading the pods...", launching: "Launching...", unloading: "Unloading: restarting the pods' game..." }[job.step]}</span>`; return; }
+  if (loaded) {
+    const n = pods.filter(p => p.game_state === 2).length;
+    el.innerHTML = `<span class="live">Loaded</span> on ${n} pod${n === 1 ? "" : "s"}: LAUNCH starts the match` +
+      (MX.loadedSig && MX.loadedSig !== mxSig() ? ' <span class="warn">- the setup changed since LOAD: the pods have the loaded one (Unload to load again)</span>' : "");
+    return;
+  }
   if (running) {
     const t = Math.max(...(st.pod || []).map(p => p.game_time || 0));
     el.innerHTML = `<span class="live">In a mission</span>${t > 0 ? ` - ${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")} left` : ""}`;
@@ -299,7 +311,8 @@ $("#mx-fill").addEventListener("click", () => {
 });
 $("#mx-clearbots").addEventListener("click", () => { MX.lines = MX.lines.filter(l => l.kind !== "bot"); mxSave(); mxRender(); });
 
-$("#mx-launch").addEventListener("click", async () => {
+// the match as the console gets it
+function mxMatch() {
   const lines = MX.lines.map(l => {
     if (l.kind === "pod") {
       if (!l.profile) return null;
@@ -309,14 +322,32 @@ $("#mx-launch").addEventListener("click", async () => {
     }
     return { kind: "bot", skill: l.skill, mech: l.mech, team: l.team };
   }).filter(Boolean);
-  $("#mx-launch").disabled = true;
-  const r = await api("/api/match/launch", { mode: MX.mode, map: MX.map, options: mxOpts(), lines }).catch(e => ({ error: String(e) }));
+  return { mode: MX.mode, map: MX.map, options: mxOpts(), lines };
+}
+const mxSig = () => JSON.stringify(mxMatch());
+async function mxGo(path, body) {
+  $("#mx-launch").disabled = $("#mx-load").disabled = true;
+  const r = await api(path, body).catch(e => ({ error: String(e) }));
   if (r.error) $("#mx-status").innerHTML = `<span class="err">${esc(r.error)}</span>`;
   mxSave();
   mxPoll();
+  return r;
+}
+$("#mx-load").addEventListener("click", async () => {
+  const m = mxMatch(), r = await mxGo("/api/match/load", m);
+  if (!r.error) MX.loadedSig = JSON.stringify(m);
+});
+$("#mx-launch").addEventListener("click", async () => {
+  const st = MX.state || {}, job = st.job || {};
+  // LOADed already: LAUNCH that; else load and launch in one
+  if (job.step === "loaded") return mxGo("/api/match/launch", { loaded: true });
+  MX.loadedSig = null;
+  mxGo("/api/match/launch", mxMatch());
 });
 $("#mx-end").addEventListener("click", async () => {
-  if (!confirm("End the mission on every pod?")) return;
+  const loaded = ((MX.state || {}).job || {}).step === "loaded";
+  if (!confirm(loaded ? "Unload the match from every pod?" : "End the mission on every pod?")) return;
+  MX.loadedSig = null;
   await api("/api/match/end", {}).catch(() => null);
   mxPoll();
 });

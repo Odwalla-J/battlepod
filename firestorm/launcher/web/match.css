@@ -63,7 +63,8 @@
 .mx-status .live { color: var(--ok); }
 .mx-launch { min-width: 220px; font-size: 20px; padding: 10px 26px;
   background: repeating-linear-gradient(-45deg, #b3261b 0 14px, #1a0705 14px 28px); }
-.mx-launch:disabled { filter: grayscale(.8); opacity: .5; cursor: default; }
+.mx-launch:disabled, .mx-load:disabled { filter: grayscale(.8); opacity: .5; cursor: default; }
+.mx-load { min-width: 140px; font-size: 20px; padding: 10px 22px; background: #1d2a1a; border-color: var(--ok); color: #e7ffe0; }
 
 @media (max-width: 1250px) { .mx { grid-template-columns: 1fr 1.4fr; } .mx-mission { grid-column: 1 / -1; } }
 
