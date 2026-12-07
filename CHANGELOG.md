@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Weapon and explosion flashes light the ground (Direct3D 11)**: the
+  renderer now follows every light in the scene (the Adept light
+  constructor/destructor in MW4.exe are hooked), not only those attached to
+  objects drawn that frame, so a flash over open ground lights it too; the
+  16 lights reaching nearest the camera are used. `[d3d11] scene_lights=0`
+  turns it off; `r11 scenelights 0/1` on the control port switches it live.
+
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder
   beside `game` (or `launcher.ini [ultimate] folder=`). Home has a tile for

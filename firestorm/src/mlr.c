@@ -121,6 +121,76 @@ static void mlr_install(void)
 	say("mlr: MLRClipper::DrawShape hooked - the frame's shapes in world space");
 }
 
+/* The scene's lights ([d3d11] scene_lights): every Adept light with a place in
+ * the world - the map's lamps, searchlights, weapons' and explosions' flashes
+ * (gosFX::PointLight -> Adept::TiledLightManager -> a new MLRPointLight) - is
+ * an Adept::FiniteLight, built by 0x50A8C0 (thiscall, its MLR light; kept at
+ * +0x10) and torn down by 0x50A910, whatever its kind. Both are hooked, so the
+ * renderer sees every light, not only those on a shape drawn this frame (a
+ * flash over open ground reaches no shape). Found with the Ghidra project in
+ * FirestormPlay\re (2026-12-07). */
+#define ADEPT_LIGHT_CTOR 0x50A8C0
+#define ADEPT_LIGHT_DTOR 0x50A910
+#define SCENE_LIGHTS 512
+static void *g_scene_light[SCENE_LIGHTS];	/* the live Adept lights */
+static int g_scene_nlight, g_scene_lost;	/* (lost: built while the list was full) */
+static int g_scene_lights_on = 1;		/* [d3d11] scene_lights; the control port's "r11 scenelights" */
+static BYTE *g_lctor_tramp, *g_ldtor_tramp;
+typedef void *(__fastcall *LightCtor_t)(void *self, void *edx, void *mlr);
+typedef void (__fastcall *LightDtor_t)(void *self, void *edx);
+
+static void *__fastcall mlr_light_ctor(void *self, void *edx, void *mlr)
+{
+	void *r = ((LightCtor_t)g_lctor_tramp)(self, 0, mlr);
+	if (g_scene_nlight < SCENE_LIGHTS) g_scene_light[g_scene_nlight++] = self;
+	else g_scene_lost++;
+	(void)edx;
+	return r;
+}
+
+static void __fastcall mlr_light_dtor(void *self, void *edx)
+{
+	int j;
+	for (j = g_scene_nlight - 1; j >= 0; j--)
+		if (g_scene_light[j] == self) { g_scene_light[j] = g_scene_light[--g_scene_nlight]; break; }
+	(void)edx;
+	((LightDtor_t)g_ldtor_tramp)(self, 0);
+}
+
+/* A jump at f to mine; the first n bytes (whole, position-independent
+ * instructions, checked against want) moved to a trampoline. */
+static BYTE *mlr_detour(BYTE *f, const BYTE *want, int n, void *mine)
+{
+	BYTE *t;
+	DWORD old;
+	if (memcmp(f, want, n)) return NULL;
+	if (!(t = VirtualAlloc(NULL, 16, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE))) return NULL;
+	memcpy(t, f, n);
+	t[n] = 0xE9;
+	*(DWORD *)(t + n + 1) = (DWORD)(f + n) - (DWORD)(t + n + 5);
+	VirtualProtect(f, n, PAGE_EXECUTE_READWRITE, &old);
+	f[0] = 0xE9;
+	*(DWORD *)(f + 1) = (DWORD)mine - (DWORD)(f + 5);
+	memset(f + 5, 0x90, n - 5);
+	VirtualProtect(f, n, old, &old);
+	FlushInstructionCache(GetCurrentProcess(), f, n);
+	return t;
+}
+
+static void mlr_lights_install(void)
+{
+	static const BYTE ctor[6] = { 0x56, 0x57, 0x8B, 0x7C, 0x24, 0x0C };	/* push esi; push edi; mov edi, [esp+0Ch] */
+	static const BYTE dtor[5] = { 0xA1, 0x78, 0xB3, 0x81, 0x00 };	/* mov eax, [81B378h] (the tile manager) */
+	if (g_lctor_tramp) return;
+	if (memcmp((BYTE *)ADEPT_LIGHT_CTOR, ctor, 6) || memcmp((BYTE *)ADEPT_LIGHT_DTOR, dtor, 5)) {
+		say("mlr: the scene's light constructor is not where this build has it - shapes' lights only");
+		return;
+	}
+	g_ldtor_tramp = mlr_detour((BYTE *)ADEPT_LIGHT_DTOR, dtor, 5, mlr_light_dtor);	/* (the destructor first: no light followed goes unremoved) */
+	if (g_ldtor_tramp) g_lctor_tramp = mlr_detour((BYTE *)ADEPT_LIGHT_CTOR, ctor, 6, mlr_light_ctor);
+	say(g_lctor_tramp ? "mlr: the scene's lights followed (Adept light constructor/destructor hooked)" : "mlr: scene light hooks failed");
+}
+
 /* MLR's sorted draws (SortData, vtable 0x764748: slot 0 triangles, 1 indexed,
  * 2 points, 3 quads, 4 lines - each a call of GameOS's): wrapped so that the
  * renderer knows which Direct3D draws are MLR's. */

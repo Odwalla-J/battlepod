@@ -1371,6 +1371,8 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.mlr_hide = cfg_int("d3d11", "mlr_hide", 0);
 			R.mlr_replace = cfg_int("d3d11", "mlr_replace", 0);
 			R.mlr_lights = cfg_int("d3d11", "mlr_lights", 1);
+			g_scene_lights_on = cfg_int("d3d11", "scene_lights", 1);
+			if (R.mlr_lights && g_scene_lights_on) mlr_lights_install();
 			R.water_on = cfg_int("d3d11", "water", 0);
 			R.terrain_fine = cfg_int("d3d11", "terrain_fine", 1);
 			if (R.water_on) { mlr_install(); mlr_sort_install(); }
@@ -2749,6 +2751,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "groundtint")) R.ground_tint = v != 0;
 	else if (!strcmp(name, "twoside")) R.twoside = v != 0;
 	else if (!strcmp(name, "cutshadows")) R.cut_shadows = v != 0;
+	else if (!strcmp(name, "scenelights")) g_scene_lights_on = v != 0;	/* every light of the scene (0: only those on shapes drawn, as before) */
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
 	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 3) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's */	/* every view's shapes cast, as before 5 December */
@@ -2961,33 +2964,66 @@ static void r11_shadow_pass(float *cp)
 #define PROJECT_LIGHT_VTABLE 0x6F6DAC	/* a projected light (a searchlight): +0x84 range, +0xAC its cone's angle */
 
 /* The frame's point and projected lights, in view space: position, inner
- * radius; colour, 1 / (outer - inner); for a cone its axis and cosine. */
+ * radius; colour, 1 / (outer - inner); for a cone its axis and cosine.
+ * Candidates: the lights of the shapes drawn this frame, and (scene_lights)
+ * every light of the scene (mlr.c's Adept lights); when there are more than
+ * max, those whose reach comes nearest the camera. MLR's falloff (0x48B9F0) is
+ * linear, 1 inside the inner radius, 0 past the outer. */
 static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 {
+	enum { NC = 160 };
+	static const float *cand[NC];
+	static float score[NC];
 	const float *c;
-	int j, n = 0;
+	int j, k, nc = 0, n = 0, nscene = 0;
 	static DWORD told;
 	if (!(c = r11_view())) return 0;
-	for (j = 0; j < g_mlr_nflight && n < max; j++) {
-		const float *L = (const float *)g_mlr_flight[j];
-		float d[3], ax[3], in, out, cone = -2;
+	for (j = 0; j < g_mlr_nflight + (g_scene_lights_on ? g_scene_nlight : 0) && nc < NC; j++) {
+		const float *L;
+		float d[3], dd, out;
 		DWORD vt;
+		if (j < g_mlr_nflight) L = (const float *)g_mlr_flight[j];
+		else {
+			const DWORD *A = g_scene_light[j - g_mlr_nflight];
+			if (!mlr_readable(A, 0x18)) continue;
+			L = (const float *)A[4];	/* Adept::FiniteLight +0x10: its MLR light */
+		}
 		if (!mlr_readable(L, 0xB0)) continue;
 		vt = *(const DWORD *)L;
 		if (vt == POINT_LIGHT_VTABLE) {
-			in = L[32]; out = L[33];
-			if (!(out > in && in >= 0 && out < 10000)) continue;
+			out = L[33];
+			if (!(out > L[32] && L[32] >= 0 && out < 10000) || !(L[2] > 1e-4f)) continue;	/* (a flash fading out: intensity 0) */
 		} else if (vt == PROJECT_LIGHT_VTABLE) {
-			in = 0; out = L[33];
+			out = L[33];
 			if (!(out > 1 && out < 10000) || !(L[43] > 0.01f && L[43] < 3.1f)) continue;
-			cone = cosf(L[43] * 0.5f);
 		} else continue;
+		for (k = 0; k < nc && cand[k] != L; k++) ;
+		if (k < nc) continue;		/* (on a shape's list and in the scene's) */
+		d[0] = L[9] - c[3]; d[1] = L[13] - c[7]; d[2] = L[17] - c[11];
+		dd = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+		if (dd > out + 1000.0f) continue;
+		cand[nc] = L;
+		score[nc++] = dd - out;		/* how far from the camera its light ends: < 0, the camera is in it */
+		if (j >= g_mlr_nflight && nscene++ < 4 && GetTickCount() - told > 10000)
+			say("mlr: scene light not on a drawn shape: %s, reach %.0f-%.0f m, colour %.2f %.2f %.2f x %.2f, %.0f m away",
+				vt == POINT_LIGHT_VTABLE ? "point" : "projected", L[32], out, L[3], L[4], L[5], L[2], dd);
+	}
+	while (n < max && nc > 0) {
+		const float *L;
+		float d[3], ax[3], in, out, cone = -2;
+		DWORD vt;
+		int b = 0;
+		for (k = 1; k < nc; k++) if (score[k] < score[b]) b = k;
+		L = cand[b];
+		cand[b] = cand[--nc]; score[b] = score[nc];
+		vt = *(const DWORD *)L;
+		if (vt == POINT_LIGHT_VTABLE) { in = L[32]; out = L[33]; }
+		else { in = 0; out = L[33]; cone = cosf(L[43] * 0.5f); }
 		d[0] = L[9] - c[3]; d[1] = L[13] - c[7]; d[2] = L[17] - c[11];
 		lp[n * 4] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
 		lp[n * 4 + 1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
 		lp[n * 4 + 2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
 		lp[n * 4 + 3] = in;
-		if (lp[n * 4 + 0] * lp[n * 4 + 0] + lp[n * 4 + 1] * lp[n * 4 + 1] + lp[n * 4 + 2] * lp[n * 4 + 2] > (out + 1000.0f) * (out + 1000.0f)) continue;
 		lc[n * 4] = L[3] * (vt == PROJECT_LIGHT_VTABLE ? 1.0f : L[2]);
 		lc[n * 4 + 1] = L[4] * (vt == PROJECT_LIGHT_VTABLE ? 1.0f : L[2]);
 		lc[n * 4 + 2] = L[5] * (vt == PROJECT_LIGHT_VTABLE ? 1.0f : L[2]);
@@ -2999,9 +3035,10 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 		ld[n * 4 + 3] = cone;
 		n++;
 	}
-	if (n && GetTickCount() - told > 10000) {
+	if ((n || g_scene_nlight) && GetTickCount() - told > 10000) {
 		told = GetTickCount();
-		say("mlr: %d point/projected lights lit by us (of %d lights in the frame)", n, g_mlr_nflight);
+		say("mlr: %d point/projected lights lit by us (+%d unused); shapes' lights %d, scene's %d live (%d new to us this frame, %d lost)",
+			n, nc, g_mlr_nflight, g_scene_nlight, nscene, g_scene_lost);
 	}
 	return n;
 }
