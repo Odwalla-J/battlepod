@@ -527,7 +527,7 @@ static const char R11_HLSL[] =
 "    [loop] for (int s = 0; s < 32; s++) {\n"
 "      float3 p = dir * (t0 + (s + jit) * dt);\n"
 "      float3 l = mf_lp[k].xyz - p; float d = length(l); l /= max(d, 1e-4);\n"
-"      float a = saturate(1 - (d - mf_lp[k].w) * mf_lc[k].w) * saturate((dot(-l, mf_ld[k].xyz) - mf_ld[k].w) / (1 - mf_ld[k].w) * 3);\n"
+"      float a = saturate(1 - (d - mf_lp[k].w) * mf_lc[k].w) * smoothstep(0, 1, saturate((dot(-l, mf_ld[k].xyz) - mf_ld[k].w) / (1 - mf_ld[k].w)));\n"	/* (soft across the whole cone: its rim had shown as a hard-edged slab seen from inside) */
 "      a *= a;\n"	/* (gathered near the lamp) */
 "      if (sh && a > 0) a *= beam_vis(p);\n"
 "      a *= 1.25 / pow(1.16 - 0.8 * dot(l, dir), 1.5);\n"	/* Henyey-Greenstein, g 0.4, 1 seen from the side: brighter looking into the light */
@@ -3311,8 +3311,8 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 			}
 		}
 		if (vt == PROJECT_LIGHT_VTABLE && GetTickCount() - told > 10000)
-			say("mlr: projected light %p at %.2f %.2f %.2f in view, axis %.2f %.2f %.2f, range %.0f m, cone %.0f deg",
-			    (const void *)L, lp[n * 4], lp[n * 4 + 1], lp[n * 4 + 2], ld[n * 4], ld[n * 4 + 1], ld[n * 4 + 2], out, L[43] * 57.29578f);
+			say("mlr: projected light %p at %.2f %.2f %.2f in view, axis %.2f %.2f %.2f, range %.0f m (+0x80 %.2f, +0x88 %.4f), cone %.0f deg",
+			    (const void *)L, lp[n * 4], lp[n * 4 + 1], lp[n * 4 + 2], ld[n * 4], ld[n * 4 + 1], ld[n * 4 + 2], out, L[32], L[34], L[43] * 57.29578f);
 		n++;
 	}
 	if ((n || g_scene_nlight) && GetTickCount() - told > 10000) {
