@@ -131,9 +131,17 @@ static struct {
 	int sun_map;			/* [d3d11] sun_method = map */
 	UINT smap_size;
 	float smap_range;
+	double t_far_us, t_sh[2]; int t_shn[2];	/* the far map's draw (us, summed as t_us); the shadow map's without and with it, and their frames */
+	UINT fmap_n; int fmap_on, fmap_ready;	/* the far map's vertices written, the last frame had it, written this frame */
+	ID3D11Buffer *fmap_vb;			/* the far map's triangles, the last frame */
 	ID3D11Texture2D *smap;
 	ID3D11DepthStencilView *smap_dsv;
 	ID3D11ShaderResourceView *smap_srv;
+	UINT fmap_size;			/* [d3d11] sun_far_map_size, sun_far_range (0: none): a second, coarser map past the first */
+	float fmap_range;
+	ID3D11Texture2D *fmap;
+	ID3D11DepthStencilView *fmap_dsv;
+	ID3D11ShaderResourceView *fmap_srv;
 	ID3D11VertexShader *vs_shadow;
 	ID3D11PixelShader *ps_shadow;
 	ID3D11Buffer *cbs;
@@ -389,20 +397,31 @@ static const char R11_HLSL[] =
 "  float4 gb_p;\n"
 "  float4 lt_amb, lt_sun;\n"	/* MLR's G-buffer on (x) */
 "  float4 lk_r0, lk_r1, lk_r2, lk_r3;\n"	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; on, the beams' strength (per metre) */
+"  float4 frow0, frow1, frow2, far_p;\n"	/* the far sun map: view space to its; on, where the near map ends (m), the far one's reach (m), its texel */
 "};\n"
 "Texture2D GB : register(t7);\n"
+"Texture2D<float> SF : register(t16);\n"
 "Texture2D<float> SM : register(t6); SamplerComparisonState SC : register(s1);\n"
 /* Sun shadow from the shadow map: the pixel in the map's space, 3x3 taps. */
-"float sun_map(float3 P, float3 N) {\n"
-"  float3 Q = P + N * (0.006 * P.z + 0.1) + sun.xyz * (0.4 + 0.008 * P.z);\n"	/* off the surface, towards the sun: the receiver is rebuilt from depth, the casters are exact */
+"float sun_tap(Texture2D<float> T, float3 Q, float4 r0, float4 r1, float4 r2, float tx) {\n"	/* one map: 1 lit, 0 shadowed, -1 outside it */
 "  float4 q = float4(Q, 1);\n"
-"  float3 l = float3(dot(lrow0, q), dot(lrow1, q), dot(lrow2, q));\n"
+"  float3 l = float3(dot(r0, q), dot(r1, q), dot(r2, q));\n"
 "  float2 uv = float2(l.x * 0.5 + 0.5, 0.5 - l.y * 0.5);\n"
-"  if (any(uv <= 0) || any(uv >= 1) || l.z >= 1) return 1;\n"
+"  if (any(uv <= 0) || any(uv >= 1) || l.z >= 1) return -1;\n"
 "  float s = 0;\n"
 "  [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++)\n"
-"    s += SM.SampleCmpLevelZero(SC, uv + float2(x, y) * sun_p.w, l.z - 0.0015);\n"
+"    s += T.SampleCmpLevelZero(SC, uv + float2(x, y) * tx, l.z - 0.0015);\n"
 "  return s / 9;\n"
+"}\n"
+"float sun_map(float3 P, float3 N) {\n"
+"  float3 Q = P + N * (0.006 * P.z + 0.1) + sun.xyz * (0.4 + 0.008 * P.z);\n"	/* off the surface, towards the sun: the receiver is rebuilt from depth, the casters are exact */
+"  float a = P.z < far_p.y ? sun_tap(SM, Q, lrow0, lrow1, lrow2, sun_p.w) : -1;\n"
+"  if (far_p.x < 0.5 || P.z < far_p.y * 0.85) return a < 0 ? 1 : a;\n"
+"  float tw = 2 * far_p.w / length(frow0.xyz);\n"	/* its texel in metres: the offset for its coarser texels (the slopes shadowed themselves) */
+"  float b = sun_tap(SF, Q + N * (2.5 * tw) + sun.xyz * (1.5 * tw), frow0, frow1, frow2, far_p.w);\n"	/* past 85% of the near map: blended into the far one, which fades out at its end */
+"  b = b < 0 ? 1 : lerp(b, 1, saturate((P.z - far_p.z * 0.85) / (far_p.z * 0.15)));\n"
+"  if (a < 0) return b;\n"
+"  return lerp(a, b, saturate((P.z - far_p.y * 0.85) / (far_p.y * 0.15)));\n"
 "}\n"
 "Texture2DMS<float> DM : register(t4);\n"
 "float ps_dres(BO i) : SV_Target { return DM.Load(int2(i.p.xy), 0); }\n"
@@ -442,7 +461,7 @@ static const char R11_HLSL[] =
 "  return min(sun_vis0(P, N, uv0, noise), baked_sun(P));\n"
 "}\n"
 "float ps_ao(BO i) : SV_Target {\n"
-"  if (ao_p2.y > 2.5 && sun_p.z > 0.5) {\n"	/* ssao_debug=3: each pixel's depth from the sun against the map's (grey = equal, white = in front) */
+"  if (ao_p2.y > 2.5 && ao_p2.y < 4.5 && sun_p.z > 0.5) {\n"	/* ssao_debug=3: each pixel's depth from the sun against the map's (grey = equal, white = in front) */
 "    float w0 = depth1(i.t); if (w0 <= 0) return 0;\n"
 "    float4 q = float4(view_at(i.t, w0), 1);\n"
 "    float3 l = float3(dot(lrow0, q), dot(lrow1, q), dot(lrow2, q));\n"
@@ -451,7 +470,7 @@ static const char R11_HLSL[] =
 "    float m = SM.Load(int3(int2(uv / sun_p.w), 0));\n"
 "    return saturate(0.5 + (m - l.z) * 200);\n"
 "  }\n"
-"  if (ao_p2.y > 1.5 && sun_p.z > 0.5) { float m = SM.Load(int3(int2(i.t / sun_p.w), 0)); return m < 1 ? 0.2 + 0.8 * frac(m * 8) : 1; }\n"	/* ssao_debug=2: the map */
+"  if (ao_p2.y > 1.5 && ao_p2.y < 2.5 && sun_p.z > 0.5) { float m = SM.Load(int3(int2(i.t / sun_p.w), 0)); return m < 1 ? 0.2 + 0.8 * frac(m * 8) : 1; }\n"	/* ssao_debug=2: the map */
 "  if (ao_p.z < 0.5 && sun.w <= 0) return 1;\n"
 "  float w = depth1(i.t);\n"
 "  if (w <= 0) return 1;\n"
@@ -468,6 +487,7 @@ static const char R11_HLSL[] =
 "    float4 g = GB.Load(int3(int2(i.p.xy), 0));\n"
 "    if (g.w > 0 && abs(g.w - w) < 0.03 * w + 0.3) { P = view_at(i.t, g.w); kind = length(g.xyz); N = g.xyz / max(kind, 1e-4); if (N.z > 0) N = -N; }\n"
 "  }\n"
+"  if (ao_p2.y > 4.5) return sun_vis(P, N, i.t, 0.5);\n"	/* ssao_debug=5: the sun's shadows alone */
 "  if (ao_p2.y > 3.5) return saturate(dot(N, sun.xyz));\n"	/* ssao_debug=4: how squarely each surface faces the sun */
 "  float noise = frac(52.9829189 * frac(dot(i.p.xy, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
 "  float vis = sun_vis(P, N, i.t, noise), shadow = lerp(1 - sun.w, 1, vis);\n"
@@ -1138,7 +1158,7 @@ static int r11_core(const char *why)
 	bd.ByteWidth = sizeof(struct r11_consts);
 	bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cb);
-	bd.ByteWidth = 256;
+	bd.ByteWidth = 320;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cbp);
 	bd.ByteWidth = 80;
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.cbs);
@@ -1222,6 +1242,21 @@ static int r11_init(void)
 		if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateSamplerState(R.dev, &cs, &R.smp_cmp);
 		if (FAILED(h2)) { say("d3d11: no shadow map (%08lX) - the screen-space sun shadow instead", (unsigned long)h2); R.sun_map = 0; }
 		else say("d3d11: sun shadows from a %ux%u map over %.0f m", R.smap_size, R.smap_size, R.smap_range);
+		if (SUCCEEDED(h2) && R.fmap_range > 0) {	/* the far map: as the near one */
+			td.Width = td.Height = R.fmap_size;
+			h2 = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.fmap);
+			if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateDepthStencilView(R.dev, (ID3D11Resource *)R.fmap, &dv, &R.fmap_dsv);
+			if (SUCCEEDED(h2)) h2 = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.fmap, &sv, &R.fmap_srv);
+			if (SUCCEEDED(h2)) {
+				D3D11_BUFFER_DESC fb;
+				memset(&fb, 0, sizeof fb);
+				fb.ByteWidth = 600000 * 16; fb.Usage = D3D11_USAGE_DYNAMIC;
+				fb.BindFlags = D3D11_BIND_VERTEX_BUFFER; fb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+				h2 = ID3D11Device_CreateBuffer(R.dev, &fb, NULL, &R.fmap_vb);
+			}
+			if (FAILED(h2)) { say("d3d11: no far sun map (%08lX)", (unsigned long)h2); R.fmap_range = 0; R.fmap_srv = NULL; }
+			else say("d3d11: far sun shadows from a %ux%u map out to %.0f m", R.fmap_size, R.fmap_size, R.fmap_range);
+		}
 	}
 
 	if (R.mlr_debug || R.mlr_shadows) {
@@ -1467,6 +1502,10 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			if (R.smap_size < 512 || R.smap_size > 8192) R.smap_size = 4096;
 			cfg_str("d3d11", "sun_map_range", "400", v, sizeof v); R.smap_range = (float)atof(v);
 			if (R.smap_range < 20) R.smap_range = 400;
+			R.fmap_size = cfg_int("d3d11", "sun_far_map_size", 2048);
+			if (R.fmap_size < 512 || R.fmap_size > 8192) R.fmap_size = 2048;
+			cfg_str("d3d11", "sun_far_range", "1500", v, sizeof v); R.fmap_range = (float)atof(v);
+			if (R.fmap_range < R.smap_range * 1.2f) R.fmap_range = 0;
 			if (cfg_int("d3d11", "mlr", 0) || cfg_int("d3d11", "mlr_debug", 0)) mlr_install();
 			if (cfg_int("d3d11", "mlr_shadows", 0)) mlr_install();
 			R.mlr_debug = cfg_int("d3d11", "mlr_debug", 0) && g_mlr_on;
@@ -2863,6 +2902,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "skyambient")) R.sky_amb = (int)v;
 	else if (!strcmp(name, "beams")) R.beams = (int)v;
 	else if (!strcmp(name, "blobs")) R.blobs = v != 0;
+	else if (!strcmp(name, "sunfar") && R.fmap_srv) R.fmap_range = v >= R.smap_range * 1.2f ? v : 0;	/* the far sun map's reach (m), 0 off */
 	else if (!strcmp(name, "spldump")) g_r11_spldump = 1;	/* research: the searchlight's next shadow map to d3d11-spl.pgm */	/* research: a searchlight beside the camera (r11_mlr_lights) */
 	else if (!strcmp(name, "twoside")) R.twoside = v != 0;
 	else if (!strcmp(name, "cutshadows")) R.cut_shadows = v != 0;
@@ -2878,11 +2918,13 @@ static void r11_ctl(const char *s)
 /* The shadow map from MLR's meshes: every triangle of every shape drawn this
  * frame, shape -> world -> camera (view) -> the map, on the CPU; drawn
  * depth-only. The shadow pass's state is set. 1 if drawn. */
-static UINT r11_mlr_shadow_shape(void *shape, const float *M, const float *c, const float *rows, const float *wrow, float *out, UINT n, UINT max)
+/* rows2, out2, n2: the far sun map's too, from the same vertices (NULL: none); rows NULL: only those */
+static UINT r11_mlr_shadow_shape2(void *shape, const float *M, const float *c, const float *rows, const float *wrow, float *out, UINT n, UINT max,
+				  const float *rows2, float *out2, UINT *n2)
 {
 	void **prims;
 	int np = mlr_shape_prims(shape, &prims), k, t;
-		for (k = 0; k < np && n + 3 <= max; k++) {
+		for (k = 0; k < np && n + 3 <= max && (!n2 || *n2 + 3 <= max); k++) {
 			const float *pv;
 			const BYTE *ix;
 			int nv, ni, e;
@@ -2904,8 +2946,8 @@ static UINT r11_mlr_shadow_shape(void *shape, const float *M, const float *c, co
 				}
 				if (y1 - y0 < 0.3f) { R.sh_water++; continue; }
 			}
-			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
-				float q[3][4];
+			for (t = 0; t + 2 < ni && n + 3 <= max && (!n2 || *n2 + 3 <= max); t += 3) {
+				float q[3][4], q2[3][4];
 				for (e = 0; e < 3; e++) {
 					const float *P;
 					float d[3], v[3];
@@ -2918,17 +2960,30 @@ static UINT r11_mlr_shadow_shape(void *shape, const float *M, const float *c, co
 					v[1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
 					v[2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
 					if (v[2] < 3.0f && v[2] > -3.0f && v[0] * v[0] + v[1] * v[1] < 25.0f) break;	/* the cockpit */
-					q[e][0] = rows[0] * v[0] + rows[1] * v[1] + rows[2] * v[2] + rows[3];
-					q[e][1] = rows[4] * v[0] + rows[5] * v[1] + rows[6] * v[2] + rows[7];
-					q[e][2] = rows[8] * v[0] + rows[9] * v[1] + rows[10] * v[2] + rows[11];
-					q[e][3] = wrow ? wrow[0] * v[0] + wrow[1] * v[1] + wrow[2] * v[2] + wrow[3] : 1.0f;	/* (a searchlight's: perspective) */
+					if (rows) {
+						q[e][0] = rows[0] * v[0] + rows[1] * v[1] + rows[2] * v[2] + rows[3];
+						q[e][1] = rows[4] * v[0] + rows[5] * v[1] + rows[6] * v[2] + rows[7];
+						q[e][2] = rows[8] * v[0] + rows[9] * v[1] + rows[10] * v[2] + rows[11];
+						q[e][3] = wrow ? wrow[0] * v[0] + wrow[1] * v[1] + wrow[2] * v[2] + wrow[3] : 1.0f;	/* (a searchlight's: perspective) */
+					}
+					if (rows2) {
+						q2[e][0] = rows2[0] * v[0] + rows2[1] * v[1] + rows2[2] * v[2] + rows2[3];
+						q2[e][1] = rows2[4] * v[0] + rows2[5] * v[1] + rows2[6] * v[2] + rows2[7];
+						q2[e][2] = rows2[8] * v[0] + rows2[9] * v[1] + rows2[10] * v[2] + rows2[11];
+						q2[e][3] = 1.0f;
+					}
 				}
 				if (e < 3) continue;
-				memcpy(out + n * 4, q, sizeof q);
-				n += 3;
+				if (rows) { memcpy(out + n * 4, q, sizeof q); n += 3; }
+				if (rows2) { memcpy(out2 + *n2 * 4, q2, sizeof q2); *n2 += 3; }
 			}
 		}
 	return n;
+}
+
+static UINT r11_mlr_shadow_shape(void *shape, const float *M, const float *c, const float *rows, const float *wrow, float *out, UINT n, UINT max)
+{
+	return r11_mlr_shadow_shape2(shape, M, c, rows, wrow, out, n, max, NULL, NULL, NULL);
 }
 
 /* A shape of the main view's own, not at the camera: what the scene is drawn from, and casts its
@@ -2944,40 +2999,56 @@ static int r11_main_view_shape(const float *M, const float *cc, const float *c)
 	return cc && mlr_readable(cc, 0x74) && fabsf(cc[20] - c[3]) <= 0.5f && fabsf(cc[24] - c[7]) <= 0.5f && fabsf(cc[28] - c[11]) <= 0.5f;
 }
 
-static int r11_mlr_shadow(const float *rows)
+/* The frame's MLR meshes from the sun into the shadow map (drawn here), and with frows into the far
+ * map's buffer too (R.fmap_n vertices; r11_far_draw): one walk of the shapes for both - a second walk
+ * cost 1-4 ms. The far map leaves out what lies within half the near map's reach (it casts there). */
+static int r11_mlr_shadow(const float *rows, const float *frows)
 {
 	const float *c;
-	D3D11_MAPPED_SUBRESOURCE m;
-	float *out;
-	UINT n = 0, max = 600000, stride = 16, off = 0;
-	int i, j, kept = 0;
+	D3D11_MAPPED_SUBRESOURCE m, m2;
+	float *out, *out2 = NULL;
+	float reach = R.smap_range + 200.0f, freach = R.fmap_range + 200.0f, skip = R.smap_range * 0.5f;
+	UINT n = 0, n2 = 0, max = 600000, stride = 16, off = 0;
+	int i, j, kept = 0, skipped = 0;
 	static DWORD told;
 
+	R.fmap_ready = 0;
 	if (!(c = r11_view())) return 0;
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
 	out = m.pData;
+	if (frows && SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.fmap_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m2))) out2 = m2.pData;
 	mlr_regions_forget();				/* (the frame's shapes, read again at its end: some may be gone) */
 	R.sh_water = 0;
-	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++)
-		if (r11_main_view_shape(g_mlr_shapes[i].m, g_mlr_shapes[i].clipper, c))
-			n = r11_mlr_shadow_shape(g_mlr_shapes[i].shape, g_mlr_shapes[i].m, c, rows, NULL, out, n, max);
+	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++) {
+		const float *M = g_mlr_shapes[i].m;
+		float dd = (M[3] - c[3]) * (M[3] - c[3]) + (M[7] - c[7]) * (M[7] - c[7]) + (M[11] - c[11]) * (M[11] - c[11]);
+		int to_far = out2 && dd >= skip * skip;
+		if (out2 && !to_far) skipped++;
+		if (r11_main_view_shape(M, g_mlr_shapes[i].clipper, c))
+			n = r11_mlr_shadow_shape2(g_mlr_shapes[i].shape, M, c, rows, NULL, out, n, max, to_far ? frows : NULL, out2, to_far ? &n2 : NULL);
+	}
 	for (i = 0; g_mlr_keep_on && i < g_mlr_nkeep && n + 3 <= max; i++) {	/* out of view lately: casters still */
 		const float *M = g_mlr_keep[i].m;
-		float dx = M[3] - c[3], dy = M[7] - c[7], dz = M[11] - c[11];
-		if (dx * dx + dy * dy + dz * dz > (R.smap_range + 200.0f) * (R.smap_range + 200.0f)) continue;
+		float dx = M[3] - c[3], dy = M[7] - c[7], dz = M[11] - c[11], dd = dx * dx + dy * dy + dz * dz;
+		int nearm = dd <= reach * reach, to_far = out2 && dd >= skip * skip && dd <= freach * freach;
+		if (!nearm && !to_far) continue;
 		if (!r11_main_view_shape(M, g_mlr_keep[i].clipper, c)) continue;
 		for (j = 0; j < g_mlr_nshapes && g_mlr_shapes[j].shape != g_mlr_keep[i].shape; j++) ;
 		if (j < g_mlr_nshapes) continue;
 		g_mlr_fresh = 1;
-		if (mlr_keep_ok(g_mlr_keep[i].shape)) { n = r11_mlr_shadow_shape(g_mlr_keep[i].shape, M, c, rows, NULL, out, n, max); kept++; }
+		if (mlr_keep_ok(g_mlr_keep[i].shape)) {
+			n = r11_mlr_shadow_shape2(g_mlr_keep[i].shape, M, c, nearm ? rows : NULL, NULL, out, n, max, to_far ? frows : NULL, out2, to_far ? &n2 : NULL);
+			kept++;
+		}
 		g_mlr_fresh = 0;
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlr_vb, 0);
+	if (out2) { ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.fmap_vb, 0); R.fmap_n = n2; R.fmap_ready = 1; }
 	R.mlr_tris = n / 3;
 	if (GetTickCount() - told > 10000) {
 		told = GetTickCount();
-		say("mlr: the shadow map from %d shapes and %d kept ones (of %d), %u triangles; %d water pieces left out",
-		    g_mlr_nshapes, kept, g_mlr_nkeep, n / 3, R.sh_water);
+		say("mlr: the shadow map from %d shapes and %d kept ones (of %d), %u triangles; %d water pieces left out; the far map %u triangles (%d shapes near left out)",
+		    g_mlr_nshapes, kept, g_mlr_nkeep, n / 3, R.sh_water, n2 / 3, skipped);
 	}
 	if (!n) return 0;
 	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
@@ -3100,19 +3171,13 @@ static int r11_spl_pass(void)
 	return 1;
 }
 
-/* The frame's opaque triangles drawn again, from the sun, into the shadow
- * map: an orthographic view along the sun's light covering the view frustum
- * out to sun_map_range. Sets cp[22..35] (map on, texel, the view-to-map rows). */
-static void r11_shadow_pass(float *cp)
+/* The sun's orthographic view (view space -> map: x, y in -1..1, z in 0..1) covering the view frustum
+ * from z0 to z1 metres, with casters up to 150 m on the sun's side. */
+static void r11_sun_rows(const float *cp, float z0, float z1, float *rows)
 {
 	float L[3] = { cp[16], cp[17], cp[18] }, d[3], up[3] = { 0, 1, 0 }, ax[3], ay[3];
 	float tx = 1.0f / cp[0], ty = 1.0f / cp[1], mn[3] = { 1e30f, 1e30f, 1e30f }, mx[3] = { -1e30f, -1e30f, -1e30f };
-	float hx, hy, cx, cy, zr, zmin, rows[12], sc[20];
-	D3D11_MAPPED_SUBRESOURCE m;
-	D3D11_VIEWPORT v;
-	UINT stride = 32, off = 0;
-	ID3D11ShaderResourceView *lastsrv = (ID3D11ShaderResourceView *)1;
-	float lastat = -1;
+	float hx, hy, cx, cy, zr, zmin;
 	int i, k;
 
 	d[0] = -L[0]; d[1] = -L[1]; d[2] = -L[2];
@@ -3121,8 +3186,8 @@ static void r11_shadow_pass(float *cp)
 	hx = sqrtf(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
 	for (k = 0; k < 3; k++) ax[k] /= hx;
 	ay[0] = d[1] * ax[2] - d[2] * ax[1]; ay[1] = d[2] * ax[0] - d[0] * ax[2]; ay[2] = d[0] * ax[1] - d[1] * ax[0];
-	for (i = 0; i < 8; i++) {			/* the frustum's corners, 1 m to the range */
-		float z = (i & 4) ? R.smap_range : 1.0f, P[3], q[3];
+	for (i = 0; i < 8; i++) {			/* the frustum's corners, z0 to z1 */
+		float z = (i & 4) ? z1 : z0, P[3], q[3];
 		P[0] = ((i & 1) ? tx : -tx) * z; P[1] = ((i & 2) ? ty : -ty) * z; P[2] = z;
 		q[0] = P[0] * ax[0] + P[1] * ax[1] + P[2] * ax[2];
 		q[1] = P[0] * ay[0] + P[1] * ay[1] + P[2] * ay[2];
@@ -3135,7 +3200,55 @@ static void r11_shadow_pass(float *cp)
 	zr = mx[2] - zmin;
 	for (k = 0; k < 3; k++) { rows[k] = ax[k] / hx; rows[4 + k] = ay[k] / hy; rows[8 + k] = d[k] / zr; }
 	rows[3] = -cx / hx; rows[7] = -cy / hy; rows[11] = -zmin / zr;
+}
 
+/* The far map ([d3d11] sun_far_range): the sun's view of the frustum from 85% of the near map's reach
+ * to sun_far_range, from MLR's meshes (r11_mlr_shadow wrote them, rows from r11_sun_rows). Its texels
+ * are coarser (2048 over ~3 km: 1.5 m); out there they are a few pixels. Sets cp[64..79]. */
+static void r11_far_draw(float *cp, const float *rows)
+{
+	D3D11_VIEWPORT v;
+	ID3D11ShaderResourceView *nul = NULL;
+	UINT stride = 16, off = 0;
+	uint32_t t0 = qpc_us();
+	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 16, 1, &nul);
+	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, R.fmap_dsv);
+	ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.fmap_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+	if (R.fmap_n) {
+		v.TopLeftX = 0; v.TopLeftY = 0; v.Width = v.Height = (float)R.fmap_size; v.MinDepth = 0; v.MaxDepth = 1;
+		ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+		ID3D11DeviceContext_RSSetState(R.ctx, R.rs_shadow);
+		ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_shadow, 0);
+		ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+		ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
+		ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.fmap_vb, &stride, &off);
+		ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+		ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_dbg, NULL, 0);
+		ID3D11DeviceContext_PSSetShader(R.ctx, NULL, NULL, 0);
+		ID3D11DeviceContext_Draw(R.ctx, R.fmap_n, 0);
+	}
+	R.t_far_us += qpc_us() - t0;
+	memcpy(cp + 64, rows, 12 * sizeof *rows);
+	cp[76] = 1.0f; cp[77] = R.smap_range; cp[78] = R.fmap_range; cp[79] = 1.0f / R.fmap_size;
+}
+
+/* The frame's opaque triangles drawn again, from the sun, into the shadow
+ * map: an orthographic view along the sun's light covering the view frustum
+ * out to sun_map_range. Sets cp[22..35] (map on, texel, the view-to-map rows). */
+static void r11_shadow_pass(float *cp)
+{
+	float rows[12], frows[12], sc[20];
+	int to_far = R.fmap_range > 0 && R.fmap_srv && R.fmap_vb;
+	D3D11_MAPPED_SUBRESOURCE m;
+	D3D11_VIEWPORT v;
+	UINT stride = 32, off = 0;
+	ID3D11ShaderResourceView *lastsrv = (ID3D11ShaderResourceView *)1;
+	float lastat = -1;
+	int i, ok = 0;
+
+	r11_sun_rows(cp, 1.0f, R.smap_range, rows);
+	if (to_far) r11_sun_rows(cp, R.smap_range * 0.85f, R.fmap_range, frows);
+	R.fmap_ready = 0;
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, R.smap_dsv);
 	ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.smap_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
 	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = v.Height = (float)R.smap_size; v.MinDepth = 0; v.MaxDepth = 1;
@@ -3152,7 +3265,7 @@ static void r11_shadow_pass(float *cp)
 	ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 2, 1, &R.cbs);
 	sc[0] = 2.0f / R.w; sc[1] = -2.0f / R.h; sc[2] = cp[0]; sc[3] = cp[1];
 	memcpy(sc + 4, rows, sizeof rows);
-	{ uint32_t t0 = qpc_us(); int ok = R.mlr_shadows && g_mlr_nshapes && r11_mlr_shadow(rows); R.t_us[1] += qpc_us() - t0; i = ok ? R.nsh : 0; }	/* drawn from MLR's meshes */
+	{ uint32_t t0 = qpc_us(); ok = R.mlr_shadows && g_mlr_nshapes && r11_mlr_shadow(rows, to_far ? frows : NULL); R.t_us[1] += qpc_us() - t0; R.t_sh[to_far] += qpc_us() - t0; R.t_shn[to_far]++; i = ok ? R.nsh : 0; }	/* drawn from MLR's meshes */
 	for (; i < R.nsh; i++) {
 		float at = R.sh[i].atest;
 		if (at != lastat) {
@@ -3171,6 +3284,7 @@ static void r11_shadow_pass(float *cp)
 		if (R.sh[i].indexed) ID3D11DeviceContext_DrawIndexed(R.ctx, R.sh[i].count, R.sh[i].first, R.sh[i].base);
 		else ID3D11DeviceContext_Draw(R.ctx, R.sh[i].count, R.sh[i].base);
 	}
+	if (to_far && R.fmap_ready) r11_far_draw(cp, frows);	/* (MLR's meshes only) */
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, NULL);
 	ID3D11DeviceContext_RSSetState(R.ctx, NULL);
 	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, NULL, 0);
@@ -3401,7 +3515,7 @@ static void r11_blobs(float *o)
 {
 	const float *c = r11_view();
 	int j, n = 0;
-	float reach = R.sun_mapped ? R.smap_range : 0;
+	float reach = R.sun_mapped ? (R.fmap_on ? R.fmap_range : R.smap_range) : 0;
 	memset(o, 0, (4 + 64) * sizeof *o);
 	if (!R.blobs || !c) return;
 	for (j = 0; j < g_mlr_nflight + g_scene_nlight && n < 8; j++) {
@@ -4164,7 +4278,7 @@ static int r11_present(struct dev *d)
 		ID3D11ShaderResourceView *depth = R.msaa > 1 ? R.dres_srv : R.rt2_srv, *nul[8] = { NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL };
 		D3D11_MAPPED_SUBRESOURCE m;
 		float fov = g_cam_fov > 0.1f && g_cam_fov < 3.0f ? g_cam_fov : 1.3f, fx = 1.0f / tanf(fov * 0.5f);
-		float cp[64];
+		float cp[80];
 		int sun = 0;
 
 		ID3D11DeviceContext_RSSetState(R.ctx, NULL);
@@ -4197,6 +4311,7 @@ static int r11_present(struct dev *d)
 					 * ground went pinkish (lit by the ambient alone, 5 December) */
 		R.lk_post = 0;
 		R.sun_mapped = cp[19] > 0 && cp[22] > 0.5f;
+		R.fmap_on = cp[76] > 0.5f;
 		if (cp[19] > 0 && R.lk_cur && R.lk_srv && R.lookup_shadows >= 2) {	/* the look-up sun's baked shadows with the sun's (baked_sun); the MLR shaders' left out (the next frame) */
 			const float *c = r11_view();
 			if (c) {
@@ -4236,6 +4351,7 @@ static int r11_present(struct dev *d)
 				ID3D11DeviceContext_PSSetShaderResources(R.ctx, 6, 1, &R.smap_srv);
 				ID3D11DeviceContext_PSSetSamplers(R.ctx, 1, 1, &R.smp_cmp);
 			}
+			if (cp[76] > 0.5f) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 16, 1, &R.fmap_srv);
 			if (cp[36] > 0.5f) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 7, 1, &R.gb_srv);
 			if (cp[60] > 0.5f) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 13, 1, &R.lk_srv);
 			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
@@ -4354,10 +4470,13 @@ static int r11_present(struct dev *d)
 			memset(R.tw, 0, sizeof R.tw); R.t_calls = 0;
 			say("d3d11: memory checks per frame: %u, of them system calls %u", g_mlr_nread / R.t_frames, g_mlr_nvq / R.t_frames);
 			g_mlr_nread = g_mlr_nvq = 0;
-			say("d3d11: our CPU per frame: world %.2f ms, shadow map %.2f, G-buffer %.2f, grass map %.2f, grass %.2f",
-			    R.t_us[0] / R.t_frames / 1000, R.t_us[1] / R.t_frames / 1000, R.t_us[2] / R.t_frames / 1000,
+			say("d3d11: our CPU per frame: world %.2f ms, shadow map %.2f (far %.2f), G-buffer %.2f, grass map %.2f, grass %.2f",
+			    R.t_us[0] / R.t_frames / 1000, R.t_us[1] / R.t_frames / 1000, R.t_far_us / R.t_frames / 1000, R.t_us[2] / R.t_frames / 1000,
 			    R.t_us[3] / R.t_frames / 1000, R.t_us[4] / R.t_frames / 1000);
-			memset(R.t_us, 0, sizeof R.t_us); R.t_frames = 0;
+			if (R.t_shn[0] && R.t_shn[1])
+				say("d3d11: the shadow map's meshes per frame (this run): %.2f ms without the far map (%d frames), %.2f with it (%d)",
+				    R.t_sh[0] / R.t_shn[0] / 1000, R.t_shn[0], R.t_sh[1] / R.t_shn[1] / 1000, R.t_shn[1]);
+			memset(R.t_us, 0, sizeof R.t_us); R.t_far_us = 0; R.t_frames = 0;
 		}
 		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = R.mlr_kept = 0;
 		if (R.dump_now) {		/* the frame dump ends */

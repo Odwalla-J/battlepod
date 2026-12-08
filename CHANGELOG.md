@@ -40,6 +40,12 @@ All notable changes to this project are documented here. The format follows
 - **Searchlight beams, opt-in (Direct3D 11)**: `[d3d11] beams=500` shows
   searchlights' cones as haze in the air, with shadow shafts where something
   blocks the light (off by default).
+- **Sun shadows out to 1.5 km (Direct3D 11)**: past the 400 m shadow map a
+  second, coarser one covers the view out to 1.5 km, so hills, buildings and
+  'Mechs there cast real shadows on every map (before, only BigCity, Cantina
+  and Factory had baked ones out there). Both maps come from one pass over
+  the meshes, so it costs no measurable CPU. `[d3d11] sun_far_range=0`
+  turns it off.
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder
