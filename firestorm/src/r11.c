@@ -131,7 +131,7 @@ static struct {
 	int sun_map;			/* [d3d11] sun_method = map */
 	UINT smap_size;
 	float smap_range;
-	double t_far_us, t_sh[2]; int t_shn[2];	/* the far map's draw (us, summed as t_us); the shadow map's without and with it, and their frames */
+	double t_far_us, t_sh[2], t_spl[5]; int t_shn[2], t_spln[5];	/* (t_spl: the searchlights' pass by how many cast, this run) */	/* the far map's draw (us, summed as t_us); the shadow map's without and with it, and their frames */
 	UINT fmap_n; int fmap_on, fmap_ready;	/* the far map's vertices written, the last frame had it, written this frame */
 	ID3D11Buffer *fmap_vb;			/* the far map's triangles, the last frame */
 	ID3D11Texture2D *smap;
@@ -194,8 +194,9 @@ static struct {
 	int beams;			/* [d3d11] beams (percent, 0 off): searchlights' beams in the air */
 	int sky_amb;			/* [d3d11] sky_ambient (percent, 0 off): the ambient from the sky above, the ground below */
 	int spl_on, spl_size;		/* [d3d11] searchlight_shadows (2: its shadows red), searchlight_shadow_size: the nearest projected light casts shadows */
-	ID3D11Texture2D *spl_tex; ID3D11DepthStencilView *spl_dsv; ID3D11ShaderResourceView *spl_srv;
-	int spl_slot, spl_skipped; float spl_rows[16], spl_w[3];	/* this frame's: its place among the lights (-1 none), view -> its map, its place in the world */
+	ID3D11Texture2D *spl_tex; ID3D11DepthStencilView *spl_dsv[4]; ID3D11ShaderResourceView *spl_srv;	/* one slice per searchlight */
+	int spl_max, spl_n, spl_slot[4];	/* [d3d11] searchlight_shadow_count (1-4); this frame's casting searchlights: their places among the lights */
+	float spl_rows[4][16], spl_w[4][3], spl_range[4];	/* each one's view -> its map, place in the world, range */
 	int lookup_shadows;		/* [d3d11] lookup_shadows: the look-up sun's baked shadows (2 objects and the ground, 1 objects, 0 none, 3 as 2 with the ground's red) */
 	ID3D11Texture2D *lk_tex; ID3D11ShaderResourceView *lk_srv; const void *lk_obj, *lk_zones; int lk_ok; float lk_c[5]; int lk_cur, lk_post;	/* its map (r11_lookup_grid); found this frame; in the post's sun shadows (the last frame) */
 	int ground_tint, gtint_ok; float gtint[3]; DWORD gtint_at;	/* [d3d11] ground_tint: the game's ground vertex colour on ours */		/* [d3d11] layer_bias, per mille of the distance (r11_update_consts) */			/* [d3d11] ground_fog: the game's own fog where the ground is (r11_fog_*) */
@@ -518,18 +519,26 @@ static const char R11_HLSL[] =
 "  float4 mf_vp; float4 mf_nl; float4 mf_lp[16]; float4 mf_lc[16]; float4 mf_ld[16];\n"
 "  float4 mf_fw0; float4 mf_fw1; float4 mf_fw2;\n"
 "  float4 mf_lk0; float4 mf_lk1; float4 mf_lk2; float4 mf_lk3; float4 mf_lk4;\n"
-"  float4 mf_sp0; float4 mf_sp1; float4 mf_sp2; float4 mf_sp3; float4 mf_sp4;\n"
+"  float4 mf_sp[16]; float4 mf_spk; float4 mf_spp;\n"
 "  float4 mf_up; float4 mf_skyc; float4 mf_gndc;\n"
-"  float4 mf_bn; float4 mf_bp[8]; float4 mf_bf[8]; };\n"	/* blob shadows: how many; view position, inner radius; 1 / (outer - inner), darkness */	/* sky_ambient: the world's up in view space, on; the ambient's colour facing up and facing down */	/* a searchlight's shadows: view -> its map (perspective); its light's number, on, 1 / the map's size */	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; in shadow, on, on the ground, red; -, in the post's sun shadows instead, their strength */	/* view -> world x, z; the ground fog grid's corner, 1 / its size, on */	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
-"Texture2D<float> SPM : register(t12);\n"
+"  float4 mf_bn; float4 mf_bp[8]; float4 mf_bf[8]; };\n"	/* blob shadows: how many; view position, inner radius; 1 / (outer - inner), darkness */	/* sky_ambient: the world's up in view space, on; the ambient's colour facing up and facing down */	/* the searchlights' shadows: view -> each one's map (perspective, 4 rows each); their lights' numbers; how many, 1 / a map's size, red */	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; in shadow, on, on the ground, red; -, in the post's sun shadows instead, their strength */	/* view -> world x, z; the ground fog grid's corner, 1 / its size, on */	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
+"Texture2DArray<float> SPM : register(t12);\n"
+"int spl_map(int k) {\n"	/* light k's searchlight shadow map, -1 none */
+"  [unroll] for (int j = 0; j < 4; j++) if (j < (int)mf_spp.x && (int)mf_spk[j] == k) return j;\n"
+"  return -1;\n"
+"}\n"
+"float4 spl_at(float3 p, int j) {\n"	/* view position p in map j: uv, depth, 1 (0: outside it) */
+"  float4 q = float4(p, 1); float w = dot(mf_sp[j * 4 + 3], q); if (w < 1) return 0;\n"
+"  float3 c = float3(dot(mf_sp[j * 4], q), dot(mf_sp[j * 4 + 1], q), dot(mf_sp[j * 4 + 2], q)) / w;\n"
+"  float2 uv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);\n"
+"  if (any(uv <= 0) || any(uv >= 1) || c.z >= 1) return 0;\n"
+"  return float4(uv, c.z, 1);\n"
+"}\n"
 "Texture2D AO : register(t3); SamplerState LS : register(s0);\n"
 "Texture2D BL : register(t5);\n"
-"float beam_vis(float3 p) {\n"	/* the searchlight's shadow map at view position p, one (filtered) tap */
-"  float4 q = float4(p, 1); float w = dot(mf_sp3, q); if (w < 1) return 1;\n"
-"  float3 c = float3(dot(mf_sp0, q), dot(mf_sp1, q), dot(mf_sp2, q)) / w;\n"
-"  float2 uv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);\n"
-"  if (any(uv <= 0) || any(uv >= 1) || c.z >= 1) return 1;\n"
-"  return SPM.SampleCmpLevelZero(SC, uv, c.z);\n"
+"float beam_vis(float3 p, int j) {\n"	/* searchlight map j at view position p, one (filtered) tap */
+"  float4 a = spl_at(p, j); if (a.w < 0.5) return 1;\n"
+"  return SPM.SampleCmpLevelZero(SC, float3(a.xy, j), a.z);\n"
 "}\n"
 "float3 beams(float2 uv, float2 px) {\n"	/* [d3d11] beams: light scattered towards the eye along the view ray within each cone (projected, spot), up to the surface */
 "  float w = depth1(uv);\n"
@@ -543,13 +552,13 @@ static const char R11_HLSL[] =
 "    float t0 = max(0.5, tc - range), t1 = min(tmax, tc + range);\n"
 "    if (t1 <= t0) continue;\n"
 "    float dt = (t1 - t0) / 32, acc = 0;\n"
-"    bool sh = k == (int)mf_sp4.x && mf_sp4.y > 0.5;\n"
+"    int sj = spl_map(k);\n"
 "    [loop] for (int s = 0; s < 32; s++) {\n"
 "      float3 p = dir * (t0 + (s + jit) * dt);\n"
 "      float3 l = mf_lp[k].xyz - p; float d = length(l); l /= max(d, 1e-4);\n"
 "      float a = saturate(1 - (d - mf_lp[k].w) * mf_lc[k].w) * smoothstep(0, 1, saturate((dot(-l, mf_ld[k].xyz) - mf_ld[k].w) / (1 - mf_ld[k].w)));\n"	/* (soft across the whole cone: its rim had shown as a hard-edged slab seen from inside) */
 "      a *= a;\n"	/* (gathered near the lamp) */
-"      if (sh && a > 0) a *= beam_vis(p);\n"
+"      if (sj >= 0 && a > 0) a *= beam_vis(p, sj);\n"
 "      a *= 1.25 / pow(1.16 - 0.8 * dot(l, dir), 1.5);\n"	/* Henyey-Greenstein, g 0.4, 1 seen from the side: brighter looking into the light */
 "      acc += a;\n"
 "    }\n"
@@ -636,14 +645,11 @@ static const char R11_HLSL[] =
 "    f += FG.SampleLevel(FGS, (w - mf_fw2.xy) * mf_fw2.z, 0); }\n"
 "  return saturate(f);\n"
 "}\n"
-"float mlr_splvis(float3 v, float3 n, float3 l, float d) {\n"	/* how much of the searchlight reaches view position v (l towards it, d away) */
-"  float4 q = float4(v + (dot(n, l) < 0 ? -n : n) * (0.05 + 0.004 * d) + l * (0.15 + 0.01 * d), 1);\n"	/* off the surface, towards the light */
-"  float w = dot(mf_sp3, q); if (w < 1) return 1;\n"
-"  float3 c = float3(dot(mf_sp0, q), dot(mf_sp1, q), dot(mf_sp2, q)) / w;\n"
-"  float2 uv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);\n"
-"  if (any(uv <= 0) || any(uv >= 1) || c.z >= 1) return 1;\n"
+"float mlr_splvis(float3 v, float3 n, float3 l, float d, int j) {\n"	/* how much of searchlight map j's light reaches view position v (l towards it, d away) */
+"  float4 a = spl_at(v + (dot(n, l) < 0 ? -n : n) * (0.05 + 0.004 * d) + l * (0.15 + 0.01 * d), j);\n"	/* off the surface, towards the light */
+"  if (a.w < 0.5) return 1;\n"
 "  float s = 0;\n"
-"  [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) s += SPM.SampleCmpLevelZero(SC, uv + float2(x, y) * mf_sp4.z, c.z);\n"
+"  [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) s += SPM.SampleCmpLevelZero(SC, float3(a.xy + float2(x, y) * mf_spp.y, j), a.z);\n"
 "  return s / 9;\n"
 "}\n"
 "float3 mlr_pl(float3 n, float3 v, float two) {\n"	/* the point and projected lights (n normalised) */
@@ -652,9 +658,10 @@ static const char R11_HLSL[] =
 "    float3 l = mf_lp[k].xyz - v; float d = length(l); l /= max(d, 1e-4);\n"
 "    float a = saturate(1 - (d - mf_lp[k].w) * mf_lc[k].w);\n"
 "    if (mf_ld[k].w > -1.5) a *= saturate((dot(-l, mf_ld[k].xyz) - mf_ld[k].w) / (1 - mf_ld[k].w) * 3);\n"
-"    if (k == (int)mf_sp4.x && mf_sp4.y > 0.5 && a > 0) {\n"
-"      float sv = mlr_splvis(v, n, l, d); a *= sv;\n"
-"      if (mf_sp4.w > 0.5) c += float3(2, 0, 0) * (1 - sv);\n"	/* searchlight_shadows=2: its shadows red */
+"    int sj = a > 0 ? spl_map(k) : -1;\n"
+"    if (sj >= 0) {\n"
+"      float sv = mlr_splvis(v, n, l, d, sj); a *= sv;\n"
+"      if (mf_spp.z > 0.5) c += float3(2, 0, 0) * (1 - sv);\n"	/* searchlight_shadows=2: its shadows red */
 "    }\n"
 "    c += mf_lc[k].rgb * a * saturate(two > 0.5 ? abs(dot(n, l)) : dot(n, l));\n"
 "  }\n"
@@ -1354,7 +1361,7 @@ static int r11_init(void)
 				ID3D10Blob_Release(bi);
 			}
 			memset(&fb, 0, sizeof fb);
-			fb.ByteWidth = 96 + 16 * 48 + 48 + 80 + 80 + 48 + 16 + 256;
+			fb.ByteWidth = 96 + 16 * 48 + 48 + 80 + 288 + 48 + 16 + 256;
 			fb.Usage = D3D11_USAGE_DYNAMIC;
 			fb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			fb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1489,6 +1496,8 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.beams = cfg_int("d3d11", "beams", 0);
 			R.blobs = cfg_int("d3d11", "blob_shadows", 1);
 			if (R.spl_size < 256 || R.spl_size > 8192) R.spl_size = 2048;
+			R.spl_max = cfg_int("d3d11", "searchlight_shadow_count", 4);
+			if (R.spl_max < 1 || R.spl_max > 4) R.spl_max = 4;
 			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
 			if (!(R.fog_scale >= 0.25f && R.fog_scale <= 10.0f)) R.fog_scale = 1.0f;
@@ -2918,72 +2927,84 @@ static void r11_ctl(const char *s)
 /* The shadow map from MLR's meshes: every triangle of every shape drawn this
  * frame, shape -> world -> camera (view) -> the map, on the CPU; drawn
  * depth-only. The shadow pass's state is set. 1 if drawn. */
+struct r11_sout { const float *rows, *wrow; float *out; UINT n, max; };
+
+/* A shape's triangles into shadow maps' vertex buffers: for each output, view space -> its map (rows; wrow
+ * its w row for a perspective map, NULL for 1), written at out from n, up to max vertices. The shape is
+ * read and turned into view space once whatever the outputs (the sun's two maps, the searchlights'). */
+static void r11_shape_outs(void *shape, const float *M, const float *c, struct r11_sout *o, int no)
+{
+	void **prims;
+	int np = mlr_shape_prims(shape, &prims), k, t, e, h;
+	for (k = 0; k < np; k++) {
+		const float *pv;
+		const BYTE *ix;
+		int nv, ni, room = 0;
+		for (h = 0; h < no; h++) if (o[h].n + 3 <= o[h].max) room = 1;
+		if (!room) break;
+		if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
+		if (!R.cut_shadows) {	/* a cut-out (leaves): the map has no alpha test - a whole card would shadow
+					 * its own fronds and those behind (Jungle's palms near black under the sun) */
+			LPDIRECTDRAWSURFACE7 ps = mlr_prim_surface(prims[k]);
+			struct r11_tex *tx = ps ? r11_texture(ps) : NULL;
+			if (tx && tx->cut) continue;
+		}
+		if (!g_r11_watercasts && *(const DWORD *)prims[k] == MLR_WATER_VT) {	/* water (flat) casts no shadow: */
+			float y0 = 0, y1 = 0;				/* a pond's sheet lay as a great dark square */
+			for (e = 0; e < nv; e++) {
+				const float *P = pv + e * 3;
+				float y = M[4] * P[0] + M[5] * P[1] + M[6] * P[2];
+				if (!e || y < y0) y0 = y;
+				if (!e || y > y1) y1 = y;
+			}
+			if (y1 - y0 < 0.3f) { R.sh_water++; continue; }
+		}
+		for (t = 0; t + 2 < ni; t += 3) {
+			float v[3][3];
+			for (e = 0; e < 3; e++) {
+				const float *P;
+				float d[3];
+				if (ix[t + e] >= nv) break;
+				P = pv + ix[t + e] * 3;
+				d[0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3] - c[3];
+				d[1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7] - c[7];
+				d[2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11] - c[11];
+				v[e][0] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
+				v[e][1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
+				v[e][2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
+				if (v[e][2] < 3.0f && v[e][2] > -3.0f && v[e][0] * v[e][0] + v[e][1] * v[e][1] < 25.0f) break;	/* the cockpit */
+			}
+			if (e < 3) continue;
+			for (h = 0; h < no; h++) {
+				const float *r = o[h].rows, *w = o[h].wrow;
+				float *q;
+				if (o[h].n + 3 > o[h].max) continue;
+				q = o[h].out + o[h].n * 4;
+				for (e = 0; e < 3; e++, q += 4) {
+					q[0] = r[0] * v[e][0] + r[1] * v[e][1] + r[2] * v[e][2] + r[3];
+					q[1] = r[4] * v[e][0] + r[5] * v[e][1] + r[6] * v[e][2] + r[7];
+					q[2] = r[8] * v[e][0] + r[9] * v[e][1] + r[10] * v[e][2] + r[11];
+					q[3] = w ? w[0] * v[e][0] + w[1] * v[e][1] + w[2] * v[e][2] + w[3] : 1.0f;	/* (a searchlight's: perspective) */
+				}
+				o[h].n += 3;
+			}
+		}
+	}
+}
+
 /* rows2, out2, n2: the far sun map's too, from the same vertices (NULL: none); rows NULL: only those */
 static UINT r11_mlr_shadow_shape2(void *shape, const float *M, const float *c, const float *rows, const float *wrow, float *out, UINT n, UINT max,
 				  const float *rows2, float *out2, UINT *n2)
 {
-	void **prims;
-	int np = mlr_shape_prims(shape, &prims), k, t;
-		for (k = 0; k < np && n + 3 <= max && (!n2 || *n2 + 3 <= max); k++) {
-			const float *pv;
-			const BYTE *ix;
-			int nv, ni, e;
-			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3) continue;
-			if (!R.cut_shadows) {	/* a cut-out (leaves): the map has no alpha test - a whole card would shadow
-						 * its own fronds and those behind (Jungle's palms near black under the sun) */
-				LPDIRECTDRAWSURFACE7 ps = mlr_prim_surface(prims[k]);
-				struct r11_tex *tx = ps ? r11_texture(ps) : NULL;
-				if (tx && tx->cut) continue;
-			}
-			if (!g_r11_watercasts && *(const DWORD *)prims[k] == MLR_WATER_VT) {	/* water (flat) casts no shadow: */
-				float y0 = 0, y1 = 0;				/* a pond's sheet lay as a great dark square */
-				int e;
-				for (e = 0; e < nv; e++) {
-					const float *P = pv + e * 3;
-					float y = M[4] * P[0] + M[5] * P[1] + M[6] * P[2];
-					if (!e || y < y0) y0 = y;
-					if (!e || y > y1) y1 = y;
-				}
-				if (y1 - y0 < 0.3f) { R.sh_water++; continue; }
-			}
-			for (t = 0; t + 2 < ni && n + 3 <= max && (!n2 || *n2 + 3 <= max); t += 3) {
-				float q[3][4], q2[3][4];
-				for (e = 0; e < 3; e++) {
-					const float *P;
-					float d[3], v[3];
-					if (ix[t + e] >= nv) break;
-					P = pv + ix[t + e] * 3;
-					d[0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3] - c[3];
-					d[1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7] - c[7];
-					d[2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11] - c[11];
-					v[0] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
-					v[1] = d[0] * c[1] + d[1] * c[5] + d[2] * c[9];
-					v[2] = d[0] * c[2] + d[1] * c[6] + d[2] * c[10];
-					if (v[2] < 3.0f && v[2] > -3.0f && v[0] * v[0] + v[1] * v[1] < 25.0f) break;	/* the cockpit */
-					if (rows) {
-						q[e][0] = rows[0] * v[0] + rows[1] * v[1] + rows[2] * v[2] + rows[3];
-						q[e][1] = rows[4] * v[0] + rows[5] * v[1] + rows[6] * v[2] + rows[7];
-						q[e][2] = rows[8] * v[0] + rows[9] * v[1] + rows[10] * v[2] + rows[11];
-						q[e][3] = wrow ? wrow[0] * v[0] + wrow[1] * v[1] + wrow[2] * v[2] + wrow[3] : 1.0f;	/* (a searchlight's: perspective) */
-					}
-					if (rows2) {
-						q2[e][0] = rows2[0] * v[0] + rows2[1] * v[1] + rows2[2] * v[2] + rows2[3];
-						q2[e][1] = rows2[4] * v[0] + rows2[5] * v[1] + rows2[6] * v[2] + rows2[7];
-						q2[e][2] = rows2[8] * v[0] + rows2[9] * v[1] + rows2[10] * v[2] + rows2[11];
-						q2[e][3] = 1.0f;
-					}
-				}
-				if (e < 3) continue;
-				if (rows) { memcpy(out + n * 4, q, sizeof q); n += 3; }
-				if (rows2) { memcpy(out2 + *n2 * 4, q2, sizeof q2); *n2 += 3; }
-			}
-		}
+	struct r11_sout o[2];
+	int no = 0;
+	if (rows) { o[no].rows = rows; o[no].wrow = wrow; o[no].out = out; o[no].n = n; o[no].max = max; no++; }
+	if (rows2) { o[no].rows = rows2; o[no].wrow = NULL; o[no].out = out2; o[no].n = *n2; o[no].max = max; no++; }
+	if (!no) return n;
+	r11_shape_outs(shape, M, c, o, no);
+	if (rows) n = o[0].n;
+	if (rows2) *n2 = o[no - 1].n;
 	return n;
-}
-
-static UINT r11_mlr_shadow_shape(void *shape, const float *M, const float *c, const float *rows, const float *wrow, float *out, UINT n, UINT max)
-{
-	return r11_mlr_shadow_shape2(shape, M, c, rows, wrow, out, n, max, NULL, NULL, NULL);
 }
 
 /* A shape of the main view's own, not at the camera: what the scene is drawn from, and casts its
@@ -3072,24 +3093,34 @@ static int r11_spl_make(void)
 	D3D11_DEPTH_STENCIL_VIEW_DESC dv;
 	D3D11_SHADER_RESOURCE_VIEW_DESC sv;
 	static int failed;
+	int i;
 	if (R.spl_srv) return 1;
 	if (failed || !R.rs_shadow || !R.ds_shadow || !R.smp_cmp || !R.vs_dbg || !R.il_dbg || !R.mlr_vb) return 0;
 	memset(&td, 0, sizeof td);
-	td.Width = td.Height = R.spl_size; td.MipLevels = 1; td.ArraySize = 1;
+	td.Width = td.Height = R.spl_size; td.MipLevels = 1; td.ArraySize = R.spl_max;
 	td.Format = DXGI_FORMAT_R32_TYPELESS; td.SampleDesc.Count = 1;
 	td.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
 	memset(&dv, 0, sizeof dv);
-	dv.Format = DXGI_FORMAT_D32_FLOAT; dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+	dv.Format = DXGI_FORMAT_D32_FLOAT; dv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY; dv.Texture2DArray.ArraySize = 1;
 	memset(&sv, 0, sizeof sv);
-	sv.Format = DXGI_FORMAT_R32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D; sv.Texture2D.MipLevels = 1;
+	sv.Format = DXGI_FORMAT_R32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+	sv.Texture2DArray.MipLevels = 1; sv.Texture2DArray.ArraySize = R.spl_max;
 	if (FAILED(ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.spl_tex))
-	    || FAILED(ID3D11Device_CreateDepthStencilView(R.dev, (ID3D11Resource *)R.spl_tex, &dv, &R.spl_dsv))
 	    || FAILED(ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.spl_tex, &sv, &R.spl_srv))) {
-		say("d3d11: no searchlight shadow map");
+		say("d3d11: no searchlight shadow maps");
 		failed = 1;
 		return 0;
 	}
-	say("d3d11: searchlight shadows from a %dx%d map", R.spl_size, R.spl_size);
+	for (i = 0; i < R.spl_max; i++) {
+		dv.Texture2DArray.FirstArraySlice = i;
+		if (FAILED(ID3D11Device_CreateDepthStencilView(R.dev, (ID3D11Resource *)R.spl_tex, &dv, &R.spl_dsv[i]))) {
+			say("d3d11: no searchlight shadow map %d", i);
+			ID3D11ShaderResourceView_Release(R.spl_srv); R.spl_srv = NULL;
+			failed = 1;
+			return 0;
+		}
+	}
+	say("d3d11: searchlight shadows from %d maps of %dx%d", R.spl_max, R.spl_size, R.spl_size);
 	return 1;
 }
 
@@ -3099,41 +3130,55 @@ static int r11_spl_pass(void)
 	D3D11_MAPPED_SUBRESOURCE m;
 	D3D11_VIEWPORT v;
 	ID3D11ShaderResourceView *nul = NULL;
-	float *out;
-	UINT n = 0, max = 600000, stride = 16, off = 0;
-	int i, skipped = 0;
+	struct r11_sout o[4], use[4];
+	UINT seg, stride = 16, off = 0, n = 0;
+	int i, j, k, idx[4], skipped = 0, culled = 0;
 	static DWORD told;
-	if (!R.spl_on || R.spl_slot < 0 || !R.spl_srv || !g_mlr_nshapes || !(c = r11_view())) return 0;
+	if (!R.spl_on || R.spl_n <= 0 || !R.spl_srv || !g_mlr_nshapes || !(c = r11_view())) return 0;
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
-	out = m.pData;
-	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++) {
+	seg = 600000 / R.spl_n / 3 * 3;			/* the buffer shared out among the maps */
+	for (j = 0; j < R.spl_n; j++) {
+		o[j].rows = R.spl_rows[j]; o[j].wrow = R.spl_rows[j] + 12;
+		o[j].out = (float *)m.pData + (size_t)j * seg * 4; o[j].n = 0; o[j].max = seg;
+	}
+	for (i = 0; i < g_mlr_nshapes; i++) {
 		const float *M = g_mlr_shapes[i].m;
-		float dx = M[3] - R.spl_w[0], dy = M[7] - R.spl_w[1], dz = M[11] - R.spl_w[2];
+		int nu = 0;
 		if (!r11_main_view_shape(M, g_mlr_shapes[i].clipper, c)) continue;
-		if (dx * dx + dy * dy + dz * dz < 100.0f) { skipped++; continue; }	/* its own 'Mech */
-		if (g_r11_splfake == 1 && (M[3] - c[3]) * (M[3] - c[3]) + (M[7] - c[7]) * (M[7] - c[7]) + (M[11] - c[11]) * (M[11] - c[11]) < 100.0f) { skipped++; continue; }	/* (r11 splfake: the pod's) */
-		n = r11_mlr_shadow_shape(g_mlr_shapes[i].shape, M, c, R.spl_rows, R.spl_rows + 12, out, n, max);
+		for (j = 0; j < R.spl_n; j++) {
+			float dx = M[3] - R.spl_w[j][0], dy = M[7] - R.spl_w[j][1], dz = M[11] - R.spl_w[j][2], dd = dx * dx + dy * dy + dz * dz;
+			float r = R.spl_range[j] + 60.0f;
+			if (dd < 100.0f) { skipped++; continue; }	/* its own 'Mech */
+			if (dd > r * r) { culled++; continue; }		/* beyond its reach (a shape's own size allowed) */
+			if (g_r11_splfake == 1 && !j && (M[3] - c[3]) * (M[3] - c[3]) + (M[7] - c[7]) * (M[7] - c[7]) + (M[11] - c[11]) * (M[11] - c[11]) < 100.0f) { skipped++; continue; }	/* (r11 splfake: the pod's) */
+			idx[nu] = j; use[nu++] = o[j];
+		}
+		if (!nu) continue;
+		r11_shape_outs(g_mlr_shapes[i].shape, M, c, use, nu);
+		for (k = 0; k < nu; k++) o[idx[k]].n = use[k].n;
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlr_vb, 0);
+	for (j = 0; j < R.spl_n; j++) n += o[j].n;
 	if (GetTickCount() - told > 10000) {
 		told = GetTickCount();
-		say("mlr: searchlight shadows: %u triangles, %d shapes of its own left out", n / 3, skipped);
+		say("mlr: searchlight shadows: %d maps, %u triangles (%u %u %u %u), %d of their own shapes left out, %d beyond reach",
+		    R.spl_n, n / 3, o[0].n / 3, R.spl_n > 1 ? o[1].n / 3 : 0, R.spl_n > 2 ? o[2].n / 3 : 0, R.spl_n > 3 ? o[3].n / 3 : 0, skipped, culled);
 	}
 	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 12, 1, &nul);
-	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, R.spl_dsv);
-	ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.spl_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
-	if (n) {
-		v.TopLeftX = 0; v.TopLeftY = 0; v.Width = v.Height = (float)R.spl_size; v.MinDepth = 0; v.MaxDepth = 1;
-		ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
-		ID3D11DeviceContext_RSSetState(R.ctx, R.rs_shadow);
-		ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_shadow, 0);
-		ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
-		ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
-		ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.mlr_vb, &stride, &off);
-		ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-		ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_dbg, NULL, 0);
-		ID3D11DeviceContext_PSSetShader(R.ctx, NULL, NULL, 0);
-		ID3D11DeviceContext_Draw(R.ctx, n, 0);
+	v.TopLeftX = 0; v.TopLeftY = 0; v.Width = v.Height = (float)R.spl_size; v.MinDepth = 0; v.MaxDepth = 1;
+	ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
+	ID3D11DeviceContext_RSSetState(R.ctx, R.rs_shadow);
+	ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_shadow, 0);
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
+	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.mlr_vb, &stride, &off);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_dbg, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, NULL, NULL, 0);
+	for (j = 0; j < R.spl_n; j++) {
+		ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, R.spl_dsv[j]);
+		ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.spl_dsv[j], D3D11_CLEAR_DEPTH, 1.0f, 0);
+		if (o[j].n) ID3D11DeviceContext_Draw(R.ctx, o[j].n, (UINT)j * seg);
 	}
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, NULL);
 	if (g_r11_spldump) {	/* research (r11 spldump): the map as a picture, near dark, far light, nothing white */
@@ -3321,26 +3366,28 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 	const float *c;
 	int j, k, nc = 0, n = 0, nscene = 0;
 	static DWORD told;
-	R.spl_slot = -1;
+	R.spl_n = 0;
 	if (!(c = r11_view())) return 0;
 	if (g_r11_splfake) {	/* research (r11 splfake 1): a searchlight 6 m right of the camera and 10 m up, aimed ahead and down (the pod's own 'Mech left out of its casters, as an owner's) - shadows to look at */
-		static float F[0xB0 / 4];
+		/* 4: three at once - 2's; 25 m left, 12 up, 30 ahead, aimed right and down; 40 ahead, 30 up, aimed down and back (several searchlights' shadows) */
+		static const float place[4][6] = {
+			{ 6, 10, 0, -0.45f, -0.55f, 0.7f }, { 30, 15, 40, -0.85f, -0.35f, -0.1f },
+			{ -25, 12, 30, 0.7f, -0.5f, 0.2f }, { 0, 30, 40, 0.1f, -0.9f, -0.35f } };
+		static float F[3][0xB0 / 4];
 		float a[3], l;
-		int e;
-		*(DWORD *)F = PROJECT_LIGHT_VTABLE;
-		F[3] = F[4] = F[5] = 1.0f; F[33] = 200; F[43] = 1.0472f;
-		for (e = 0; e < 3; e++) {
-			if (g_r11_splfake == 2) {	/* 2: 30 m right, 15 m up, 40 m ahead, aimed back across the view (its beam seen from the side) */
-				F[9 + e * 4] = c[e * 4 + 3] + 30 * c[e * 4] + 15 * c[e * 4 + 1] + 40 * c[e * 4 + 2];
-				a[e] = -0.85f * c[e * 4] - 0.35f * c[e * 4 + 1] - 0.1f * c[e * 4 + 2];
-			} else {
-				F[9 + e * 4] = c[e * 4 + 3] + 6 * c[e * 4] + 10 * c[e * 4 + 1];
-				a[e] = -0.45f * c[e * 4] - 0.55f * c[e * 4 + 1] + 0.7f * c[e * 4 + 2];
+		int e, h, first = g_r11_splfake == 2 ? 1 : g_r11_splfake == 4 ? 1 : 0, last = g_r11_splfake == 4 ? 3 : first;
+		for (h = first; h <= last; h++) {
+			float *G = F[h - first];
+			*(DWORD *)G = PROJECT_LIGHT_VTABLE;
+			G[3] = G[4] = G[5] = 1.0f; G[33] = 200; G[43] = 1.0472f;
+			for (e = 0; e < 3; e++) {
+				G[9 + e * 4] = c[e * 4 + 3] + place[h][0] * c[e * 4] + place[h][1] * c[e * 4 + 1] + place[h][2] * c[e * 4 + 2];
+				a[e] = place[h][3] * c[e * 4] + place[h][4] * c[e * 4 + 1] + place[h][5] * c[e * 4 + 2];
 			}
+			l = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+			for (e = 0; e < 3; e++) G[8 + e * 4] = a[e] / l;
+			cand[nc] = G; score[nc++] = -1000 + h;
 		}
-		l = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-		for (e = 0; e < 3; e++) F[8 + e * 4] = a[e] / l;
-		cand[nc] = F; score[nc++] = -1000;
 	}
 	for (j = 0; j < g_mlr_nflight + (g_scene_lights_on ? g_scene_nlight : 0) && nc < NC; j++) {
 		const float *L;
@@ -3399,11 +3446,12 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 		ld[n * 4 + 1] = ax[0] * c[1] + ax[1] * c[5] + ax[2] * c[9];
 		ld[n * 4 + 2] = ax[0] * c[2] + ax[1] * c[6] + ax[2] * c[10];
 		ld[n * 4 + 3] = cone;
-		if (vt == PROJECT_LIGHT_VTABLE && R.spl_slot < 0 && R.spl_on) {	/* the nearest searchlight casts (r11_spl_pass) */
+		if (vt == PROJECT_LIGHT_VTABLE && R.spl_n < R.spl_max && R.spl_on) {	/* the nearest searchlights cast (r11_spl_pass) */
 			const float *P = lp + n * 4;
 			float z[3] = { ld[n * 4], ld[n * 4 + 1], ld[n * 4 + 2] }, x[3], y[3], l, t, fa, fb, nr = 1.5f;
 			l = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]);
 			if (l > 1e-4f && out > nr * 2) {
+				float *S = R.spl_rows[R.spl_n];
 				for (k = 0; k < 3; k++) z[k] /= l;
 				if (fabsf(z[1]) < 0.99f) { x[0] = z[2]; x[1] = 0; x[2] = -z[0]; }	/* up x z */
 				else { x[0] = 0; x[1] = -z[2]; x[2] = z[1]; }
@@ -3413,15 +3461,16 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 				t = 1.0f / tanf(fminf(L[43] * 0.5f + 0.05f, 1.4f));	/* its cone, a little more */
 				fa = out / (out - nr); fb = -nr * out / (out - nr);
 				for (k = 0; k < 3; k++) {
-					R.spl_rows[k] = x[k] * t; R.spl_rows[4 + k] = y[k] * t;
-					R.spl_rows[8 + k] = z[k] * fa; R.spl_rows[12 + k] = z[k];
+					S[k] = x[k] * t; S[4 + k] = y[k] * t;
+					S[8 + k] = z[k] * fa; S[12 + k] = z[k];
 				}
-				R.spl_rows[3] = -(x[0] * P[0] + x[1] * P[1] + x[2] * P[2]) * t;
-				R.spl_rows[7] = -(y[0] * P[0] + y[1] * P[1] + y[2] * P[2]) * t;
-				R.spl_rows[15] = -(z[0] * P[0] + z[1] * P[1] + z[2] * P[2]);
-				R.spl_rows[11] = R.spl_rows[15] * fa + fb;
-				R.spl_w[0] = L[9]; R.spl_w[1] = L[13]; R.spl_w[2] = L[17];
-				R.spl_slot = n;
+				S[3] = -(x[0] * P[0] + x[1] * P[1] + x[2] * P[2]) * t;
+				S[7] = -(y[0] * P[0] + y[1] * P[1] + y[2] * P[2]) * t;
+				S[15] = -(z[0] * P[0] + z[1] * P[1] + z[2] * P[2]);
+				S[11] = S[15] * fa + fb;
+				R.spl_w[R.spl_n][0] = L[9]; R.spl_w[R.spl_n][1] = L[13]; R.spl_w[R.spl_n][2] = L[17];
+				R.spl_range[R.spl_n] = out;
+				R.spl_slot[R.spl_n++] = n;
 			}
 		}
 		if (vt == PROJECT_LIGHT_VTABLE && GetTickCount() - told > 10000)
@@ -3567,7 +3616,7 @@ static void r11_mlr_consts(void)
 	D3D11_VIEWPORT vp;
 	UINT nvp = 1;
 	float fx = 1, fy = 1;
-	float f[24 + 16 * 12 + 12 + 20 + 20 + 12 + 4 + 64] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
+	float f[24 + 16 * 12 + 12 + 20 + 72 + 12 + 4 + 64] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
 			R.fog_a, R.fog_b / (1.0f + (R.fog_scale - 1.0f) * far_share()), R.fog_b < 0 ? 1.0f : 0.0f, 0,	/* (fog_scale: its distances stretched) */
 			0.6f, 0.6f, 0.6f, 0, 0.5f, 0.5f, 0.5f, 0 };
 	int j, sun = 0, amb = 0;
@@ -3609,16 +3658,18 @@ static void r11_mlr_consts(void)
 	f[18] = -2.0f / (vp.Height * fy); f[19] = (1.0f + 2.0f * vp.TopLeftY / vp.Height) / fy;
 	if (R.mlr_lights) f[20] = (float)r11_mlr_lights(f + 24, f + 24 + 64, f + 24 + 128, 16);
 	r11_fog_consts(f + 24 + 16 * 12);
-	if (R.spl_slot >= 0 && r11_spl_make()) {	/* the searchlight's shadows (mlr_splvis; its map drawn after these, r11_spl_pass) */
+	if (R.spl_n > 0 && r11_spl_make()) {	/* the searchlights' shadows (mlr_splvis; their maps drawn after these, r11_spl_pass) */
 		float *o = f + 24 + 16 * 12 + 12 + 20;
+		int j;
 		memcpy(o, R.spl_rows, sizeof R.spl_rows);
-		o[16] = (float)R.spl_slot; o[17] = 1; o[18] = 1.0f / R.spl_size; o[19] = R.spl_on == 2 ? 1.0f : 0.0f;
-	} else R.spl_slot = -1;
-	r11_blobs(f + 24 + 16 * 12 + 12 + 20 + 20 + 12);
+		for (j = 0; j < 4; j++) o[64 + j] = j < R.spl_n ? (float)R.spl_slot[j] : -1.0f;
+		o[68] = (float)R.spl_n; o[69] = 1.0f / R.spl_size; o[70] = R.spl_on == 2 ? 1.0f : 0.0f;
+	} else R.spl_n = 0;
+	r11_blobs(f + 24 + 16 * 12 + 12 + 20 + 72 + 12);
 	if (R.sky_amb > 0) {	/* sky_ambient: the ambient's colour facing up - the fog's (the sky's) hue, half white, brighter by the share -
 				 * and facing down - a warm bounce from the ground, darker by it; on the level, as before */
 		const float *c = r11_view();
-		float *o = f + 24 + 16 * 12 + 12 + 20 + 20, k = fminf(R.sky_amb, 90) / 100.0f, y = 0.3f * f[0] + 0.59f * f[1] + 0.11f * f[2], g[3] = { 1.06f, 0.98f, 0.9f };
+		float *o = f + 24 + 16 * 12 + 12 + 20 + 72, k = fminf(R.sky_amb, 90) / 100.0f, y = 0.3f * f[0] + 0.59f * f[1] + 0.11f * f[2], g[3] = { 1.06f, 0.98f, 0.9f };
 		int e;
 		if (c) {
 			o[0] = c[4]; o[1] = c[5]; o[2] = c[6]; o[3] = 1;
@@ -4064,7 +4115,8 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		if (!n) return;
 		r11_bind_targets();
 		r11_mlr_consts();
-		{ uint32_t t0 = qpc_us(); if (r11_spl_pass()) r11_bind_targets(); R.t_us[1] += qpc_us() - t0; }	/* a searchlight's shadows (counted with the shadow map's) */
+		{ uint32_t t0 = qpc_us(); int ns = R.spl_on ? R.spl_n : 0; if (r11_spl_pass()) r11_bind_targets();	/* the searchlights' shadows (counted with the shadow map's) */
+		  t0 = qpc_us() - t0; R.t_us[1] += t0; if (ns > 0 && ns <= 4) { R.t_spl[ns] += t0; R.t_spln[ns]++; } }
 		ID3D11DeviceContext_RSSetState(R.ctx, R.rs_mlr);	/* (NULL, culling, lost the ground after the mirror fix) */
 		ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
 		ID3D11DeviceContext_OMSetDepthStencilState(R.ctx, R.ds_less, 0);
@@ -4476,6 +4528,10 @@ static int r11_present(struct dev *d)
 			if (R.t_shn[0] && R.t_shn[1])
 				say("d3d11: the shadow map's meshes per frame (this run): %.2f ms without the far map (%d frames), %.2f with it (%d)",
 				    R.t_sh[0] / R.t_shn[0] / 1000, R.t_shn[0], R.t_sh[1] / R.t_shn[1] / 1000, R.t_shn[1]);
+			if (R.t_spln[1] + R.t_spln[2] + R.t_spln[3] + R.t_spln[4])
+				say("d3d11: the searchlights' shadow pass per frame (this run), by how many cast: 1 %.2f ms (%d frames), 2 %.2f (%d), 3 %.2f (%d), 4 %.2f (%d)",
+				    R.t_spln[1] ? R.t_spl[1] / R.t_spln[1] / 1000 : 0, R.t_spln[1], R.t_spln[2] ? R.t_spl[2] / R.t_spln[2] / 1000 : 0, R.t_spln[2],
+				    R.t_spln[3] ? R.t_spl[3] / R.t_spln[3] / 1000 : 0, R.t_spln[3], R.t_spln[4] ? R.t_spl[4] / R.t_spln[4] / 1000 : 0, R.t_spln[4]);
 			memset(R.t_us, 0, sizeof R.t_us); R.t_far_us = 0; R.t_frames = 0;
 		}
 		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = R.mlr_kept = 0;

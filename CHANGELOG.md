@@ -46,6 +46,10 @@ All notable changes to this project are documented here. The format follows
   and Factory had baked ones out there). Both maps come from one pass over
   the meshes, so it costs no measurable CPU. `[d3d11] sun_far_range=0`
   turns it off.
+- **Up to four searchlights cast shadows (Direct3D 11)**: before, only the
+  searchlight nearest the camera did; now the four nearest each have their
+  own shadow map, all filled in one pass over the meshes.
+  `[d3d11] searchlight_shadow_count=1` brings back the old behaviour.
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder
