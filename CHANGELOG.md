@@ -50,6 +50,10 @@ All notable changes to this project are documented here. The format follows
   searchlight nearest the camera did; now the four nearest each have their
   own shadow map, all filled in one pass over the meshes.
   `[d3d11] searchlight_shadow_count=1` brings back the old behaviour.
+- **Point lights cast shadows (Direct3D 11)**: the four point lights nearest
+  the camera (weapon flashes, explosions, lamps and the lights 'Mechs carry)
+  no longer shine through walls and 'Mechs; each has a six-sided shadow
+  map. `[d3d11] point_shadows=0` turns it off.
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder
@@ -289,6 +293,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Searchlight shadows from buildings (Direct3D 11)**: shapes were culled
+  from a searchlight's shadow map by where their origin lies, which for city
+  blocks and buildings is far from the mesh, so many were wrongly left out;
+  each shape's bounding sphere is used now.
 - **'Mechs' blob shadows are back where real shadows don't reach
   (Direct3D 11)**: with the game's light maps left out in replace mode, the
   soft shadow under each 'Mech had gone beyond the sun's 400 m shadow map and
