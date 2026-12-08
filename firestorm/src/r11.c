@@ -43,6 +43,8 @@ struct r11_tex {
 	int hd;					/* drawn as a picture (d3d11\textures) */
 	ID3D11Texture2D *t;
 	ID3D11ShaderResourceView *srv;
+	ID3D11Texture2D *wt;			/* lit_windows: its window panes, each on or off (r11_tex_windows) */
+	ID3D11ShaderResourceView *wsrv;
 };
 
 /* The pixel shader's constants: GameOS's state at a draw. */
@@ -178,7 +180,7 @@ static struct {
 	int mlr_in_runs, mlr_in_tris, mlr_in_notex;
 	int mlr_kept;			/* MLR's opaque draws left to the game: textures we did not draw with */	/* drawn into the scene this frame */
 	ID3D11Buffer *mlrf_vb;		/* the frame's in-scene vertices, copied as drawn: the G-buffer's */
-	struct r11_run { int first, n; ID3D11ShaderResourceView *srv; int ground, water; float mu, mv; } frun[8192];
+	struct r11_run { int first, n; ID3D11ShaderResourceView *srv, *wsrv; int ground, water; float mu, mv; } frun[8192];
 	int nfrun, mlrf_n, frun_ok;
 	ID3D11PixelShader *ps_mlr_in, *ps_mlr_water, *ps_mlr_ground;	/* ... and its water (a flat 64x64 mesh: Jungle's) */
 	ID3D11Buffer *cbf;		/* its fog: colour; a, b (fog = a + b * distance), on */
@@ -187,6 +189,8 @@ static struct {
 	int ground_fog;
 	float layer_bias;
 	float soft; int snow, sp_copied, sp_n, soft_dbg;
+	float lod_boost;		/* [d3d11] lod_boost (m): the game's levels of detail kept this much further out */
+	int lit_win, win_tex;		/* [d3d11] lit_windows (0 off); textures given window masks */
 	float glow; int ngl;		/* [d3d11] weapon_glow: the frame's additive effects drawn again into the bloom, this bright; how many */
 	struct { D3D11_PRIMITIVE_TOPOLOGY topo; int base, first, count, indexed; ID3D11ShaderResourceView *srv; ID3D11SamplerState *smp; } gl[512];
 	ID3D11PixelShader *ps_glow; ID3D11BlendState *bs_add;	/* [d3d11] soft_particles (m, 0 off): effects fade where they meet the scene; this draw is one; the distance copied */
@@ -547,7 +551,7 @@ static const char R11_HLSL[] =
 "  float4 mf_lk0; float4 mf_lk1; float4 mf_lk2; float4 mf_lk3; float4 mf_lk4;\n"
 "  float4 mf_sp[16]; float4 mf_spk; float4 mf_spp;\n"
 "  float4 mf_up; float4 mf_skyc; float4 mf_gndc;\n"
-"  float4 mf_bn; float4 mf_bp[8]; float4 mf_bf[8]; float4 mf_pk; float4 mf_pp; };\n"	/* point lights' shadows: their lights' numbers; how many, 1 / a face's size, red, the faces' 1 / tan */
+"  float4 mf_bn; float4 mf_bp[8]; float4 mf_bf[8]; float4 mf_pk; float4 mf_pp; float4 mf_win; };\n"	/* point lights' shadows: their lights' numbers; how many, 1 / a face's size, red, the faces' 1 / tan */
 	/* blob shadows: how many; view position, inner radius; 1 / (outer - inner), darkness */	/* sky_ambient: the world's up in view space, on; the ambient's colour facing up and facing down */	/* the searchlights' shadows: view -> each one's map (perspective, 4 rows each); their lights' numbers; how many, 1 / a map's size, red */	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; in shadow, on, on the ground, red; -, in the post's sun shadows instead, their strength */	/* view -> world x, z; the ground fog grid's corner, 1 / its size, on */	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
 "Texture2DArray<float> SPM : register(t12);\n"
 "int spl_map(int k) {\n"	/* light k's searchlight shadow map, -1 none */
@@ -748,11 +752,16 @@ static const char R11_HLSL[] =
 "}\n"
 /* MLR's opaque meshes into the scene itself ([d3d11] mlr_replace): both targets, fogged as the game's. */
 
+"Texture2D<float> WM : register(t18);\n"
 "PO ps_mlr_in(MO i) {\n"
 "  PO o;\n"
 "  float4 c = MT.Sample(MS, i.t);\n"
 "  clip(c.a - 0.3);\n"
 "  float3 col = c.rgb * mlr_lit(i.n, mlr_vpos(i.p, i.vz));\n"
+"  if (mf_win.w > 0.5) {\n"	/* lit windows: a lit pane of the texture's mask glows warm at night */
+"    uint ww, wh; WM.GetDimensions(ww, wh);\n"
+"    if (ww > 1) col = lerp(col, mf_win.rgb, WM.Load(int3(frac(i.t) * float2(ww, wh), 0)));\n"
+"  }\n"
 "  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, mlr_fog(i.p, i.vz));\n"
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
 "  return o;\n"
@@ -1414,7 +1423,7 @@ static int r11_init(void)
 				ID3D10Blob_Release(bi);
 			}
 			memset(&fb, 0, sizeof fb);
-			fb.ByteWidth = 96 + 16 * 48 + 48 + 80 + 288 + 48 + 16 + 256 + 32;
+			fb.ByteWidth = 96 + 16 * 48 + 48 + 80 + 288 + 48 + 16 + 256 + 32 + 16;
 			fb.Usage = D3D11_USAGE_DYNAMIC;
 			fb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			fb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1539,7 +1548,9 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.ground_fog = cfg_int("d3d11", "ground_fog", 1);
 			R.layer_bias = cfg_int("d3d11", "layer_bias", 10) / 1000.0f;
 			{ char sv[16]; cfg_str("d3d11", "soft_particles", "3", sv, sizeof sv); R.soft = (float)atof(sv); if (R.soft < 0) R.soft = 0; }
+			R.lit_win = cfg_int("d3d11", "lit_windows", 0);
 			{ char sv[16]; cfg_str("d3d11", "weapon_glow", "1.5", sv, sizeof sv); R.glow = (float)atof(sv); if (R.glow < 0) R.glow = 0; }
+			{ char sv[16]; cfg_str("d3d11", "lod_boost", "150", sv, sizeof sv); R.lod_boost = (float)atof(sv); }
 			R.twoside = cfg_int("d3d11", "twoside", 1);
 			R.cut_shadows = cfg_int("d3d11", "cut_shadows", 0);
 			R.ground_tint = cfg_int("d3d11", "ground_tint", 1);
@@ -1714,8 +1725,70 @@ static void r11_tex_free(struct r11_tex *t)
 {
 	if (t->srv) ID3D11ShaderResourceView_Release(t->srv);
 	if (t->t) ID3D11Texture2D_Release(t->t);
+	if (t->wsrv) ID3D11ShaderResourceView_Release(t->wsrv);
+	if (t->wt) ID3D11Texture2D_Release(t->wt);
 	t->srv = NULL;
 	t->t = NULL;
+	t->wsrv = NULL;
+	t->wt = NULL;
+}
+
+/* Lit windows ([d3d11] lit_windows, 0 off): a texture's window panes - 4-connected regions of dark, blue-grey
+ * texels (BigCity's facades: navy squares on grey), 6 to 1/16 of the texture - each lit or not (about a third, by
+ * a hash), as an R8 mask beside it; the MLR meshes' shader lights the lit panes warm at night. Only for textures
+ * with at least 6 panes that are not mostly pane (water, the sky). */
+static void r11_tex_windows(struct r11_tex *t, const uint32_t *px)
+{
+	DWORD w = t->w, h = t->h, i, n = 0;
+	BYTE *win, *m;
+	int *st, panes = 0, lit = 0;
+	D3D11_TEXTURE2D_DESC td;
+	D3D11_SUBRESOURCE_DATA sd;
+	if (!R.lit_win || w < 64 || h < 64 || w > 1024 || h > 1024 || t->rendered || t->cut) return;
+	if (!(win = calloc(w * h, 1)) || !(m = calloc(w * h, 1)) || !(st = malloc(w * h * sizeof *st))) { free(win); return; }
+	for (i = 0; i < w * h; i++) {
+		int r = (px[i] >> 16) & 255, g = (px[i] >> 8) & 255, b = px[i] & 255, lum = (r * 3 + g * 6 + b) / 10;
+		if (lum < 60 && b >= r + 20 && b >= g + 8) { win[i] = 1; n++; }
+	}
+	if (n * 3 < w * h) {
+		for (i = 0; i < w * h; i++) {
+			int sp = 0, area = 0;
+			DWORD j;
+			unsigned hsh;
+			if (win[i] != 1) continue;
+			st[sp++] = (int)i; win[i] = 2;
+			while (sp) {			/* the pane: flood fill */
+				int q = st[--sp], x = q % (int)w, y = q / (int)w;
+				area++;
+				m[q] = 1;
+				if (x > 0 && win[q - 1] == 1) { win[q - 1] = 2; st[sp++] = q - 1; }
+				if (x + 1 < (int)w && win[q + 1] == 1) { win[q + 1] = 2; st[sp++] = q + 1; }
+				if (y > 0 && win[q - w] == 1) { win[q - w] = 2; st[sp++] = q - w; }
+				if (y + 1 < (int)h && win[q + w] == 1) { win[q + w] = 2; st[sp++] = q + w; }
+			}
+			hsh = (unsigned)i * 2654435761u ^ (unsigned)(ULONG_PTR)t->s;
+			hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13;
+			{	/* its size from the fill; lit or not: the fill's texels (marked 1) relabelled - found again from i on */
+				int on = area >= 6 && (DWORD)area <= w * h / 16, li = on && (hsh % 100) < 35;
+				BYTE v = on ? (li ? 255 : 2) : 3;
+				int left = area;
+				for (j = i; j < w * h && left; j++) if (m[j] == 1) { m[j] = v; left--; }
+				panes += on; lit += li;
+			}
+		}
+	}
+	for (i = 0; i < w * h; i++) m[i] = m[i] == 255 ? 255 : 0;
+	free(win); free(st);
+	if (panes < 6) { free(m); return; }
+	memset(&td, 0, sizeof td);
+	td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_R8_UNORM; td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_IMMUTABLE; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	sd.pSysMem = m; sd.SysMemPitch = w; sd.SysMemSlicePitch = 0;
+	if (SUCCEEDED(ID3D11Device_CreateTexture2D(R.dev, &td, &sd, &t->wt)))
+		ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)t->wt, NULL, &t->wsrv);
+	free(m);
+	if (R.win_tex++ < 4) say("d3d11: lit windows: a %lux%lu texture, %d panes, %d lit (%s)", (unsigned long)w, (unsigned long)h, panes, lit, t->name);
 }
 
 #include "r11tex.c"
@@ -1847,6 +1920,7 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 		t->hd = ok == 2;
 	}
 	if (ok == 2) {
+		if (!t->wsrv && t->nlv && !t->rendered) r11_tex_windows(t, px[0]);	/* (a picture drawn instead - the HD pack's: the panes from the game's own texels) */
 		t->upgen = t->gen;
 		t->upframe = R.frame;
 		R.uploads++;
@@ -1864,6 +1938,7 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 		hr = ID3D11Device_CreateTexture2D(R.dev, &td, init, &t->t);
 		if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)t->t, NULL, &t->srv);
 		if (FAILED(hr) && R.texfail++ < 10) say("d3d11: texture %lux%lu not made (%08lX)", (unsigned long)t->w, (unsigned long)t->h, (unsigned long)hr);
+		else if (!t->wsrv) r11_tex_windows(t, px[0]);
 		t->upgen = t->gen;
 		t->upframe = R.frame;
 		R.uploads++;
@@ -3010,7 +3085,9 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "layerbias") && v >= 0) R.layer_bias = v / 1000.0f;
 	else if (!strcmp(name, "soft") && v >= 0) R.soft = v;
 	else if (!strcmp(name, "softdbg")) R.soft_dbg = (int)v;
-	else if (!strcmp(name, "glow") && v >= 0) R.glow = v;	/* weapon glow: its brightness in the bloom, 0 off */	/* soft particles: the fade (m), 0 off */
+	else if (!strcmp(name, "glow") && v >= 0) R.glow = v;
+	else if (!strcmp(name, "litwindows") && v >= 0) R.lit_win = (int)v;	/* lit windows: strength (%), 0 off (masks made at upload: set it before a map loads) */
+	else if (!strcmp(name, "lodboost")) R.lod_boost = v;	/* levels of detail: metres further out, 0 the game's own */	/* weapon glow: its brightness in the bloom, 0 off */	/* soft particles: the fade (m), 0 off */
 	else if (!strcmp(name, "groundtint")) R.ground_tint = v != 0;
 	else if (!strcmp(name, "groundlights")) R.ground_pl = v != 0;
 	else if (!strcmp(name, "lookupshadows")) R.lookup_shadows = (int)v;
@@ -3927,7 +4004,7 @@ static void r11_mlr_consts(void)
 	D3D11_VIEWPORT vp;
 	UINT nvp = 1;
 	float fx = 1, fy = 1;
-	float f[24 + 16 * 12 + 12 + 20 + 72 + 12 + 4 + 64 + 8] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
+	float f[24 + 16 * 12 + 12 + 20 + 72 + 12 + 4 + 64 + 8 + 4] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
 			R.fog_a, R.fog_b / (1.0f + (R.fog_scale - 1.0f) * far_share()), R.fog_b < 0 ? 1.0f : 0.0f, 0,	/* (fog_scale: its distances stretched) */
 			0.6f, 0.6f, 0.6f, 0, 0.5f, 0.5f, 0.5f, 0 };
 	int j, sun = 0, amb = 0;
@@ -3982,6 +4059,11 @@ static void r11_mlr_consts(void)
 		for (j = 0; j < 4; j++) o[j] = j < R.pnt_n ? (float)R.pnt_slot[j] : -1.0f;
 		o[4] = (float)R.pnt_n; o[5] = 1.0f / R.pnt_size; o[6] = R.pnt_on == 2 ? 1.0f : 0.0f; o[7] = PNT_T;
 	} else R.pnt_n = 0;
+	if (R.lit_win) {	/* lit windows: warm, as strong as the night is dark (the sun's colour: 0.95-1 by day, 0.3-0.45 at night - the moon) */
+		float *o = f + 24 + 16 * 12 + 12 + 20 + 72 + 12 + 4 + 64 + 8, sl = (f[12] + f[13] + f[14]) / 3;
+		float night = fminf(fmaxf((0.75f - sl) / 0.25f, 0), 1) * R.lit_win / 100.0f;
+		o[0] = 1.0f * night; o[1] = 0.78f * night; o[2] = 0.45f * night; o[3] = night > 0 ? 1.0f : 0.0f;
+	}
 	r11_blobs(f + 24 + 16 * 12 + 12 + 20 + 72 + 12);
 	if (R.sky_amb > 0) {	/* sky_ambient: the ambient's colour facing up - the fog's (the sky's) hue, half white, brighter by the share -
 				 * and facing down - a warm bounce from the ground, darker by it; on the level, as before */
@@ -4413,7 +4495,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				memcpy(out + n * 9, q, sizeof q);
 				n += 3;
 			}
-			if ((int)n > first) { run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv; run[nrun].ground = tf != NULL; run[nrun].water = isw;
+			if ((int)n > first) { run[nrun].first = first; run[nrun].n = n - first; run[nrun].srv = tex->srv; run[nrun].wsrv = tex->wsrv; run[nrun].ground = tf != NULL; run[nrun].water = isw;
 				run[nrun].mu = tf && tu > 0 ? 1.0f / tu : 0; run[nrun].mv = tf && tv > 0 ? 1.0f / tv : 0; nrun++; }
 		}
 	}
@@ -4480,6 +4562,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				}
 			}
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
+			if (R.lit_win) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 18, 1, &run[i].wsrv);
 			ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
 		}
 		if (R.mlrf_vb && R.frun_ok) {			/* kept for the G-buffer */
@@ -4809,6 +4892,17 @@ static int r11_present(struct dev *d)
 		static int fr; static long gd, sf;
 		fr++; gd += R.ngl; sf += R.sp_copied || R.w_copied;
 		if (fr >= 600) { say("d3d11: effects: soft particles in %ld of %d frames, %ld glow draws", sf, fr, gd); fr = 0; gd = sf = 0; }
+	}
+	{	/* levels of detail ([d3d11] lod_boost): the game picks a shape's or an effect's LOD by its distance squared plus an
+		 * offset (ElementRenderer 0x819738, gosFX 0x8195B0; the debug menu's "+25/50/100m" make it positive: less detail) -
+		 * set negative, the detailed models are kept this far and the switches move out; once a frame, over whatever set it */
+		static float set = 1;
+		if (R.lod_boost != 0 || set != 0) {
+			float o = R.lod_boost >= 0 ? -R.lod_boost * R.lod_boost : R.lod_boost * R.lod_boost;	/* (negative: less detail, as the debug menu) */
+			*(volatile float *)MW4D_ElementRenderer_LODOffsetSq = o;
+			*(volatile float *)MW4D_gosFX_EffectLODOffsetSq = o;
+			set = R.lod_boost;
+		}
 	}
 	R.nsh = 0;
 	R.ngl = 0;

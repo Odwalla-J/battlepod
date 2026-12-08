@@ -68,6 +68,14 @@ All notable changes to this project are documented here. The format follows
 - **Weapon glow (Direct3D 11)**: lasers, muzzle flashes and explosions
   glow in the bloom more than the rest of the picture, and never through
   walls. `[d3d11] weapon_glow=1.5` (0 off).
+- **Less level-of-detail pop-in (Direct3D 11)**: trees and other models with
+  several levels of detail keep their detailed versions 150 m further out.
+  `[d3d11] lod_boost=150` (metres; 0 the game's own; negative gives less
+  detail, as the game's debug menu does).
+- **Lit windows at night, opt-in (Direct3D 11)**: `[d3d11] lit_windows=80`
+  lights about a third of the city buildings' window panes warm at night
+  (panes found by their colour in each texture, so only facades with
+  blue-tinted panes get them; off by default).
 - **Street lamps on Inner City and Central Park too (Direct3D 11)**, from
   their own baked lamp light (`lamps.py` now makes all three city maps).
 
