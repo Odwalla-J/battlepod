@@ -23,6 +23,13 @@ All notable changes to this project are documented here. The format follows
 - **Spot lights (Direct3D 11)**: MLR's spot lights (a point light within a
   cone) light objects and the ground too; the shim log lists the lights
   about by kind every 10 s.
+- **Baked sun shadows on BigCity, Cantina and Factory (Direct3D 11)**: these
+  maps' sun carries a map-wide grid of baked shadows (5 m cells) that the
+  renderer had ignored; it is now read from the game's memory and applied
+  per pixel, combined with the real-time shadow map (the darker of the two),
+  so buildings and cliffs shadow the ground and objects beyond the shadow
+  map's 400 m too. `[d3d11] lookup_shadows=0` turns it off; `1` applies it
+  to objects only, as the game does.
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder
