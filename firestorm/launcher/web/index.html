@@ -191,6 +191,32 @@
           <div class="row"><label></label><label class="check"><input type="checkbox" id="d3d11_radar"> Radar: drawn by the renderer too, at twice the size with smooth lines</label></div>
           <div class="row"><label></label><span class="hint">On a PC with two graphics cards it uses the faster one. The menus, MFDs and radar stay as they are. If anything fails the view goes back to the old way by itself. Takes effect at the next match.</span></div>
         </div>
+        <div class="card">
+          <h3>Lighting &amp; effects</h3>
+          <div class="row"><label></label><span class="hint">BattleTech: Ultimate only, with the Direct3D 11 renderer on (Firestorm stays as it shipped). Takes effect at the next match.</span></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="fx_scene_lights"> Map lights: the map's lamps, fires and floodlights light what is near them</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="fx_ground_lights"> Light pools on the ground under them</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="fx_street_lamps"> Street lamps drawn at the city maps' light pools (BigCity, Inner City, Central Park)</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="fx_lookup_shadows"> Baked sun shadows (BigCity, Cantina, Factory): the map's own, past the shadow map</label></div>
+          <div class="row"><label>Far sun shadows</label>
+            <select id="fx_sun_far"><option value="0">Off (shadow map's 400 m only)</option><option value="1000">Up to 1 km</option><option value="1500">Up to 1.5 km</option><option value="2500">Up to 2.5 km (slower)</option></select></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="fx_searchlight_shadows"> Searchlight shadows ('Mechs' floodlights cast them)</label></div>
+          <div class="row"><label>Searchlights</label>
+            <select id="fx_searchlight_count"><option value="1">The nearest 1</option><option value="2">The nearest 2</option><option value="3">The nearest 3</option><option value="4">The nearest 4</option></select></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="fx_point_shadows"> Lamp shadows (the nearest lamps and fires cast them)</label></div>
+          <div class="row"><label></label><label class="check"><input type="checkbox" id="fx_blob_shadows"> Soft shadows under 'Mechs</label></div>
+          <div class="row"><label>Soft effects</label>
+            <select id="fx_soft_particles"><option value="0">Off (hard lines where smoke meets the ground)</option><option value="1.5">1.5 m</option><option value="3">3 m</option><option value="6">6 m</option></select></div>
+          <div class="row"><label>Weapon glow</label><input type="range" id="fx_weapon_glow" min="0" max="3" step="0.25"><span class="hint" id="fx_weapon_glow_v"></span></div>
+          <div class="row"><label>Model detail</label>
+            <select id="fx_lod_boost"><option value="0">The game's own distances</option><option value="75">Detailed 75 m further out</option><option value="150">Detailed 150 m further out</option><option value="300">Detailed 300 m further out (slower)</option></select></div>
+          <div class="row"><label>Sky light</label><input type="range" id="fx_sky_ambient" min="0" max="60" step="5"><span class="hint" id="fx_sky_ambient_v"></span></div>
+          <div class="row"><label></label><span class="hint">Shade lit from the sky above and the ground below instead of one flat colour. 35% suggested; it changes the game's look.</span></div>
+          <div class="row"><label>Searchlight beams</label><input type="range" id="fx_beams" min="0" max="1000" step="50"><span class="hint" id="fx_beams_v"></span></div>
+          <div class="row"><label></label><span class="hint">Haze in the floodlights' cones at night. 500 suggested.</span></div>
+          <div class="row"><label>Lit windows</label><input type="range" id="fx_lit_windows" min="0" max="100" step="10"><span class="hint" id="fx_lit_windows_v"></span></div>
+          <div class="row"><label></label><span class="hint">A share of the city's windows lit at night (dusk and night only). 80 suggested.</span></div>
+        </div>
       </div>
     </section>
 

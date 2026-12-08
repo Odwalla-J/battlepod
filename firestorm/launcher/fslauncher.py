@@ -167,6 +167,66 @@ def d3d11_set(shim, s):
     shim.set("d3d11", "grass_radius", r if r in D3D11_GRASS_RADIUS and r != "80" else None)
 
 
+# The Lighting & effects card: the renderer's own settings ([d3d11] in Ultimate's shim.ini), each written only
+# when it differs from the shim's default (r11.c), so a default the shim changes later still reaches it.
+# (field, key, kind, the shim's default, the values a list offers)
+D3D11_FX = (
+    ("fx_scene_lights", "scene_lights", "check", "1", None),
+    ("fx_ground_lights", "ground_lights", "check", "1", None),
+    ("fx_lookup_shadows", "lookup_shadows", "check", "2", None),   # (2: on, as the shim has it; 3 is a debug tint)
+    ("fx_sun_far", "sun_far_range", "list", "1500", ("0", "1000", "1500", "2500")),
+    ("fx_searchlight_shadows", "searchlight_shadows", "check", "1", None),
+    ("fx_searchlight_count", "searchlight_shadow_count", "list", "4", ("1", "2", "3", "4")),
+    ("fx_point_shadows", "point_shadows", "check", "1", None),
+    ("fx_blob_shadows", "blob_shadows", "check", "1", None),
+    ("fx_street_lamps", "street_lamps", "check", "1", None),
+    ("fx_soft_particles", "soft_particles", "list", "3", ("0", "1.5", "3", "6")),
+    ("fx_weapon_glow", "weapon_glow", "range", "1.5", (0, 3)),
+    ("fx_lod_boost", "lod_boost", "list", "150", ("0", "75", "150", "300")),
+    ("fx_sky_ambient", "sky_ambient", "range", "0", (0, 60)),
+    ("fx_beams", "beams", "range", "0", (0, 1000)),
+    ("fx_lit_windows", "lit_windows", "range", "0", (0, 100)),
+)
+
+
+def _num(v):
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def d3d11_fx_get(shim):
+    out = {}
+    for field, key, kind, default, vals in D3D11_FX:
+        v = shim.get("d3d11", key, default)
+        if kind == "check":
+            out[field] = v.strip() != "0"
+        elif kind == "list":
+            n = _num(v)
+            out[field] = next((x for x in vals if n is not None and float(x) == n), default)
+        else:
+            n = _num(v)
+            n = float(default) if n is None else max(vals[0], min(vals[1], n))
+            out[field] = ("%g" % n)
+    return out
+
+
+def d3d11_fx_set(shim, s):
+    for field, key, kind, default, vals in D3D11_FX:
+        if field not in s:
+            continue
+        v = s[field]
+        if kind == "check":
+            v = (default if default != "0" else "1") if v else "0"
+        elif kind == "list":
+            v = str(v) if str(v) in vals else default
+        else:
+            n = _num(v)
+            v = default if n is None else "%g" % max(vals[0], min(vals[1], n))
+        shim.set("d3d11", key, None if _num(v) == _num(default) else v)
+
+
 def mode_list(monitors, current):
     """[value, label] for the Resolution list: the game's sizes, then wide ones."""
     sizes = list(MODES) + [m for m in WIDE if m not in MODES]
@@ -1046,6 +1106,13 @@ class Launcher:
             return folder or os.path.join(os.path.dirname(self.game), "game-combined")
         return self.game
 
+    def renderer_ini(self):
+        """The shim.ini the Renderer and Lighting cards edit: Ultimate's, whose [d3d11] the launcher keeps for it
+        (EDITION_SECTIONS) - the renderer is Ultimate's alone. Firestorm's own when Ultimate is not installed."""
+        if self.edition_available("ultimate"):
+            return Ini(os.path.join(self.edition_folder("ultimate"), "shim.ini"))
+        return self.ini("shim.ini")
+
     def edition_available(self, edition):
         f = self.edition_folder(edition)
         return all(os.path.exists(os.path.join(f, n)) for n in ("MW4.exe", "fsrun.exe", "ddraw.dll"))
@@ -1201,6 +1268,7 @@ class Launcher:
     # ---- reading
     def state(self):
         shim, opts, ctcl, me = self.ini("shim.ini"), self.ini("options.ini"), self.ini("ctcl.ini"), self.ini("launcher.ini")
+        rend = self.renderer_ini()
         role = me.get("launcher", "role", "pod")
         pod_sec = "main.ctcl2"
 
@@ -1243,7 +1311,8 @@ class Launcher:
                                    opts.get("graphics options", "screenheight", "600")),
                 "bitdepth": opts.get("graphics options", "bitdepth", "32"),
                 **gfx_get(opts),
-                **d3d11_get(shim),
+                **d3d11_get(rend),
+                **d3d11_fx_get(rend),
                 "main_fullscreen": main("fullscreen", "0") == "1",
                 "main_monitor": int(main("monitor", "1") or 1),
                 "main_x": main("x", "0"), "main_y": main("y", "0"),
@@ -1317,7 +1386,13 @@ class Launcher:
             shim.set(pod, k, v if v else None)
         shim.set("main", "keep_aspect", None if s["keep_aspect"] else "0")
         shim.set("main", "gpu_present", None if s["gpu_present"] else "0")
-        d3d11_set(shim, s)
+        rend = self.renderer_ini()      # the renderer's settings: Ultimate's own (Firestorm stays as it shipped)
+        if os.path.normcase(rend.path) == os.path.normcase(shim.path):
+            rend = shim
+        d3d11_set(rend, s)
+        d3d11_fx_set(rend, s)
+        if rend is not shim:
+            rend.save()
 
         shim.set("mfd", "layout", "wall" if s["mfd_layout"] == "wall" else None)
         shim.set("mfd", "tint", s["mfd_tint"] if s["mfd_tint"].upper() != "FFFFFF" else None)

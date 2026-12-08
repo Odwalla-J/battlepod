@@ -150,11 +150,13 @@ setInterval(() => { if (!document.hidden && $("#page-home").classList.contains("
 const TEXT = ["gfx_shadows", "gfx_effects", "plasma_width", "mode", "bitdepth", "main_monitor", "main_x", "main_y", "main_w", "main_h", "mfd_layout", "mfd_tint",
   "wall_cols", "radar_rotate", "pad_index", "pad_deadzone", "ramp_ms", "capture_mouse", "vsync", "max_fps",
   "print_to_file", "print_folder", "console_addr", "joy_deadzone", "radar_monitor", "d3d11_quality", "d3d11_view",
-  "d3d11_grass_radius", "d3d11_ground_sharpen"];
+  "d3d11_grass_radius", "d3d11_ground_sharpen",
+  "fx_sun_far", "fx_searchlight_count", "fx_soft_particles", "fx_weapon_glow", "fx_lod_boost", "fx_sky_ambient", "fx_beams", "fx_lit_windows"];
 const CHECK = ["keep_aspect", "show_surface", "plasma", "plasma_ranks", "pad_enabled", "pad_invert_y", "gpu_present", "frame_stats",
   "start_printer", "joy_enabled", "mfd_windows", "plasma_window",
   "gfx_culturals", "gfx_antialias", "gfx_detailtexture", "gfx_fancywater", "gfx_lightmaps", "gfx_footsteps", "gfx_movietextures",
-  "d3d11_enable", "d3d11_ssao", "d3d11_sun", "d3d11_sunmap", "d3d11_bloom", "d3d11_mlr", "d3d11_grass", "d3d11_water", "d3d11_radar"];
+  "d3d11_enable", "d3d11_ssao", "d3d11_sun", "d3d11_sunmap", "d3d11_bloom", "d3d11_mlr", "d3d11_grass", "d3d11_water", "d3d11_radar",
+  "fx_scene_lights", "fx_ground_lights", "fx_street_lamps", "fx_lookup_shadows", "fx_searchlight_shadows", "fx_point_shadows", "fx_blob_shadows"];
 // The Detail card's presets: each sets every one of these (options.ini [graphics options]).
 const GFX_PRESETS = {
   max:    { gfx_shadows: "2", gfx_effects: "0",   gfx_culturals: true,  gfx_antialias: true,  gfx_detailtexture: true,  gfx_fancywater: true,  gfx_lightmaps: true, gfx_footsteps: true,  gfx_movietextures: true },
@@ -192,6 +194,10 @@ function labels() {
   $("#pad_deadzone_v").textContent = Math.round(V.pad_deadzone / 327.67) + "%";
   $("#joy_deadzone_v").textContent = V.joy_deadzone + "%";
   $("#d3d11_ground_sharpen_v").textContent = V.d3d11_ground_sharpen == 0 ? "off" : V.d3d11_ground_sharpen + "%";
+  $("#fx_weapon_glow_v").textContent = V.fx_weapon_glow == 0 ? "off" : "x" + V.fx_weapon_glow;
+  for (const id of ["fx_sky_ambient", "fx_lit_windows"]) $("#" + id + "_v").textContent = V[id] == 0 ? "off" : V[id] + "%";
+  $("#fx_beams_v").textContent = V.fx_beams == 0 ? "off" : V.fx_beams;
+  $("#fx_searchlight_count").disabled = !V.fx_searchlight_shadows;
   $("#ramp_ms_v").textContent = V.ramp_ms == 0 ? "off: full at once" : (V.ramp_ms / 1000).toFixed(2) + " s";
   const full = V.main_fullscreen;
   $$(".only-full").forEach(e => e.style.display = full ? "" : "none");

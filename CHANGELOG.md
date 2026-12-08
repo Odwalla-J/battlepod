@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Launcher: a Lighting & effects card (Ultimate)**: every lighting and
+  effects setting the Direct3D 11 renderer has gained - map lights, light
+  pools, street lamps, baked and far sun shadows, searchlight and lamp
+  shadows, 'Mech blob shadows, soft effects, weapon glow, model detail, sky
+  light, searchlight beams and lit windows - can be switched or adjusted on
+  the Game settings page. The Renderer and Lighting cards now edit
+  Ultimate's `shim.ini`; the Renderer card had been editing Firestorm's,
+  whose `[d3d11]` never reached Ultimate.
 - **Weapon and explosion flashes light the ground (Direct3D 11)**: the
   renderer now follows every light in the scene (the Adept light
   constructor/destructor in MW4.exe are hooked), not only those attached to
