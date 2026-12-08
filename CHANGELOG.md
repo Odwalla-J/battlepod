@@ -298,6 +298,14 @@ All notable changes to this project are documented here. The format follows
   screen's centre, and the drop bay's backdrop while the Mech rises out of it.
   Ground decals are not drawn from underneath. RENDERING.md, *The HUD*.
 
+### Changed
+
+- **MW4.exe addresses in one place (firestorm shim)**: the MLR hooks and
+  class checks in `mlr.c` and `r11*.c` take their addresses from
+  `src/mw4addr.h`, generated from the reverse-engineering workspace's symbol
+  list, instead of hand-written numbers. The DLL's code is unchanged (a
+  rebuild differs only in its timestamps).
+
 ### Fixed
 
 - **Searchlight shadows from buildings (Direct3D 11)**: shapes were culled
