@@ -20,6 +20,9 @@ All notable changes to this project are documented here. The format follows
   light maps, which only showed as slivers on our finer ground, are no
   longer drawn in replace mode. `[d3d11] ground_lights=0` and
   `game_lightmaps=1` bring back the old picture.
+- **Spot lights (Direct3D 11)**: MLR's spot lights (a point light within a
+  cone) light objects and the ground too; the shim log lists the lights
+  about by kind every 10 s.
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder

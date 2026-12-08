@@ -2975,6 +2975,9 @@ static void r11_shadow_pass(float *cp)
  * light (vtable 0x6F8584) and sun (0x6F853C), from the last shape's lights. */
 #define POINT_LIGHT_VTABLE 0x6F8448	/* MLRPointLight: +0x80 inner radius, +0x84 outer */
 #define PROJECT_LIGHT_VTABLE 0x6F6DAC	/* a projected light (a searchlight): +0x84 range, +0xAC its cone's angle */
+#define SPOT_LIGHT_VTABLE 0x6F8404	/* MLRSpotLight: a point light (+0x80, +0x84) lit only within its spread of its z axis -
+					 * +0x90 the spread (half the cone, 45 degrees by default), +0x94 its tangent, +0x98 its cosine
+					 * (LightVertex 0x4C6EA0: lit where the direction's dot with the axis is above it) */
 
 /* The frame's point and projected lights, in view space: position, inner
  * radius; colour, 1 / (outer - inner); for a cone its axis and cosine.
@@ -3001,12 +3004,13 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 			if (!mlr_readable(A, 0x18)) continue;
 			L = (const float *)A[4];	/* Adept::FiniteLight +0x10: its MLR light */
 		}
-		if (!mlr_readable(L, 0xB0)) continue;
+		if (!mlr_readable(L, 0x9C)) continue;	/* (a spot light's size; the others are larger) */
 		vt = *(const DWORD *)L;
-		if (vt == POINT_LIGHT_VTABLE) {
+		if (vt == POINT_LIGHT_VTABLE || vt == SPOT_LIGHT_VTABLE) {
 			out = L[33];
 			if (!(out > L[32] && L[32] >= 0 && out < 10000) || !(L[2] > 1e-4f)) continue;	/* (a flash fading out: intensity 0) */
-		} else if (vt == PROJECT_LIGHT_VTABLE) {
+			if (vt == SPOT_LIGHT_VTABLE && !(L[38] > -0.99f && L[38] < 0.9999f)) continue;
+		} else if (vt == PROJECT_LIGHT_VTABLE && mlr_readable(L, 0xB0)) {
 			out = L[33];
 			if (!(out > 1 && out < 10000) || !(L[43] > 0.01f && L[43] < 3.1f)) continue;
 		} else continue;
@@ -3019,7 +3023,7 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 		score[nc++] = dd - out;		/* how far from the camera its light ends: < 0, the camera is in it */
 		if (j >= g_mlr_nflight && nscene++ < 4 && GetTickCount() - told > 10000)
 			say("mlr: scene light not on a drawn shape: %s, reach %.0f-%.0f m, colour %.2f %.2f %.2f x %.2f, %.0f m away",
-				vt == POINT_LIGHT_VTABLE ? "point" : "projected", L[32], out, L[3], L[4], L[5], L[2], dd);
+				vt == POINT_LIGHT_VTABLE ? "point" : vt == SPOT_LIGHT_VTABLE ? "spot" : "projected", L[32], out, L[3], L[4], L[5], L[2], dd);
 	}
 	while (n < max && nc > 0) {
 		const float *L;
@@ -3031,6 +3035,7 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 		cand[b] = cand[--nc]; score[b] = score[nc];
 		vt = *(const DWORD *)L;
 		if (vt == POINT_LIGHT_VTABLE) { in = L[32]; out = L[33]; }
+		else if (vt == SPOT_LIGHT_VTABLE) { in = L[32]; out = L[33]; cone = L[38]; }
 		else { in = 0; out = L[33]; cone = cosf(L[43] * 0.5f); }
 		d[0] = L[9] - c[3]; d[1] = L[13] - c[7]; d[2] = L[17] - c[11];
 		lp[n * 4] = d[0] * c[0] + d[1] * c[4] + d[2] * c[8];
@@ -3054,6 +3059,16 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 			n, nc, g_mlr_nflight, g_scene_nlight, nscene, g_scene_lost);
 		say("mlr: light maps: %u calls, %u primitives in the last 10 s%s", g_lm_calls, g_lm_prims, g_lightmaps_on ? "" : " (not drawn)");
 		g_lm_calls = g_lm_prims = 0;
+		{	/* the kinds of light about, the shapes' and the scene's */
+			int kp = 0, ks = 0, kj = 0, ko = 0;
+			for (j = 0; j < g_mlr_nflight + g_scene_nlight; j++) {
+				const DWORD *A = j < g_mlr_nflight ? g_mlr_flight[j]
+					: mlr_readable(g_scene_light[j - g_mlr_nflight], 0x18) ? (const DWORD *)((const DWORD *)g_scene_light[j - g_mlr_nflight])[4] : NULL;
+				if (!mlr_readable(A, 4)) continue;
+				if (*A == POINT_LIGHT_VTABLE) kp++; else if (*A == SPOT_LIGHT_VTABLE) ks++; else if (*A == PROJECT_LIGHT_VTABLE) kj++; else ko++;
+			}
+			say("mlr: lights by kind: point %d, spot %d, projected %d, other %d", kp, ks, kj, ko);
+		}
 	}
 	return n;
 }
