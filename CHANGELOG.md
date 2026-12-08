@@ -37,6 +37,9 @@ All notable changes to this project are documented here. The format follows
 - **Sky ambient, opt-in (Direct3D 11)**: `[d3d11] sky_ambient=35` lights
   objects' shaded sides from the sky above and the ground below instead of
   one flat colour (off by default).
+- **Searchlight beams, opt-in (Direct3D 11)**: `[d3d11] beams=500` shows
+  searchlights' cones as haze in the air, with shadow shafts where something
+  blocks the light (off by default).
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder

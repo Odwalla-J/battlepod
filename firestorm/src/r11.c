@@ -182,6 +182,7 @@ static struct {
 	int cut_shadows;		/* [d3d11] cut_shadows: cut-out primitives cast into the shadow map (whole cards) */
 	DWORD thread;			/* the main view's draws' (the radar's must be the same: they share the context) */
 	int ground_pl;			/* [d3d11] ground_lights: the point and projected lights on our ground (with ground_light) */
+	int beams;			/* [d3d11] beams (percent, 0 off): searchlights' beams in the air */
 	int sky_amb;			/* [d3d11] sky_ambient (percent, 0 off): the ambient from the sky above, the ground below */
 	int spl_on, spl_size;		/* [d3d11] searchlight_shadows (2: its shadows red), searchlight_shadow_size: the nearest projected light casts shadows */
 	ID3D11Texture2D *spl_tex; ID3D11DepthStencilView *spl_dsv; ID3D11ShaderResourceView *spl_srv;
@@ -386,7 +387,7 @@ static const char R11_HLSL[] =
 "  float4 lrow0, lrow1, lrow2;\n"	/* view space to the shadow map's (x, y in -1..1, z in 0..1) */
 "  float4 gb_p;\n"
 "  float4 lt_amb, lt_sun;\n"	/* MLR's G-buffer on (x) */
-"  float4 lk_r0, lk_r1, lk_r2, lk_r3;\n"	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; on */
+"  float4 lk_r0, lk_r1, lk_r2, lk_r3;\n"	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; on, the beams' strength (per metre) */
 "};\n"
 "Texture2D GB : register(t7);\n"
 "Texture2D<float> SM : register(t6); SamplerComparisonState SC : register(s1);\n"
@@ -491,8 +492,49 @@ static const char R11_HLSL[] =
 "  }\n"
 "  return saturate(1 - ao_p.y * 2.0 * sum / K) * shadow;\n"
 "}\n"
+/* MLR's drawing constants (b3), here for the post's searchlight beams too. */
+"cbuffer MF : register(b3) { float4 mf_fog; float4 mf_fp; float4 mf_amb; float4 mf_sun;\n"	/* fog colour; fog a, b, on; MLR's ambient and sun colours */
+"  float4 mf_vp; float4 mf_nl; float4 mf_lp[16]; float4 mf_lc[16]; float4 mf_ld[16];\n"
+"  float4 mf_fw0; float4 mf_fw1; float4 mf_fw2;\n"
+"  float4 mf_lk0; float4 mf_lk1; float4 mf_lk2; float4 mf_lk3; float4 mf_lk4;\n"
+"  float4 mf_sp0; float4 mf_sp1; float4 mf_sp2; float4 mf_sp3; float4 mf_sp4;\n"
+"  float4 mf_up; float4 mf_skyc; float4 mf_gndc; };\n"	/* sky_ambient: the world's up in view space, on; the ambient's colour facing up and facing down */	/* a searchlight's shadows: view -> its map (perspective); its light's number, on, 1 / the map's size */	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; in shadow, on, on the ground, red; -, in the post's sun shadows instead, their strength */	/* view -> world x, z; the ground fog grid's corner, 1 / its size, on */	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
+"Texture2D<float> SPM : register(t12);\n"
 "Texture2D AO : register(t3); SamplerState LS : register(s0);\n"
 "Texture2D BL : register(t5);\n"
+"float beam_vis(float3 p) {\n"	/* the searchlight's shadow map at view position p, one (filtered) tap */
+"  float4 q = float4(p, 1); float w = dot(mf_sp3, q); if (w < 1) return 1;\n"
+"  float3 c = float3(dot(mf_sp0, q), dot(mf_sp1, q), dot(mf_sp2, q)) / w;\n"
+"  float2 uv = float2(c.x * 0.5 + 0.5, 0.5 - c.y * 0.5);\n"
+"  if (any(uv <= 0) || any(uv >= 1) || c.z >= 1) return 1;\n"
+"  return SPM.SampleCmpLevelZero(SC, uv, c.z);\n"
+"}\n"
+"float3 beams(float2 uv, float2 px) {\n"	/* [d3d11] beams: light scattered towards the eye along the view ray within each cone (projected, spot), up to the surface */
+"  float w = depth1(uv);\n"
+"  float3 dir = normalize(view_at(uv, 1));\n"
+"  float tmax = w > 0 ? length(view_at(uv, w)) : 2000;\n"
+"  float jit = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
+"  float3 sum = 0;\n"
+"  for (int k = 0; k < (int)mf_nl.x; k++) {\n"
+"    if (mf_ld[k].w < -1.5) continue;\n"
+"    float range = mf_lp[k].w + 1 / mf_lc[k].w, tc = dot(mf_lp[k].xyz, dir);\n"
+"    float t0 = max(0.5, tc - range), t1 = min(tmax, tc + range);\n"
+"    if (t1 <= t0) continue;\n"
+"    float dt = (t1 - t0) / 32, acc = 0;\n"
+"    bool sh = k == (int)mf_sp4.x && mf_sp4.y > 0.5;\n"
+"    [loop] for (int s = 0; s < 32; s++) {\n"
+"      float3 p = dir * (t0 + (s + jit) * dt);\n"
+"      float3 l = mf_lp[k].xyz - p; float d = length(l); l /= max(d, 1e-4);\n"
+"      float a = saturate(1 - (d - mf_lp[k].w) * mf_lc[k].w) * saturate((dot(-l, mf_ld[k].xyz) - mf_ld[k].w) / (1 - mf_ld[k].w) * 3);\n"
+"      a *= a;\n"	/* (gathered near the lamp) */
+"      if (sh && a > 0) a *= beam_vis(p);\n"
+"      a *= 1.25 / pow(1.16 - 0.8 * dot(l, dir), 1.5);\n"	/* Henyey-Greenstein, g 0.4, 1 seen from the side: brighter looking into the light */
+"      acc += a;\n"
+"    }\n"
+"    sum += mf_lc[k].rgb * acc * dt;\n"
+"  }\n"
+"  return sum * lk_r3.y;\n"
+"}\n"
 "float4 ps_post(BO i) : SV_Target {\n"
 "  float3 c = B.Sample(LS, i.t).rgb;\n"
 "  if (ao_p.w > 0) {\n"	/* sharpen: the picture minus its blur, a little */
@@ -513,6 +555,7 @@ static const char R11_HLSL[] =
 "    if (ao_p2.y > 0) return float4(ao, ao, ao, 1);\n"
 "    c *= ao;\n"
 "  }\n"
+"  if (lk_r3.y > 0) c += beams(i.t, i.p.xy);\n"	/* searchlight beams */
 "  if (ao_p2.z > 0) c += BL.Sample(LS, i.t).rgb * ao_p2.z;\n"	/* bloom */
 "  return float4(c, 1);\n"
 "}\n"
@@ -562,12 +605,6 @@ static const char R11_HLSL[] =
 "MO vs_mlr(MV i) { MO o; o.p = i.p; o.t = i.t; o.n = i.n; o.vz = i.p.w; return o; }\n"
 "Texture2D MT : register(t0); SamplerState MS : register(s0);\n"
 "SamplerState MSC : register(s4);\n"	/* clamped: a ground patch's own picture, which ends at its patch (wrapped, its far edge bled in: seams) */
-"cbuffer MF : register(b3) { float4 mf_fog; float4 mf_fp; float4 mf_amb; float4 mf_sun;\n"	/* fog colour; fog a, b, on; MLR's ambient and sun colours */
-"  float4 mf_vp; float4 mf_nl; float4 mf_lp[16]; float4 mf_lc[16]; float4 mf_ld[16];\n"
-"  float4 mf_fw0; float4 mf_fw1; float4 mf_fw2;\n"
-"  float4 mf_lk0; float4 mf_lk1; float4 mf_lk2; float4 mf_lk3; float4 mf_lk4;\n"
-"  float4 mf_sp0; float4 mf_sp1; float4 mf_sp2; float4 mf_sp3; float4 mf_sp4;\n"
-"  float4 mf_up; float4 mf_skyc; float4 mf_gndc; };\n"	/* sky_ambient: the world's up in view space, on; the ambient's colour facing up and facing down */	/* a searchlight's shadows: view -> its map (perspective); its light's number, on, 1 / the map's size */	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; in shadow, on, on the ground, red; -, in the post's sun shadows instead, their strength */	/* view -> world x, z; the ground fog grid's corner, 1 / its size, on */	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
 "float3 mlr_vpos(float4 p, float vz) { return float3((p.x * mf_vp.x + mf_vp.y) * vz, (p.y * mf_vp.z + mf_vp.w) * vz, vz); }\n"
 "Texture2D<float> FG : register(t15); SamplerState FGS : register(s3);\n"
 "float mlr_fog(float4 p, float vz) {\n"	/* the fitted line, plus the game's own fog's difference from it where the ground is (r11_fog_end) */
@@ -577,7 +614,6 @@ static const char R11_HLSL[] =
 "    f += FG.SampleLevel(FGS, (w - mf_fw2.xy) * mf_fw2.z, 0); }\n"
 "  return saturate(f);\n"
 "}\n"
-"Texture2D<float> SPM : register(t12);\n"
 "float mlr_splvis(float3 v, float3 n, float3 l, float d) {\n"	/* how much of the searchlight reaches view position v (l towards it, d away) */
 "  float4 q = float4(v + (dot(n, l) < 0 ? -n : n) * (0.05 + 0.004 * d) + l * (0.15 + 0.01 * d), 1);\n"	/* off the surface, towards the light */
 "  float w = dot(mf_sp3, q); if (w < 1) return 1;\n"
@@ -1411,6 +1447,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.spl_on = cfg_int("d3d11", "searchlight_shadows", 1);
 			R.spl_size = cfg_int("d3d11", "searchlight_shadow_size", 2048);
 			R.sky_amb = cfg_int("d3d11", "sky_ambient", 0);
+			R.beams = cfg_int("d3d11", "beams", 0);
 			if (R.spl_size < 256 || R.spl_size > 8192) R.spl_size = 2048;
 			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
@@ -2817,8 +2854,9 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "groundlights")) R.ground_pl = v != 0;
 	else if (!strcmp(name, "lookupshadows")) R.lookup_shadows = (int)v;
 	else if (!strcmp(name, "splshadows")) R.spl_on = (int)v;
-	else if (!strcmp(name, "splfake")) g_r11_splfake = v != 0;
+	else if (!strcmp(name, "splfake")) g_r11_splfake = (int)v;
 	else if (!strcmp(name, "skyambient")) R.sky_amb = (int)v;
+	else if (!strcmp(name, "beams")) R.beams = (int)v;
 	else if (!strcmp(name, "spldump")) g_r11_spldump = 1;	/* research: the searchlight's next shadow map to d3d11-spl.pgm */	/* research: a searchlight beside the camera (r11_mlr_lights) */
 	else if (!strcmp(name, "twoside")) R.twoside = v != 0;
 	else if (!strcmp(name, "cutshadows")) R.cut_shadows = v != 0;
@@ -2996,7 +3034,7 @@ static int r11_spl_pass(void)
 		float dx = M[3] - R.spl_w[0], dy = M[7] - R.spl_w[1], dz = M[11] - R.spl_w[2];
 		if (!r11_main_view_shape(M, g_mlr_shapes[i].clipper, c)) continue;
 		if (dx * dx + dy * dy + dz * dz < 100.0f) { skipped++; continue; }	/* its own 'Mech */
-		if (g_r11_splfake && (M[3] - c[3]) * (M[3] - c[3]) + (M[7] - c[7]) * (M[7] - c[7]) + (M[11] - c[11]) * (M[11] - c[11]) < 100.0f) { skipped++; continue; }	/* (r11 splfake: the pod's) */
+		if (g_r11_splfake == 1 && (M[3] - c[3]) * (M[3] - c[3]) + (M[7] - c[7]) * (M[7] - c[7]) + (M[11] - c[11]) * (M[11] - c[11]) < 100.0f) { skipped++; continue; }	/* (r11 splfake: the pod's) */
 		n = r11_mlr_shadow_shape(g_mlr_shapes[i].shape, M, c, R.spl_rows, R.spl_rows + 12, out, n, max);
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlr_vb, 0);
@@ -3172,8 +3210,13 @@ static int r11_mlr_lights(float *lp, float *lc, float *ld, int max)
 		*(DWORD *)F = PROJECT_LIGHT_VTABLE;
 		F[3] = F[4] = F[5] = 1.0f; F[33] = 200; F[43] = 1.0472f;
 		for (e = 0; e < 3; e++) {
-			F[9 + e * 4] = c[e * 4 + 3] + 6 * c[e * 4] + 10 * c[e * 4 + 1];
-			a[e] = -0.45f * c[e * 4] - 0.55f * c[e * 4 + 1] + 0.7f * c[e * 4 + 2];
+			if (g_r11_splfake == 2) {	/* 2: 30 m right, 15 m up, 40 m ahead, aimed back across the view (its beam seen from the side) */
+				F[9 + e * 4] = c[e * 4 + 3] + 30 * c[e * 4] + 15 * c[e * 4 + 1] + 40 * c[e * 4 + 2];
+				a[e] = -0.85f * c[e * 4] - 0.35f * c[e * 4 + 1] - 0.1f * c[e * 4 + 2];
+			} else {
+				F[9 + e * 4] = c[e * 4 + 3] + 6 * c[e * 4] + 10 * c[e * 4 + 1];
+				a[e] = -0.45f * c[e * 4] - 0.55f * c[e * 4 + 1] + 0.7f * c[e * 4 + 2];
+			}
 		}
 		l = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
 		for (e = 0; e < 3; e++) F[8 + e * 4] = a[e] / l;
@@ -4100,6 +4143,7 @@ static int r11_present(struct dev *d)
 				R.lk_post = 1;
 			}
 		}
+		if (R.beams > 0 && R.mlr_replace && R.mlr_lights) cp[61] = R.beams * 0.000005f;	/* beams: per metre (100 = 0.05%: 1% made a 200 m beam a glare) */
 		if (R.mlr_gbuffer && (R.ssao || sun)) {
 			{ uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 1); R.t_us[2] += qpc_us() - t0; }
 			ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -4161,6 +4205,12 @@ static int r11_present(struct dev *d)
 		if (R.ssao || sun) {
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 3, 1, &R.ao_srv);
+		}
+		if (cp[61] > 0) {	/* the beams: MLR's lights (b3), the searchlight's shadow map, the distances */
+			ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 3, 1, &R.cbf);
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
+			if (R.spl_srv) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 12, 1, &R.spl_srv);
+			if (R.smp_cmp) ID3D11DeviceContext_PSSetSamplers(R.ctx, 1, 1, &R.smp_cmp);
 		}
 		ID3D11DeviceContext_Draw(R.ctx, 3, 0);
 		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 8, nul);
