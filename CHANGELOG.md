@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Grass no longer grows on BigCity's roads and pavement (Direct3D 11)**:
+  the green kind needs clearly green ground (`grass_green` 0.05, and green
+  at least 18% of it - the asphalt is a faintly green grey), the dry kind
+  clearly straw or brown (the tan concrete passed).
+- **Street lamps stand at the kerb**: the pole an arm's length (3.6 m) back
+  from the light pool, the head over it - it had stood in the pool's middle.
+- **Lit windows skip strips and doorways**: panes wider or taller than 3 to 1
+  (ribbon windows, floor-wide panels) and those at a texture's foot stay dark.
+
 ### Added
 
 - **Launcher: a Lighting & effects card (Ultimate)**: every lighting and

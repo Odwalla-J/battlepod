@@ -158,7 +158,7 @@ static void r11_grass_init(void)
 	cfg_str("d3d11", "grass_height", "1.2", v, sizeof v); GR.height = (float)atof(v);
 	cfg_str("d3d11", "grass_width", "0.5", v, sizeof v); GR.width = (float)atof(v);
 	cfg_str("d3d11", "grass_radius", "80", v, sizeof v); GR.radius = (float)atof(v);
-	cfg_str("d3d11", "grass_green", "0.02", v, sizeof v); GR.green = (float)atof(v);
+	cfg_str("d3d11", "grass_green", "0.05", v, sizeof v); GR.green = (float)atof(v);
 	cfg_str("d3d11", "grass_spacing", "0.4", v, sizeof v); GR.spacing = (float)atof(v);
 	GR.model = cfg_int("d3d11", "grass_model", 1);
 	if (GR.model) {

@@ -914,9 +914,9 @@ static const char R11_HLSL[] =
 "  if (g.a < -1e5) return o;\n"	/* water (drawn into the map): none in it - and no cut by a level, which a big flat decal could set */
 "  float green = g.g - max(g.r, g.b);\n"
 "  float far = saturate((gr_par.z - dist) / (gr_par.z * 0.25));\n"
-"  float kg = saturate((green - gr_par.w) * 40) * saturate((green / max(g.g, 0.05) - 0.08) * 10);\n"	/* green, not a pale tint of it */
+"  float kg = saturate((green - gr_par.w) * 40) * saturate((green / max(g.g, 0.05) - 0.18) * 10);\n"	/* green, not a pale tint of it (nor the faint green of BigCity's grey asphalt) */
 "  float hi = max(g.r, max(g.g, g.b)), lo = min(g.r, min(g.g, g.b)), straw = min(g.r, g.g) - g.b;\n"
-"  float kd = saturate((straw - 0.07) * 15) * saturate(((hi - lo) / max(hi, 0.05) - 0.3) * 8) * saturate(1 - green * 30) * saturate((0.6 - hi) * 8) * gk_par.z;\n"	/* straw or brown: saturated, not green, not pale */
+"  float kd = saturate((straw - 0.12) * 15) * saturate(((hi - lo) / max(hi, 0.05) - 0.45) * 8) * saturate(1 - green * 30) * saturate((0.6 - hi) * 8) * gk_par.z;\n"	/* straw or brown: saturated, not green, not pale */
 "  float r = gh(s + 2u);\n"
 "  uint kind = r < kg * far ? 0u : (r < (kg + kd) * far ? 1u : 2u);\n"	/* thinned out towards the radius */
 "  if (kind > 1u) return o;\n"
@@ -1772,7 +1772,9 @@ static void r11_tex_windows(struct r11_tex *t, const uint32_t *px)
 			hsh = (unsigned)i * 2654435761u ^ (unsigned)(ULONG_PTR)t->s;
 			hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13;
 			{	/* its size from the fill; lit or not: the fill's texels (marked 1) relabelled - found again from i on */
-				int on = area >= 6 && (DWORD)area <= w * h / 64, li = on && (hsh % 100) < 35;
+				int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+				int on = area >= 6 && (DWORD)area <= w * h / 64 && bw <= 3 * bh && bh <= 3 * bw	/* a window's shape: not a ribbon or a strip */
+				    && y1 < (int)h - 1 - (int)h / 32, li = on && (hsh % 100) < 35;	/* and not at the texture's foot: a doorway */
 				BYTE v = on ? (li ? 255 : 2) : 3;
 				int left = area;
 				for (j = i; j < w * h && left; j++) if (m[j] == 1) { m[j] = v; left--; }

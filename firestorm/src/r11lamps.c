@@ -152,6 +152,8 @@ static void r11_lamps_ground(void *shape, const float *M)
 				float a = atan2f(wz / wl, wx / wl) - atan2f(az / al, ax / al);
 				ca = cosf(a); sa = -sinf(a);
 			}
+			q->x -= ca * ax + sa * az;	/* the pool is under the head: the pole stands an arm's length back */
+			q->z -= -sa * ax + ca * az;
 			memset(q->m, 0, sizeof q->m);
 			q->m[0] = ca; q->m[2] = sa; q->m[3] = q->x;
 			q->m[5] = 1; q->m[7] = q->y;
