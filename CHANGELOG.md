@@ -61,6 +61,15 @@ All notable changes to this project are documented here. The format follows
   layer), lit and shadowed like everything else. They are scenery only:
   'Mechs pass through them. `[d3d11] street_lamps=0` turns them off; the
   lamp files go in each game folder's `d3d11\lamps\`.
+- **Soft particles (Direct3D 11)**: smoke, explosions, flashes and beams
+  fade over their last few metres before the ground or a wall behind them,
+  instead of cutting a hard line through it; decals lying on the ground are
+  left alone. `[d3d11] soft_particles=3` (metres; 0 off).
+- **Weapon glow (Direct3D 11)**: lasers, muzzle flashes and explosions
+  glow in the bloom more than the rest of the picture, and never through
+  walls. `[d3d11] weapon_glow=1.5` (0 off).
+- **Street lamps on Inner City and Central Park too (Direct3D 11)**, from
+  their own baked lamp light (`lamps.py` now makes all three city maps).
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder

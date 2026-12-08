@@ -82,6 +82,13 @@
 #define MW4F_Stuff_MemoryStream_ctor_class           0x482870U	/* thiscall (class data, data, size, start) */
 #define MW4F_Stuff_Stream_ReadDword                  0x477E30U	/* cdecl (stream, dest): stream->vf08(dest, 4) */
 #define MW4F_Stuff_Stream_ReadByte                   0x477EB0U	/* cdecl (stream, dest): stream->vf08(dest, 1) */
+#define MW4D_ElementRenderer_LODOffsetSq             0x819738U	/* float, squared metres added to a shape's distance squared before its LOD is picked (0; debug menu "+25/50/100m Shape LODs" = 625/2500/10000; registry Graphics Options\LOD); LODs whose far end is below it are not even loaded (TreeElement::ctor_stream) */
+#define MW4D_gosFX_EffectLODOffsetSq                 0x8195B0U	/* float, the same for effects (debug menu "+100/250/500m Effect LODs"; registry Graphics Options\EffectLOD) */
+#define MW4F_ElementRenderer_LODElement_Draw         0x4EE800U	/* picks the LOD whose [min, max] (squared) holds distance squared + the offset */
+#define MW4F_Adept_CameraComponent_Write             0x523870U	/* camera properties: HorizontalAngle (60 deg), viewport, IsMainSceneCamera, DrawSky, LODOffset (m; stored squared, signed). Setting 0x819738 to -500^2 changed nothing on BigCity (2026-12-08): the LODs MW4 draws go by the camera's offset, not found yet */
+#define MW4F_Compost_Manager_ctor                    0x6B4700U	/* thiscall (tiles x, tiles z, tile size x, z (160 m), ...): from Adept::Map's ctor (0x507A30, tiles = zones * 8); a texture cache in levels of 32 << k pixels ("image_k_nnn", 48/24/12/6 textures; a 5th of 512 when the TCF has textures over 256), each 160 m tile composited at a level by its distance */
+#define MW4D_Compost_TileSizeImm                     0x6B4998U	/* the cache's sizes: "mov eax, 0x20; shl eax, cl" (b8 20 00 00 00 d3 e0) - its immediate byte at +1 is the smallest level's size (doubling it (0x40) made the cache 64-512 px but BigCity's drawn ground textures stayed 128-256 px (2026-12-08): the ground is not textured from this cache - not kept) */
+#define MW4F_Adept_Map_ctor                          0x507A30U	/* zones -> tiles; Adept_TileManager; the Compost::Manager (0x87EC28) over Content\Textures\CompostTexture */
 
 /* vtables without RTTI, named in known-symbols.txt */
 #define MW4VT_MLRSortData                            0x764748U	/* 5 slots: 0 triangles, 1 indexed */

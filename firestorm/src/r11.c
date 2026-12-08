@@ -186,6 +186,10 @@ static struct {
 	float fog_a, fog_b;
 	int ground_fog;
 	float layer_bias;
+	float soft; int snow, sp_copied, sp_n, soft_dbg;
+	float glow; int ngl;		/* [d3d11] weapon_glow: the frame's additive effects drawn again into the bloom, this bright; how many */
+	struct { D3D11_PRIMITIVE_TOPOLOGY topo; int base, first, count, indexed; ID3D11ShaderResourceView *srv; ID3D11SamplerState *smp; } gl[512];
+	ID3D11PixelShader *ps_glow; ID3D11BlendState *bs_add;	/* [d3d11] soft_particles (m, 0 off): effects fade where they meet the scene; this draw is one; the distance copied */
 	int twoside;			/* [d3d11] twoside: cut-out foliage lit from both sides */
 	int cut_shadows;		/* [d3d11] cut_shadows: cut-out primitives cast into the shadow map (whole cards) */
 	DWORD thread;			/* the main view's draws' (the radar's must be the same: they share the context) */
@@ -275,7 +279,7 @@ static const char R11_HLSL[] =
 "  o.p = float4(n * w, max(saturate(i.p.z) - asfloat(misc2.z) * rhw, 0) * w, w);\n"
 "  o.d = i.d; o.s = i.s; o.t = i.t; o.fd = i.d; o.fs = i.s;\n"
 "  o.vw = i.p.w > 0.9999 && misc2.y == 0 ? 0.0 : w;\n"	/* rhw 1: the HUD and the rest of the 2D */
-"  o.vv = wa.w > 0.5 ? float3(n.x / we.x * w, n.y / we.y * w, w) : 0;\n"	/* water: its place in view space */
+"  o.vv = wa.w > 0.5 || asfloat(misc2.w) != 0 ? float3(n.x / we.x * w, n.y / we.y * w, w) : 0;\n"	/* water: its place in view space */
 "  return o;\n"
 "}\n"
 "float4 arg(uint a, float4 tex, float4 dif, float4 spe, float4 cur) {\n"
@@ -311,6 +315,7 @@ static const char R11_HLSL[] =
 "}\n"
 "PO ps_main(VO i) {\n"
 "  PO o;\n"
+"  float3 sdx = ddx(i.vv), sdy = ddy(i.vv);\n"	/* (soft particles: the surface's slope, before any branch) */
 "  float4 dif = misc.w ? i.fd : i.d;\n"
 "  float4 spe = misc.w ? i.fs : i.s;\n"
 "  float4 t0 = st0b.z ? T0.Sample(S0, i.t) : float4(1, 1, 1, 1);\n"
@@ -376,6 +381,17 @@ static const char R11_HLSL[] =
 "      cur.a = saturate(cur.a + fr * wd.w * 0.5 + sp);\n"
 "    }\n"
 "  }\n"
+"  if (asfloat(misc2.w) != 0 && i.vw > 0) {\n"	/* soft particles: an effect fades over the last metres before the scene behind it -
+									 * where it faces the camera (a card); a decal lying on the ground keeps */
+"    float sd = asfloat(misc2.w), dB = WD.Load(int3(int2(i.p.xy), 0));\n"
+"    float3 sn = cross(sdx, sdy); float sl = length(sn);\n"
+"    float face = sl > 1e-12 ? abs(dot(sn / sl, normalize(i.vv))) : 1;\n"
+"    float k = dB > 0 ? saturate((dB - i.vv.z) / abs(sd)) : 1;\n"
+"    k = lerp(1, k, smoothstep(0.5, 0.8, face));\n"
+"    if (sd < 0) cur.rgb *= k; else cur.a *= k;\n"
+"    if (we.z > 0.5) cur = float4(lerp(float3(0, 0.6, 0), float3(1, 0, 0), 1 - k), 0.8);\n"	/* soft_debug: soft draws green, red where they fade */
+	/* (additive: its colour; else its share) */
+"  }\n"
 "  if (fog.w > 0.5) cur.rgb = lerp(fog.rgb, cur.rgb, saturate(spe.a));\n"
 "  o.c = cur; o.vw = float4(i.vw, 0, 0, cur.a);\n"	/* blended by its alpha when the colour is */
 "  return o;\n"
@@ -432,6 +448,13 @@ static const char R11_HLSL[] =
 "float ps_wdist(BO i) : SV_Target { float z = DM.Load(int2(i.p.xy), 0); return z < 0.99999 ? 1.001 / max(1.001 - z, 1e-6) : 0; }\n"
 "Texture2D<float> DS : register(t2);\n"
 "float depth1(float2 uv) { int2 c = int2(uv * out_size.xy * cam.zw); return DS.Load(int3(c, 0)); }\n"
+"float4 ps_glow(VO i) : SV_Target {\n"	/* weapon glow: an additive effect again, into the bloom's bright part (a quarter of the window) -
+						 * where nothing of the scene is in front of it; its colour times its texture, this bright */
+"  float d = depth1(i.p.xy * 4 * out_size.zw);\n"
+"  if (d > 0 && i.vw > d * 1.02 + 0.5) discard;\n"
+"  float4 t = T0.Sample(S0, i.t);\n"
+"  return float4(t.rgb * t.a * i.d.rgb * i.d.a * lk_r3.z, 1);\n"
+"}\n"
 "float3 view_at(float2 uv, float w) { float2 n = float2(uv.x * 2 - 1, 1 - uv.y * 2); return float3(n.x / cam.x * w, n.y / cam.y * w, w); }\n"
 /* Sun shadow, in screen space: from the pixel towards the sun, is anything
  * on screen in the way? Only what is drawn can cast; surfaces turned from
@@ -1172,10 +1195,10 @@ static int r11_core(const char *why)
 	ID3D10Blob_Release(b);
 	if (FAILED(hr)) { r11_fail("the blit shader", hr); goto out; }
 	{
-		static const char *const names[7] = { "ps_ao", "ps_post", "ps_dres", "ps_bright", "ps_blur_h", "ps_blur_v", "ps_wdist" };
-		ID3D11PixelShader **outs[7] = { &R.ps_ao, &R.ps_post, &R.ps_dres, &R.ps_bright, &R.ps_blur_h, &R.ps_blur_v, &R.ps_wdist };
+		static const char *const names[8] = { "ps_ao", "ps_post", "ps_dres", "ps_bright", "ps_blur_h", "ps_blur_v", "ps_wdist", "ps_glow" };
+		ID3D11PixelShader **outs[8] = { &R.ps_ao, &R.ps_post, &R.ps_dres, &R.ps_bright, &R.ps_blur_h, &R.ps_blur_v, &R.ps_wdist, &R.ps_glow };
 		int k;
-		for (k = 0; k < 7; k++) {
+		for (k = 0; k < 8; k++) {
 			if (!(b = r11_compile(names[k], "ps_5_0"))) { r11_fail("a post shader", E_FAIL); goto out; }
 			hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, outs[k]);
 			ID3D10Blob_Release(b);
@@ -1515,6 +1538,8 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.shadowlight_turn = cfg_int("d3d11", "shadowlight_turn", 1);
 			R.ground_fog = cfg_int("d3d11", "ground_fog", 1);
 			R.layer_bias = cfg_int("d3d11", "layer_bias", 10) / 1000.0f;
+			{ char sv[16]; cfg_str("d3d11", "soft_particles", "3", sv, sizeof sv); R.soft = (float)atof(sv); if (R.soft < 0) R.soft = 0; }
+			{ char sv[16]; cfg_str("d3d11", "weapon_glow", "1.5", sv, sizeof sv); R.glow = (float)atof(sv); if (R.glow < 0) R.glow = 0; }
 			R.twoside = cfg_int("d3d11", "twoside", 1);
 			R.cut_shadows = cfg_int("d3d11", "cut_shadows", 0);
 			R.ground_tint = cfg_int("d3d11", "ground_tint", 1);
@@ -2109,6 +2134,11 @@ static int r11_prepare(void)
 		float b = g_mlr_drawing && R.mlr_replace == 1 && !R.rs[D3DRENDERSTATE_ZWRITEENABLE] && R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] ? R.layer_bias : 0.0f;
 		memcpy(&c->misc2[2], &b, 4);
 	}
+	{	/* soft particles: the fade in metres, negative for an additive draw (0: not one) */
+		float sf = R.snow ? (R.rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ONE ? -R.soft : R.soft) : 0.0f;
+		memcpy(&c->misc2[3], &sf, 4);
+		if (R.snow) { c->we[0] = R.w_fx; c->we[1] = R.w_fy; c->we[2] = (float)R.soft_dbg; }
+	}
 	if (R.wnow) {
 		struct r11_tex *wt = r11_texture(R.tex[0]);
 		DWORD fc2 = R.rs[D3DRENDERSTATE_FOGCOLOR];
@@ -2701,7 +2731,7 @@ static void r11_bigwatch(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv,
 static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
 	D3D11_PRIMITIVE_TOPOLOGY topo;
-	int base, first = 0;
+	int base, first = 0, glow = 0;
 	DWORD sh_fan_n = 0;
 
 	if (r11r_is(dev7)) { r11r_draw(t, fvf, v, nv, ix, ni); return; }
@@ -2760,6 +2790,33 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	/* water: shaded as such with [d3d11] water; its level kept for grass either way (r11_is_water) */
 	R.wnow = (R.water_on || R.wl_want) && g_mlr_sd[0] && r11_is_water(t, fvf, v, nv, ix, ni) && R.water_on;
 	if (R.wnow) R.w_n++;
+	/* soft particles ([d3d11] soft_particles): the game's blended, not depth-writing draws in 3D - smoke,
+	 * explosions, flashes, beams - fade where they meet the scene, from the scene's distance copied once a frame */
+	R.snow = 0;
+	if (R.soft > 0 && !R.wnow && g_mlr_sd[0] && R.mlr_replace && R.rs[D3DRENDERSTATE_ALPHABLENDENABLE] && !R.rs[D3DRENDERSTATE_ZWRITEENABLE]
+	    && (fvf & D3DFVF_POSITION_MASK) == D3DFVF_XYZRHW && nv && ((const float *)v)[3] < 0.25f && (!g_mlr_drawing || !ix) && R.dres_rtv && R.ps_wdist && R.ds_srv) {
+		r11_water_frame();
+		if (R.w_ok) {
+			if (!R.w_copied && !R.sp_copied) {
+				ID3D11ShaderResourceView *none[2] = { NULL, NULL };
+				D3D11_VIEWPORT sv = { 0, 0, (float)R.rw, (float)R.rh, 0, 1 };
+				ID3D11DeviceContext_PSSetShaderResources(R.ctx, 10, 2, none);
+				ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.dres_rtv, NULL);
+				ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &sv);
+				ID3D11DeviceContext_RSSetState(R.ctx, NULL);
+				ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+				ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+				ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_blit, NULL, 0);
+				ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_wdist, NULL, 0);
+				ID3D11DeviceContext_PSSetShaderResources(R.ctx, 4, 1, &R.ds_srv);
+				ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+				ID3D11DeviceContext_PSSetShaderResources(R.ctx, 4, 1, none);
+				R.sp_copied = 1;
+				R.sp_n++;
+			}
+			R.snow = 1;
+		}
+	}
 	if (R.wnow && !R.w_copied && R.dres_rtv && R.resolved_srv && R.ps_wdist && R.ds_srv) {	/* the scene so far, once a frame */
 		ID3D11ShaderResourceView *none[2] = { NULL, NULL };
 		D3D11_VIEWPORT wv = { 0, 0, (float)R.rw, (float)R.rh, 0, 1 };
@@ -2792,8 +2849,11 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 14, 1, &R.wr_srv);
 			ID3D11DeviceContext_PSSetSamplers(R.ctx, 2, 1, &R.smp_wrap);
 		}
-	} else if (!r11_prepare()) { R.wnow = 0; return; }
+	} else if (!r11_prepare()) { R.wnow = 0; R.snow = 0; return; }
+	else if (R.snow) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 11, 1, &R.dres_srv);
+	glow = R.snow && R.glow > 0 && R.rs[D3DRENDERSTATE_DESTBLEND] == D3DBLEND_ONE && R.ngl < (int)(sizeof R.gl / sizeof R.gl[0]);
 	R.wnow = 0;
+	R.snow = 0;
 	if ((base = r11_put_vertices(v, nv)) < 0) return;
 	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, topo);
 	if (t == D3DPT_TRIANGLEFAN) {
@@ -2814,6 +2874,14 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 	R.draws++;
 	R.scene_drawn = 1;
 	R.fresh = 0;
+	if (glow) {				/* weapon glow: the draw kept for the bloom */
+		R.gl[R.ngl].topo = topo; R.gl[R.ngl].base = base;
+		R.gl[R.ngl].indexed = t == D3DPT_TRIANGLEFAN || ix;
+		R.gl[R.ngl].first = R.gl[R.ngl].indexed ? first : 0;
+		R.gl[R.ngl].count = t == D3DPT_TRIANGLEFAN ? sh_fan_n : ix ? ni : nv;
+		R.gl[R.ngl].srv = R.cur_srv0; R.gl[R.ngl].smp = R.cur_smp0;
+		R.ngl++;
+	}
 	if (R.sun_map && R.nsh < (int)(sizeof R.sh / sizeof R.sh[0]) && R.rs[D3DRENDERSTATE_ZENABLE] &&
 	    R.rs[D3DRENDERSTATE_ZWRITEENABLE] && t >= D3DPT_TRIANGLELIST) {
 		R.sh[R.nsh].topo = topo;
@@ -2940,6 +3008,9 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "detail") && v >= 0) R.det_strength = v / 100.0f;	/* ground_detail, percent */
 	else if (!strcmp(name, "groundlight")) R.ground_light = v != 0;
 	else if (!strcmp(name, "layerbias") && v >= 0) R.layer_bias = v / 1000.0f;
+	else if (!strcmp(name, "soft") && v >= 0) R.soft = v;
+	else if (!strcmp(name, "softdbg")) R.soft_dbg = (int)v;
+	else if (!strcmp(name, "glow") && v >= 0) R.glow = v;	/* weapon glow: its brightness in the bloom, 0 off */	/* soft particles: the fade (m), 0 off */
 	else if (!strcmp(name, "groundtint")) R.ground_tint = v != 0;
 	else if (!strcmp(name, "groundlights")) R.ground_pl = v != 0;
 	else if (!strcmp(name, "lookupshadows")) R.lookup_shadows = (int)v;
@@ -4556,6 +4627,44 @@ static void r11_mlr_debug(ID3D11RenderTargetView *bbv)
 	ID3D11DeviceContext_Draw(R.ctx, n, 0);
 }
 
+/* Weapon glow ([d3d11] weapon_glow, default 1.5): the frame's additive effects (lasers, flashes, explosions - the
+ * soft particles' draws that add) drawn again into the bloom's bright part, additively, where the scene is not in
+ * front of them (its distance, t2), so they glow more than the rest of the picture without washing it out. */
+static void r11_glow(ID3D11ShaderResourceView *depth)
+{
+	UINT stride = 32, off = 0;
+	int i;
+	if (!R.bs_add) {
+		D3D11_BLEND_DESC bd;
+		memset(&bd, 0, sizeof bd);
+		bd.RenderTarget[0].BlendEnable = TRUE;
+		bd.RenderTarget[0].SrcBlend = bd.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+		bd.RenderTarget[0].SrcBlendAlpha = bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+		bd.RenderTarget[0].BlendOp = bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+		bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+		if (FAILED(ID3D11Device_CreateBlendState(R.dev, &bd, &R.bs_add))) { R.glow = 0; return; }
+	}
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, R.bs_add, NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il);
+	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.vb, &stride, &off);
+	ID3D11DeviceContext_IASetIndexBuffer(R.ctx, R.ib, DXGI_FORMAT_R16_UINT, 0);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs, NULL, 0);
+	ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_glow, NULL, 0);
+	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
+	for (i = 0; i < R.ngl; i++) {
+		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.gl[i].srv);
+		if (R.gl[i].smp) ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.gl[i].smp);
+		ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, R.gl[i].topo);
+		if (R.gl[i].indexed) ID3D11DeviceContext_DrawIndexed(R.ctx, R.gl[i].count, R.gl[i].first, R.gl[i].base);
+		else ID3D11DeviceContext_Draw(R.ctx, R.gl[i].count, R.gl[i].base);
+	}
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, NULL);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_blit, NULL, 0);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	ID3D11DeviceContext_OMSetBlendState(R.ctx, NULL, NULL, 0xFFFFFFFF);
+	ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.blit_sampler);
+}
+
 /* The frame is done: our picture into the window. 1 if presented. */
 static int r11_present(struct dev *d)
 {
@@ -4620,6 +4729,7 @@ static int r11_present(struct dev *d)
 				R.lk_post = 1;
 			}
 		}
+		cp[62] = R.glow;	/* weapon glow (lk_r3.z) */
 		if (R.beams > 0 && R.mlr_replace && R.mlr_lights) cp[61] = R.beams * 0.000005f;	/* beams: per metre (100 = 0.05%: 1% made a 200 m beam a glare) */
 		if (R.mlr_gbuffer && (R.ssao || sun)) {
 			{ uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 1); R.t_us[2] += qpc_us() - t0; }
@@ -4664,6 +4774,7 @@ static int r11_present(struct dev *d)
 			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_bright, NULL, 0);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.resolved_srv);
 			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+			if (R.ngl && R.ps_glow && R.glow > 0) r11_glow(depth);
 			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.blb_rtv, NULL);
 			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_blur_h, NULL, 0);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 5, 1, &R.bla_srv);
@@ -4694,7 +4805,13 @@ static int r11_present(struct dev *d)
 		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 8, nul);
 	}
 	/* the next frame: its draws, and the rings from a fresh start so a frame's draws stay */
+	{	/* (counted for the log: frames with soft particles, glow draws) */
+		static int fr; static long gd, sf;
+		fr++; gd += R.ngl; sf += R.sp_copied || R.w_copied;
+		if (fr >= 600) { say("d3d11: effects: soft particles in %ld of %d frames, %ld glow draws", sf, fr, gd); fr = 0; gd = sf = 0; }
+	}
 	R.nsh = 0;
+	R.ngl = 0;
 	R.wrapped = 0;
 	if (R.vbpos > R11_VB_BYTES / 2) R.vbpos = R11_VB_BYTES;
 	if (R.ibpos > R11_IB_BYTES / 2) R.ibpos = R11_IB_BYTES;
@@ -4826,6 +4943,11 @@ static int r11_present(struct dev *d)
 			ID3D11ShaderResourceView *none[2] = { NULL, NULL };
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 10, 2, none);
 			R.w_copied = 0;
+		}
+		if (R.sp_copied) {		/* (soft particles' copy: the same target) */
+			ID3D11ShaderResourceView *none = NULL;
+			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 11, 1, &none);
+			R.sp_copied = 0;
 		}
 		g_ndrawn_surf = 0;
 		R.frun_ok = 1;
