@@ -3132,6 +3132,7 @@ static void text_hooks(void)
 #define GOS_DRAW_QUADS 0x45C500
 #define GOS_DRAW_LINES 0x45C490
 #define GOS_DEVICE 0x796B0C			/* the IDirect3DDevice7 GameOS draws with */
+#include "mw4addr.h"	/* MW4.exe's addresses, generated from FirestormPlay\re (re\tools\mkheader.py) */
 #include "mlr.c"
 #include "r11.c"
 #include "d3dprobe.c"

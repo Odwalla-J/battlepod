@@ -11,8 +11,8 @@
  * not know them ('Mechs walk through them). Their height: the ground's, found under each lamp in the
  * terrain's patches as they are drawn. */
 
-#define MLR_SHAPE_MAKE 0x4CAD70		/* MLRShape *__cdecl (MemoryStream *, int MLR version) */
-#define MEMSTREAM_CTOR 0x482810		/* thiscall (const void *data, DWORD size, DWORD where to start), RET 0xC: +0x10 its start, +0x14 the place, +0x1C its size */
+#define MLR_SHAPE_MAKE MW4F_MidLevelRenderer_MLRShape_Make		/* MLRShape *__cdecl (MemoryStream *, int MLR version) */
+#define MEMSTREAM_CTOR MW4F_Stuff_MemoryStream_ctor		/* thiscall (const void *data, DWORD size, DWORD where to start), RET 0xC: +0x10 its start, +0x14 the place, +0x1C its size */
 #define LAMPS_NEAR 450.0f		/* drawn within this of the camera */
 #define LAMPS_MAX_DRAWN 200
 

@@ -15,7 +15,7 @@ export TEMP   := $(TMPDIR)
 
 all: $(BUILD)/ddraw.dll $(BUILD)/fsrun.exe $(BUILD)/Firestorm.exe
 
-$(BUILD)/ddraw.dll: src/ddraw.c src/d3dprobe.c src/r11.c src/r11tex.c src/r11grass.c src/r11radar.c src/r11flip.c src/r11lamps.c src/conapi.c src/gditext.c src/mlrprobe.c src/mlr.c src/mfdstream.c src/mfdstream.h src/ddraw.def | $(BUILD)/tmp
+$(BUILD)/ddraw.dll: src/ddraw.c src/d3dprobe.c src/r11.c src/r11tex.c src/r11grass.c src/r11radar.c src/r11flip.c src/r11lamps.c src/mw4addr.h src/conapi.c src/gditext.c src/mlrprobe.c src/mlr.c src/mfdstream.c src/mfdstream.h src/ddraw.def | $(BUILD)/tmp
 	$(CC) $(CFLAGS) -shared -static-libgcc -o $@ src/ddraw.c src/mfdstream.c src/ddraw.def -ldxguid -ld3d11 -ldxgi -lwindowscodecs -lole32 -luuid -lgdi32 -luser32 -lws2_32 -lwinmm
 
 # The MFD stream's encoder alone, and the tests that hold it to the Python

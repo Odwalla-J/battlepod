@@ -14,9 +14,9 @@
  * The camera is the one the shim's SetPerspective hook sees (its
  * cameraToWorld at +0x80, the same layout; it looks along its +Z). */
 
-#define MLR_DRAWSHAPE 0x4CEC90
+#define MLR_DRAWSHAPE MW4F_MLRClipper_DrawShape
 #define MLR_SHAPES 2048
-#define MLR_TERRAIN2_VT 0x6F7544	/* MLR_Terrain2: the ground's patches */
+#define MLR_TERRAIN2_VT MW4VT_MidLevelRenderer_MLR_Terrain2	/* MLR_Terrain2: the ground's patches */
 
 struct mlr_shape { void *shape; float m[12]; void *clipper; };
 static struct mlr_shape g_mlr_shapes[MLR_SHAPES];
@@ -133,8 +133,8 @@ static void mlr_install(void)
  * renderer sees every light, not only those on a shape drawn this frame (a
  * flash over open ground reaches no shape). Found with the Ghidra project in
  * FirestormPlay\re (2026-12-07). */
-#define ADEPT_LIGHT_CTOR 0x50A8C0
-#define ADEPT_LIGHT_DTOR 0x50A910
+#define ADEPT_LIGHT_CTOR MW4F_Adept_FiniteLight_ctor
+#define ADEPT_LIGHT_DTOR MW4F_Adept_FiniteLight_dtor
 #define SCENE_LIGHTS 512
 static void *g_scene_light[SCENE_LIGHTS];	/* the live Adept lights */
 static int g_scene_nlight, g_scene_lost;	/* (lost: built while the list was full) */
@@ -204,8 +204,8 @@ static void mlr_lights_install(void)
  * (thiscall (primitive, 0)). Those are blended draws we leave to the game.
  * Research ("r11 lightmaps 0"): a stand-in sorter whose slot 6 does nothing,
  * so the stream is used up as ever but nothing is drawn. */
-#define MLR_DRAWLIGHTMAPS 0x4869D0
-#define MLR_LIGHTMAP_PRIMS 0x7F8258
+#define MLR_DRAWLIGHTMAPS MW4F_MidLevelRenderer_MLRLightMap_DrawLightMaps
+#define MLR_LIGHTMAP_PRIMS MW4D_MLRLightMap_PrimCount
 typedef void (__cdecl *DrawLightMaps_t)(void *sorter, int flag);
 static BYTE *g_lm_tramp;
 static int g_lightmaps_on = 1;			/* "r11 lightmaps 0/1" */
@@ -233,7 +233,7 @@ static void mlr_lightmaps_install(void)
 /* MLR's sorted draws (SortData, vtable 0x764748: slot 0 triangles, 1 indexed,
  * 2 points, 3 quads, 4 lines - each a call of GameOS's): wrapped so that the
  * renderer knows which Direct3D draws are MLR's. */
-#define MLR_SORTDATA_VT 0x764748
+#define MLR_SORTDATA_VT MW4VT_MLRSortData
 typedef void (__thiscall *mlr_sd_fn)(void *);
 static mlr_sd_fn g_mlr_sd[5];
 static int g_mlr_drawing;		/* inside one of MLR's sorted draws */
@@ -246,7 +246,7 @@ static void mlr_sort_install(void)
 	DWORD *vt = (DWORD *)MLR_SORTDATA_VT, old;
 	int k;
 	if (g_mlr_sd[0]) return;
-	if (vt[1] != 0x4CC7A0 || vt[3] != 0x4CC8C0) { say("mlr: SortData is not where this build has it"); return; }
+	if (vt[1] != MW4F_MidLevelRenderer_MLRSortData_vf01 || vt[3] != MW4F_MidLevelRenderer_MLRSortData_vf03) { say("mlr: SortData is not where this build has it"); return; }
 	VirtualProtect(vt, 20, PAGE_READWRITE, &old);
 	for (k = 0; k < 5; k++) { g_mlr_sd[k] = (mlr_sd_fn)vt[k]; vt[k] = (DWORD)mine[k]; }
 	VirtualProtect(vt, 20, old, &old);
@@ -422,8 +422,8 @@ static void mlr_dump_detail(void)
  * at +0x1C. The
  * MLRTextures are found in memory, a slice a frame, and again when a handle
  * is missing. */
-#define GOS_TEX_SURFACE 0x45C6B0
-#define MLR_TEXTURE_VT 0x6F6AA8
+#define GOS_TEX_SURFACE MW4F_gos_TextureSurface
+#define MLR_TEXTURE_VT MW4VT_MidLevelRenderer_MLRTexture
 #define MLR_NTEX 4096
 typedef LPDIRECTDRAWSURFACE7 (__fastcall *GosTexSurface_t)(void *tex, void *edx);
 static struct { void *gos; LPDIRECTDRAWSURFACE7 s; } g_gos_tex[MLR_NTEX];
@@ -493,7 +493,7 @@ static void mlr_pool_refresh(void)
 {
 	const DWORD *arr;
 	DWORD cap, i;
-	if (!mlr_readable(g_mlr_pool, 0x30) || g_mlr_pool[0] != 0x6F8994) { g_mlr_pool = NULL; return; }
+	if (!mlr_readable(g_mlr_pool, 0x30) || g_mlr_pool[0] != MW4VT_MidLevelRenderer_MLRTexturePool) { g_mlr_pool = NULL; return; }
 	cap = g_mlr_pool[7];
 	arr = g_mlr_pool + 10;			/* inline: entry handle >> 3 */
 	if (cap > 0x4000 || !mlr_readable(arr, cap * 4)) return;
@@ -502,7 +502,7 @@ static void mlr_pool_refresh(void)
 		int k;
 		if (!q || !mlr_readable(q, 0x30) || q[0] != MLR_TEXTURE_VT) continue;
 		img = (const DWORD *)q[11];
-		if ((q[7] & 7) != 1 || !mlr_readable(img, 0x20) || img[0] != 0x6F8B7C) continue;
+		if ((q[7] & 7) != 1 || !mlr_readable(img, 0x20) || img[0] != MW4VT_MidLevelRenderer_GOSImage) continue;
 		for (k = 0; k < g_nmlr_tex && g_mlr_tex[k].handle != q[7]; k++) ;
 		if (k == g_nmlr_tex) { if (g_nmlr_tex == MLR_NTEX) continue; g_nmlr_tex++; }
 		g_mlr_tex[k].handle = q[7];
@@ -526,8 +526,8 @@ static int mlr_tex_met(const DWORD *q)
 {
 	const DWORD *img = (const DWORD *)q[11];
 	int k;
-	if ((q[7] & 7) != 1 || !mlr_readable(img, 0x20) || img[0] != 0x6F8B7C) return 0;
-	if (mlr_readable((const void *)q[12], 0x30) && *(const DWORD *)q[12] == 0x6F8994) {
+	if ((q[7] & 7) != 1 || !mlr_readable(img, 0x20) || img[0] != MW4VT_MidLevelRenderer_GOSImage) return 0;
+	if (mlr_readable((const void *)q[12], 0x30) && *(const DWORD *)q[12] == MW4VT_MidLevelRenderer_MLRTexturePool) {
 		g_mlr_pool = (const DWORD *)q[12];
 		mlr_pool_refresh();
 		say("mlr: MLR's texture pool at %p: %d textures", (void *)g_mlr_pool, g_nmlr_tex);

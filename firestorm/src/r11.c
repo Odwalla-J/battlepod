@@ -2486,8 +2486,8 @@ static void r11_water_frame(void)
 	if (!r11_sun_view(R.w_sun)) { R.w_sun[0] = 0; R.w_sun[1] = 1; R.w_sun[2] = 0; }
 	for (j = 0; j < g_mlr_nlight; j++) {		/* the sun's colour (none at night: no glint) */
 		const float *L = (const float *)g_mlr_light[j];
-		if (mlr_readable(L, 0x18) && *(const DWORD *)L == 0x6F853C) { R.w_col[0] = L[3] * L[2]; R.w_col[1] = L[4] * L[2]; R.w_col[2] = L[5] * L[2]; break; }
-		if (mlr_readable(L, 0x18) && *(const DWORD *)L == 0x6F8584 && g_mlr_nlight == 1) R.w_col[0] = R.w_col[1] = R.w_col[2] = 0;
+		if (mlr_readable(L, 0x18) && *(const DWORD *)L == MW4VT_MidLevelRenderer_MLRInfiniteLight) { R.w_col[0] = L[3] * L[2]; R.w_col[1] = L[4] * L[2]; R.w_col[2] = L[5] * L[2]; break; }
+		if (mlr_readable(L, 0x18) && *(const DWORD *)L == MW4VT_MidLevelRenderer_MLRAmbientLight && g_mlr_nlight == 1) R.w_col[0] = R.w_col[1] = R.w_col[2] = 0;
 	}
 	R.w_ok = 1;
 }
@@ -2832,10 +2832,10 @@ static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, D
 /* MLR's sun: the MLRInfiniteLight (vtable 0x6F853C in this MW4.exe), found by
  * scanning the game's memory a slice a frame; its lightToWorld is at +0x18 (after the vtable, a word, the intensity and the colour)
  * (a column-major LinearMatrix4D), the light shining along its Z axis. */
-#define SUN_VTABLE 0x6F853C
-#define LOOKUP_SUN_VTABLE 0x6F6F28	/* the sun on maps lit through a map-wide lookup (BigCity, Cantina, Factory...):
+#define SUN_VTABLE MW4VT_MidLevelRenderer_MLRInfiniteLight
+#define LOOKUP_SUN_VTABLE MW4VT_MidLevelRenderer_MLRLookUpLight	/* the sun on maps lit through a map-wide lookup (BigCity, Cantina, Factory...):
 					 * without it their buildings had the ambient alone - dark (6 December) */
-#define SHADOW_LIGHT_VTABLE 0x6F6CE4	/* MLRShadowLight: a mech's shadow, from the same sun (maps without an infinite light) */
+#define SHADOW_LIGHT_VTABLE MW4VT_MidLevelRenderer_MLRShadowLight	/* MLRShadowLight: a mech's shadow, from the same sun (maps without an infinite light) */
 
 static int r11_readable(const void *p, size_t n)
 {
@@ -2914,7 +2914,7 @@ static int r11_sun_view(float *out)
 
 static unsigned long r11_frames(void) { return R.frame; }	/* (for ddraw.c's view distance) */
 
-#define MLR_WATER_VT 0x6F791C		/* the class of MLR's flat meshes: water (Jungle's pond, the lakes) */
+#define MLR_WATER_VT MW4VT_MidLevelRenderer_MLR_I_TMesh		/* the class of MLR's flat meshes: water (Jungle's pond, the lakes) */
 
 /* The control port's "r11 NAME VALUE" (research, same-moment comparisons): sun 0/1 (sun shadows),
  * strength F (how dark), ssao 0/1, debug N (ssao_debug's views), shadows 0/1 (MLR's casters). */
@@ -3437,9 +3437,9 @@ static void r11_shadow_pass(float *cp)
  * a primitive to its texture is right. */
 /* MLR's drawing constants (b3): the fog, and the colours of MLR's ambient
  * light (vtable 0x6F8584) and sun (0x6F853C), from the last shape's lights. */
-#define POINT_LIGHT_VTABLE 0x6F8448	/* MLRPointLight: +0x80 inner radius, +0x84 outer */
-#define PROJECT_LIGHT_VTABLE 0x6F6DAC	/* a projected light (a searchlight): +0x84 range, +0xAC its cone's angle */
-#define SPOT_LIGHT_VTABLE 0x6F8404	/* MLRSpotLight: a point light (+0x80, +0x84) lit only within its spread of its z axis -
+#define POINT_LIGHT_VTABLE MW4VT_MidLevelRenderer_MLRPointLight	/* MLRPointLight: +0x80 inner radius, +0x84 outer */
+#define PROJECT_LIGHT_VTABLE MW4VT_MidLevelRenderer_MLRProjectLight	/* a projected light (a searchlight): +0x84 range, +0xAC its cone's angle */
+#define SPOT_LIGHT_VTABLE MW4VT_MidLevelRenderer_MLRSpotLight	/* MLRSpotLight: a point light (+0x80, +0x84) lit only within its spread of its z axis -
 					 * +0x90 the spread (half the cone, 45 degrees by default), +0x94 its tangent, +0x98 its cosine
 					 * (LightVertex 0x4C6EA0: lit where the direction's dot with the axis is above it) */
 
@@ -3866,8 +3866,8 @@ static void r11_mlr_consts(void)
 		DWORD vt;
 		if (!mlr_readable(L, 0x18)) continue;
 		vt = *(const DWORD *)L;
-		if (vt == 0x6F8584 || vt == SUN_VTABLE || vt == LOOKUP_SUN_VTABLE) {
-			int is_sun = vt != 0x6F8584;
+		if (vt == MW4VT_MidLevelRenderer_MLRAmbientLight || vt == SUN_VTABLE || vt == LOOKUP_SUN_VTABLE) {
+			int is_sun = vt != MW4VT_MidLevelRenderer_MLRAmbientLight;
 			float *o = f + (is_sun ? 12 : 8);
 			if (is_sun) { if (sun) continue; sun = 1; } else amb = 1;
 			o[0] = L[3] * L[2]; o[1] = L[4] * L[2]; o[2] = L[5] * L[2];
@@ -4712,7 +4712,7 @@ static int r11_present(struct dev *d)
 				DWORD vt;
 				if (!mlr_readable(L, 0x80)) continue;
 				vt = *(const DWORD *)L;
-				if (vt == 0x6F8584 || vt == SUN_VTABLE || vt == SHADOW_LIGHT_VTABLE || vt == LOOKUP_SUN_VTABLE) continue;
+				if (vt == MW4VT_MidLevelRenderer_MLRAmbientLight || vt == SUN_VTABLE || vt == SHADOW_LIGHT_VTABLE || vt == LOOKUP_SUN_VTABLE) continue;
 				say("mlr: frame light %p vt %08lX: %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g | %g %g %g %g", (void *)L, (unsigned long)vt,
 				    L[1], L[2], L[3], L[4], L[5], L[6], L[7], L[8], L[9], L[10], L[11], L[12], L[13], L[14], L[15], L[16], L[17], L[18], L[19], L[20],
 				    L[21], L[22], L[23], L[24], L[25], L[26], L[27], L[28]);
