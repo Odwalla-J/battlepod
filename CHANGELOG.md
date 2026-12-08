@@ -30,6 +30,10 @@ All notable changes to this project are documented here. The format follows
   so buildings and cliffs shadow the ground and objects beyond the shadow
   map's 400 m too. `[d3d11] lookup_shadows=0` turns it off; `1` applies it
   to objects only, as the game does.
+- **Searchlights cast shadows (Direct3D 11)**: the searchlight nearest the
+  camera now has a shadow map of its own, so buildings, 'Mechs and terrain
+  block its beam; the 'Mech carrying it is left out.
+  `[d3d11] searchlight_shadows=0` turns it off.
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder
