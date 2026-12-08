@@ -279,6 +279,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **'Mechs' blob shadows are back where real shadows don't reach
+  (Direct3D 11)**: with the game's light maps left out in replace mode, the
+  soft shadow under each 'Mech had gone beyond the sun's 400 m shadow map and
+  at night; our ground now draws them there. `[d3d11] blob_shadows=0` turns
+  them off.
+
 - **The pod crashed at the end of a match, sometimes**: no match records, so
   no battle report. The virtual board's `SetCommMask` returned TRUE and left
   the game's pending `WaitCommEvent` stored; Windows completes it (mask 0),
