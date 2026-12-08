@@ -182,6 +182,7 @@ static struct {
 	int cut_shadows;		/* [d3d11] cut_shadows: cut-out primitives cast into the shadow map (whole cards) */
 	DWORD thread;			/* the main view's draws' (the radar's must be the same: they share the context) */
 	int ground_pl;			/* [d3d11] ground_lights: the point and projected lights on our ground (with ground_light) */
+	int sky_amb;			/* [d3d11] sky_ambient (percent, 0 off): the ambient from the sky above, the ground below */
 	int spl_on, spl_size;		/* [d3d11] searchlight_shadows (2: its shadows red), searchlight_shadow_size: the nearest projected light casts shadows */
 	ID3D11Texture2D *spl_tex; ID3D11DepthStencilView *spl_dsv; ID3D11ShaderResourceView *spl_srv;
 	int spl_slot, spl_skipped; float spl_rows[16], spl_w[3];	/* this frame's: its place among the lights (-1 none), view -> its map, its place in the world */
@@ -565,7 +566,8 @@ static const char R11_HLSL[] =
 "  float4 mf_vp; float4 mf_nl; float4 mf_lp[16]; float4 mf_lc[16]; float4 mf_ld[16];\n"
 "  float4 mf_fw0; float4 mf_fw1; float4 mf_fw2;\n"
 "  float4 mf_lk0; float4 mf_lk1; float4 mf_lk2; float4 mf_lk3; float4 mf_lk4;\n"
-"  float4 mf_sp0; float4 mf_sp1; float4 mf_sp2; float4 mf_sp3; float4 mf_sp4; };\n"	/* a searchlight's shadows: view -> its map (perspective); its light's number, on, 1 / the map's size */	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; in shadow, on, on the ground, red; -, in the post's sun shadows instead, their strength */	/* view -> world x, z; the ground fog grid's corner, 1 / its size, on */	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
+"  float4 mf_sp0; float4 mf_sp1; float4 mf_sp2; float4 mf_sp3; float4 mf_sp4;\n"
+"  float4 mf_up; float4 mf_skyc; float4 mf_gndc; };\n"	/* sky_ambient: the world's up in view space, on; the ambient's colour facing up and facing down */	/* a searchlight's shadows: view -> its map (perspective); its light's number, on, 1 / the map's size */	/* the look-up sun's baked shadows: view -> world x, z; the map's far corner, 1 / its size; in shadow, on, on the ground, red; -, in the post's sun shadows instead, their strength */	/* view -> world x, z; the ground fog grid's corner, 1 / its size, on */	/* pixel -> view; the lights: view position, inner radius; colour, 1 / (outer - inner); spot axis, cos of the cone (-2 none) */
 "float3 mlr_vpos(float4 p, float vz) { return float3((p.x * mf_vp.x + mf_vp.y) * vz, (p.y * mf_vp.z + mf_vp.w) * vz, vz); }\n"
 "Texture2D<float> FG : register(t15); SamplerState FGS : register(s3);\n"
 "float mlr_fog(float4 p, float vz) {\n"	/* the fitted line, plus the game's own fog's difference from it where the ground is (r11_fog_end) */
@@ -616,7 +618,9 @@ static const char R11_HLSL[] =
 "  float two = l2 > 1.15 && l2 < 2.5 ? 1 : 0;\n"	/* (a normal 1.2 long: cut-out foliage, lit from either side - Jungle's palms had dark fronds) */	/* the game's lighting off (a normal 4 times long): white, as it draws it */
 "  n = normalize(n);\n"
 "  float ns = dot(n, sun.xyz);\n"
-"  float3 c = mf_amb.rgb + mf_sun.rgb * mlr_baked(v) * saturate(two > 0.5 ? abs(ns) : ns);\n"
+"  float3 amb = mf_amb.rgb;\n"
+"  if (mf_up.w > 0.5) amb *= lerp(mf_gndc.rgb, mf_skyc.rgb, dot(n, mf_up.xyz) * 0.5 + 0.5);\n"	/* sky_ambient: lit from the sky above, the ground below */
+"  float3 c = amb + mf_sun.rgb * mlr_baked(v) * saturate(two > 0.5 ? abs(ns) : ns);\n"
 "  return saturate(c + mlr_pl(n, v, two));\n"
 "}\n"
 "float4 ps_mlr(MO i) : SV_Target {\n"
@@ -1275,7 +1279,7 @@ static int r11_init(void)
 				ID3D10Blob_Release(bi);
 			}
 			memset(&fb, 0, sizeof fb);
-			fb.ByteWidth = 96 + 16 * 48 + 48 + 80 + 80;
+			fb.ByteWidth = 96 + 16 * 48 + 48 + 80 + 80 + 48;
 			fb.Usage = D3D11_USAGE_DYNAMIC;
 			fb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
 			fb.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
@@ -1406,6 +1410,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.lookup_shadows = cfg_int("d3d11", "lookup_shadows", 2);
 			R.spl_on = cfg_int("d3d11", "searchlight_shadows", 1);
 			R.spl_size = cfg_int("d3d11", "searchlight_shadow_size", 2048);
+			R.sky_amb = cfg_int("d3d11", "sky_ambient", 0);
 			if (R.spl_size < 256 || R.spl_size > 8192) R.spl_size = 2048;
 			cfg_str("d3d11", "lookup_sun", "1", v, sizeof v); R.lookup_sun = (float)atof(v);
 			cfg_str("d3d11", "fog_scale", "1", v, sizeof v); R.fog_scale = (float)atof(v);
@@ -2813,6 +2818,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "lookupshadows")) R.lookup_shadows = (int)v;
 	else if (!strcmp(name, "splshadows")) R.spl_on = (int)v;
 	else if (!strcmp(name, "splfake")) g_r11_splfake = v != 0;
+	else if (!strcmp(name, "skyambient")) R.sky_amb = (int)v;
 	else if (!strcmp(name, "spldump")) g_r11_spldump = 1;	/* research: the searchlight's next shadow map to d3d11-spl.pgm */	/* research: a searchlight beside the camera (r11_mlr_lights) */
 	else if (!strcmp(name, "twoside")) R.twoside = v != 0;
 	else if (!strcmp(name, "cutshadows")) R.cut_shadows = v != 0;
@@ -3344,7 +3350,7 @@ static void r11_mlr_consts(void)
 	D3D11_VIEWPORT vp;
 	UINT nvp = 1;
 	float fx = 1, fy = 1;
-	float f[24 + 16 * 12 + 12 + 20 + 20] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
+	float f[24 + 16 * 12 + 12 + 20 + 20 + 12] = { ((fc >> 16) & 255) / 255.0f, ((fc >> 8) & 255) / 255.0f, (fc & 255) / 255.0f, 1,
 			R.fog_a, R.fog_b / (1.0f + (R.fog_scale - 1.0f) * far_share()), R.fog_b < 0 ? 1.0f : 0.0f, 0,	/* (fog_scale: its distances stretched) */
 			0.6f, 0.6f, 0.6f, 0, 0.5f, 0.5f, 0.5f, 0 };
 	int j, sun = 0, amb = 0;
@@ -3391,6 +3397,19 @@ static void r11_mlr_consts(void)
 		memcpy(o, R.spl_rows, sizeof R.spl_rows);
 		o[16] = (float)R.spl_slot; o[17] = 1; o[18] = 1.0f / R.spl_size; o[19] = R.spl_on == 2 ? 1.0f : 0.0f;
 	} else R.spl_slot = -1;
+	if (R.sky_amb > 0) {	/* sky_ambient: the ambient's colour facing up - the fog's (the sky's) hue, half white, brighter by the share -
+				 * and facing down - a warm bounce from the ground, darker by it; on the level, as before */
+		const float *c = r11_view();
+		float *o = f + 24 + 16 * 12 + 12 + 20 + 20, k = fminf(R.sky_amb, 90) / 100.0f, y = 0.3f * f[0] + 0.59f * f[1] + 0.11f * f[2], g[3] = { 1.06f, 0.98f, 0.9f };
+		int e;
+		if (c) {
+			o[0] = c[4]; o[1] = c[5]; o[2] = c[6]; o[3] = 1;
+			for (e = 0; e < 3; e++) {
+				o[4 + e] = (y > 0.03f ? 0.5f + 0.5f * fminf(fmaxf(f[e] / y, 0.5f), 1.6f) : 1.0f) * (1 + k);
+				o[8 + e] = g[e] * (1 - k);
+			}
+		}
+	}
 	R.lk_cur = lk && R.lookup_shadows && r11_lookup_grid(lk);
 	if (R.lk_cur) {	/* the look-up sun's baked shadows (mlr_baked) */
 		const float *c = r11_view();

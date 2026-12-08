@@ -34,6 +34,9 @@ All notable changes to this project are documented here. The format follows
   camera now has a shadow map of its own, so buildings, 'Mechs and terrain
   block its beam; the 'Mech carrying it is left out.
   `[d3d11] searchlight_shadows=0` turns it off.
+- **Sky ambient, opt-in (Direct3D 11)**: `[d3d11] sky_ambient=35` lights
+  objects' shaded sides from the sky above and the ground below instead of
+  one flat colour (off by default).
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder
