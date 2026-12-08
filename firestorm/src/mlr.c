@@ -76,6 +76,9 @@ static DWORD g_mlr_cap_until;		/* the control port's "mlrcap": every shape drawn
 static volatile LONG g_cap_sd, g_cap_ds;		/* (research: during a capture, MLR's sorted draws and DrawShape calls) */
 static void r11_mlr_capture(void *clipper, DWORD *info);
 
+static void r11_lamps_after(void *clipper, DWORD *info);	/* r11lamps.c: street lamps drawn as shapes */
+static int g_lamps_on = 1, g_lamps_inject = 1;	/* [d3d11] street_lamps, street_lamps_draw */
+
 static void __fastcall mlr_DrawShape(void *clipper, void *edx, DWORD *info)
 {
 	g_mlr_clipper = clipper;
@@ -96,6 +99,7 @@ static void __fastcall mlr_DrawShape(void *clipper, void *edx, DWORD *info)
 		g_mlr_nshapes++;
 	}
 	((DrawShape_t)g_mlr_tramp)(clipper, 0, info);
+	r11_lamps_after(clipper, info);
 }
 
 static void mlr_install(void)

@@ -54,6 +54,13 @@ All notable changes to this project are documented here. The format follows
   the camera (weapon flashes, explosions, lamps and the lights 'Mechs carry)
   no longer shine through walls and 'Mechs; each has a six-sided shadow
   map. `[d3d11] point_shadows=0` turns it off.
+- **Street lamps on BigCity (Direct3D 11)**: BigCity's ground shows pools
+  of lamp light, but the map never placed any lamps. The renderer now
+  draws the game's own street lamp model where each pool falls (2,420 of
+  them, found by `FirestormPlay\tools\mw4res\lamps.py` from the ground's baked light
+  layer), lit and shadowed like everything else. They are scenery only:
+  'Mechs pass through them. `[d3d11] street_lamps=0` turns them off; the
+  lamp files go in each game folder's `d3d11\lamps\`.
 
 - **BattleTech: Ultimate, a second edition in the launcher**: Firestorm with
   arenas ported from MechWarrior 4: Mercenaries, in a `game-combined` folder

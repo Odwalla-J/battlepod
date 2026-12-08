@@ -1529,6 +1529,8 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.spl_max = cfg_int("d3d11", "searchlight_shadow_count", 4);
 			if (R.spl_max < 1 || R.spl_max > 4) R.spl_max = 4;
 			R.pnt_on = cfg_int("d3d11", "point_shadows", 1);
+			g_lamps_on = cfg_int("d3d11", "street_lamps", 1);
+			g_lamps_inject = cfg_int("d3d11", "street_lamps_draw", 1);
 			R.pnt_max = cfg_int("d3d11", "point_shadow_count", 4);
 			if (R.pnt_max < 1 || R.pnt_max > 4) R.pnt_max = 4;
 			R.pnt_size = cfg_int("d3d11", "point_shadow_size", 512);
@@ -2943,6 +2945,8 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "lookupshadows")) R.lookup_shadows = (int)v;
 	else if (!strcmp(name, "splshadows")) R.spl_on = (int)v;
 	else if (!strcmp(name, "pntshadows")) R.pnt_on = (int)v;
+	else if (!strcmp(name, "lamps")) g_lamps_on = v != 0;	/* street lamps (r11lamps.c) */
+	else if (!strcmp(name, "lampsdraw")) g_lamps_inject = v != 0;
 	else if (!strcmp(name, "splfake")) g_r11_splfake = (int)v;
 	else if (!strcmp(name, "skyambient")) R.sky_amb = (int)v;
 	else if (!strcmp(name, "beams")) R.beams = (int)v;
@@ -5061,3 +5065,4 @@ static void r11_mlr_capture(void *clipper, DWORD *info)
 
 #include "r11radar.c"
 #include "r11flip.c"
+#include "r11lamps.c"
