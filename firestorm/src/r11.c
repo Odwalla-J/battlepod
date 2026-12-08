@@ -760,7 +760,7 @@ static const char R11_HLSL[] =
 "  float3 col = c.rgb * mlr_lit(i.n, mlr_vpos(i.p, i.vz));\n"
 "  if (mf_win.w > 0.5) {\n"	/* lit windows: a lit pane of the texture's mask glows warm at night */
 "    uint ww, wh; WM.GetDimensions(ww, wh);\n"
-"    if (ww > 1) col = lerp(col, mf_win.rgb, WM.Load(int3(frac(i.t) * float2(ww, wh), 0)));\n"
+"    if (ww > 1) col = lerp(col, mf_win.rgb, WM.SampleLevel(MS, i.t, 0));\n"	/* (filtered: the panes' edges smooth up close) */
 "  }\n"
 "  if (mf_fp.z > 0.5) col = lerp(mf_fog.rgb, col, mlr_fog(i.p, i.vz));\n"
 "  o.c = float4(col, 1); o.vw = float4(i.vz, 0, 0, 1);\n"
@@ -1748,18 +1748,21 @@ static void r11_tex_windows(struct r11_tex *t, const uint32_t *px)
 	if (!(win = calloc(w * h, 1)) || !(m = calloc(w * h, 1)) || !(st = malloc(w * h * sizeof *st))) { free(win); return; }
 	for (i = 0; i < w * h; i++) {
 		int r = (px[i] >> 16) & 255, g = (px[i] >> 8) & 255, b = px[i] & 255, lum = (r * 3 + g * 6 + b) / 10;
-		if (lum < 60 && b >= r + 20 && b >= g + 8) { win[i] = 1; n++; }
+		{ int mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+		  if ((lum < 60 && b >= r + 20 && b >= g + 8) || (mx < 34 && mx - mn < 14)) { win[i] = 1; n++; } }	/* blue panes; or near-black, grey ones */
 	}
 	if (n * 3 < w * h) {
 		for (i = 0; i < w * h; i++) {
 			int sp = 0, area = 0;
 			DWORD j;
 			unsigned hsh;
+			int x0 = (int)w, x1 = -1, y0 = (int)h, y1 = -1;
 			if (win[i] != 1) continue;
 			st[sp++] = (int)i; win[i] = 2;
-			while (sp) {			/* the pane: flood fill */
+			while (sp) {			/* the pane: flood fill (and its box) */
 				int q = st[--sp], x = q % (int)w, y = q / (int)w;
 				area++;
+				if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
 				m[q] = 1;
 				if (x > 0 && win[q - 1] == 1) { win[q - 1] = 2; st[sp++] = q - 1; }
 				if (x + 1 < (int)w && win[q + 1] == 1) { win[q + 1] = 2; st[sp++] = q + 1; }
@@ -1769,10 +1772,14 @@ static void r11_tex_windows(struct r11_tex *t, const uint32_t *px)
 			hsh = (unsigned)i * 2654435761u ^ (unsigned)(ULONG_PTR)t->s;
 			hsh ^= hsh >> 15; hsh *= 2246822519u; hsh ^= hsh >> 13;
 			{	/* its size from the fill; lit or not: the fill's texels (marked 1) relabelled - found again from i on */
-				int on = area >= 6 && (DWORD)area <= w * h / 16, li = on && (hsh % 100) < 35;
+				int on = area >= 6 && (DWORD)area <= w * h / 64, li = on && (hsh % 100) < 35;
 				BYTE v = on ? (li ? 255 : 2) : 3;
 				int left = area;
 				for (j = i; j < w * h && left; j++) if (m[j] == 1) { m[j] = v; left--; }
+				if (li && (x1 - x0 + 1) * (y1 - y0 + 1) <= area * 2) {	/* a lit pane: its whole box (texels within it that missed the colour test, its ragged edge) */
+					int yy, xx;
+					for (yy = y0; yy <= y1; yy++) for (xx = x0; xx <= x1; xx++) m[yy * w + xx] = 255;
+				}
 				panes += on; lit += li;
 			}
 		}

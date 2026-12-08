@@ -74,8 +74,8 @@ All notable changes to this project are documented here. The format follows
   detail, as the game's debug menu does).
 - **Lit windows at night, opt-in (Direct3D 11)**: `[d3d11] lit_windows=80`
   lights about a third of the city buildings' window panes warm at night
-  (panes found by their colour in each texture, so only facades with
-  blue-tinted panes get them; off by default).
+  (panes found by their dark blue or near-black colour in each texture;
+  off by default).
 - **Street lamps on Inner City and Central Park too (Direct3D 11)**, from
   their own baked lamp light (`lamps.py` now makes all three city maps).
 
