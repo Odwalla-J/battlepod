@@ -76,7 +76,7 @@
 #define MW4F_ElementRenderer_ReadERFVersion          0x4E5520U	/* stream: "#FRE" then its version (max 14) */
 #define MW4F_ElementRenderer_TreeElement_ctor_stream 0x4E5660U	/* LODs: 2 floats, 2 floats, size, class (0x4B MLRShape::Make, 0x74 another) */
 #define MW4F_MidLevelRenderer_MLRShape_Make          0x4CAD70U	/* cdecl (stream, MLR version): alloc 0x20 in heap 0x7F8200, ctor_stream */
-#define MW4F_MidLevelRenderer_MLRShape_ctor_stream   0x4CA6D0U	/* thiscall (class data, stream, version): +0x1C primitive count (a byte from version 15), +0x14 {primitives, count}, +0x10 refs */
+#define MW4F_MidLevelRenderer_MLRShape_ctor_stream   0x4CA6D0U	/* thiscall (class data, stream, version): +0x1C primitive count (a byte from version 15), +0x14 {primitives, count}, +0x10 refs - +0x18 is the array's LENGTH; the primitives in use are (byte) +0x1C, as MLRClipper::DrawShape loops (runtime shapes: length 8, 1-2 used; 2026-12-09) */
 #define MW4F_MidLevelRenderer_MLRPrimitiveBase_ClassFromID 0x4CAD10U	/* a primitive's class id -> its class data (+0x14 Make(stream, version)) */
 #define MW4F_Stuff_MemoryStream_ctor                 0x482810U	/* thiscall (data, size, start), ret 0xC: +0x10 start, +0x14 place, +0x18 furthest, +0x1C size */
 #define MW4F_Stuff_MemoryStream_ctor_class           0x482870U	/* thiscall (class data, data, size, start) */

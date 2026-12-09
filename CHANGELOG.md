@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **MLR shapes read only the primitives they use**: a shape's list at +0x14
+  has room for +0x18 entries, but MLRClipper::DrawShape draws the first
+  (byte) +0x1C of them; shapes made with room for 8 and one or two in use
+  (about 16 a frame) had their unused slots - leftover floats and colours -
+  read as primitives by the renderer's shadow and scene passes.
 - **The Direct3D 11 radar shows the aerial map again (Ultimate)**: in MAP
   mode its map square was black. The game paints `hsh\<map>.bmp` into the
   radar's 480x640 panel picture once a mission, through GDI (GetDC,

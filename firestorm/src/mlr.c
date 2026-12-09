@@ -349,7 +349,10 @@ static int mlr_shape_prims(void *shape, void ***prims)
 	int n;
 	if (!mlr_readable(s, 0x20)) return 0;
 	*prims = *(void ***)(s + 0x14);
-	n = *(const int *)(s + 0x18);
+	n = *(const int *)(s + 0x18);		/* (the array's length) */
+	if (n > s[0x1C]) n = s[0x1C];		/* the primitives in use: the byte at +0x1C, as MLRClipper::DrawShape counts them
+						 * (0x4CEC90). Shapes made with room for 8 and 1-2 used had their unused slots read as
+						 * primitives - leftover floats and colours (0x43B38000, 0xFF00BB00): 9 Dec 2026 */
 	if (n <= 0 || n > 256 || !mlr_readable(*prims, (size_t)n * 4)) return 0;
 	return n;
 }

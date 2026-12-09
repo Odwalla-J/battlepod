@@ -3330,6 +3330,24 @@ static int r11_mlr_shadow(const float *rows, const float *frows)
 	if (frows && SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.fmap_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m2))) out2 = m2.pData;
 	mlr_regions_forget();				/* (the frame's shapes, read again at its end: some may be gone) */
 	R.sh_water = 0;
+	if (R.frame >= 1800 && R.frame < 1803 && cfg_int("d3d11", "shape_survey", 0)) {	/* research (9 Dec 2026): shapes whose primitive lists hold
+		 * entries that are not readable (colours, 0xFF00BB00): which classes, how many */
+		int i, k, told = 0, bad = 0;
+		for (i = 0; i < g_mlr_nshapes && told < 16; i++) {
+			void **prims;
+			int np = mlr_shape_prims(g_mlr_shapes[i].shape, &prims), nbad = 0;
+			for (k = 0; k < np; k++) if (!mlr_readable(prims[k], 4)) nbad++;
+			if (!nbad) continue;
+			bad++;
+			if (told++ < 16) {
+				const DWORD *sh = g_mlr_shapes[i].shape;
+				say("d3d11: shape survey: shape %p vtable %08lX, %d primitives, %d unreadable: %08lX %08lX %08lX %08lX; +0x10 %08lX +0x1C %08lX",
+				    (void *)sh, (unsigned long)sh[0], np, nbad, (unsigned long)(np > 0 ? (DWORD)prims[0] : 0), (unsigned long)(np > 1 ? (DWORD)prims[1] : 0),
+				    (unsigned long)(np > 2 ? (DWORD)prims[2] : 0), (unsigned long)(np > 3 ? (DWORD)prims[3] : 0), (unsigned long)sh[4], (unsigned long)sh[7]);
+			}
+		}
+		say("d3d11: shape survey: %d of %d shapes this frame have unreadable primitives", bad, g_mlr_nshapes);
+	}
 	for (i = 0; i < g_mlr_nshapes && n + 3 <= max; i++) {
 		const float *M = g_mlr_shapes[i].m;
 		float dd = (M[3] - c[3]) * (M[3] - c[3]) + (M[7] - c[7]) * (M[7] - c[7]) + (M[11] - c[11]) * (M[11] - c[11]);
