@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The Direct3D 11 radar shows the aerial map again (Ultimate)**: in MAP
+  mode its map square was black. The game paints `hsh\<map>.bmp` into the
+  radar's 480x640 panel picture once a mission, through GDI (GetDC,
+  BitBlt, ReleaseDC; `GUIRadarManager::vf00` -> 0x41FE40); the shim's copy
+  of that picture was never read again. ReleaseDC now marks the surface
+  written, as Blt, BltFast and Unlock did.
 - **The pod's MFD target view shows the target again (Ultimate)**: with
   Direct3D 11 drawing the main view, Direct3D 7 drew nothing, so the corner
   the game copies the target camera's picture from was empty. The target

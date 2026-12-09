@@ -1675,6 +1675,7 @@ static void r11_surface_written(void *s)
 typedef HRESULT (WINAPI *R11Blt_t)(void *, LPRECT, LPDIRECTDRAWSURFACE7, LPRECT, DWORD, LPDDBLTFX);
 typedef HRESULT (WINAPI *R11BltFast_t)(void *, DWORD, DWORD, LPDIRECTDRAWSURFACE7, LPRECT, DWORD);
 typedef HRESULT (WINAPI *R11Unlock_t)(void *, LPRECT);
+typedef HRESULT (WINAPI *R11ReleaseDC_t)(void *, HDC);
 static struct vtpatch g_r11sf[8];
 static int g_nr11sf;
 
@@ -1715,11 +1716,29 @@ static HRESULT WINAPI r11_Unlock(void *s, LPRECT r)
 	return hr;
 }
 
+/* ReleaseDC (26): GDI drawing on a surface done - the radar's aerial map is BitBlt from hsh\<map>.bmp into its panel
+ * picture this way, once a mission (GUIRadarManager::vf00 -> 0x41FE40): without this the D3D11 radar kept the copy
+ * made before it, and its MAP square stayed black (9 Dec 2026). */
+static HRESULT WINAPI r11_ReleaseDC(void *s, HDC dc)
+{
+	HRESULT hr = ((R11ReleaseDC_t)orig_in(g_r11sf, g_nr11sf, s, 26))(s, dc);
+	static int told;
+	r11_surface_written(s);
+	if (told < 8 && R.core) {
+		DDSURFACEDESC2 sd;
+		told++;
+		memset(&sd, 0, sizeof sd); sd.dwSize = sizeof sd;
+		IDirectDrawSurface7_GetSurfaceDesc((LPDIRECTDRAWSURFACE7)s, &sd);
+		say("d3d11: GDI drew on surface %p (%lux%lu)%s", s, sd.dwWidth, sd.dwHeight, r11_find(s) ? ", a texture we hold: read again" : "");
+	}
+	return hr;
+}
+
 static void r11_hook_surface(void *s)
 {
-	static const int slots[] = { 5, 7, 32 };
-	static void *const fns[] = { r11_Blt, r11_BltFast, r11_Unlock };
-	hook_vtable(g_r11sf, &g_nr11sf, s, 3, slots, fns, "IDirectDrawSurface7 (textures)");
+	static const int slots[] = { 5, 7, 26, 32 };
+	static void *const fns[] = { r11_Blt, r11_BltFast, r11_ReleaseDC, r11_Unlock };
+	hook_vtable(g_r11sf, &g_nr11sf, s, 4, slots, fns, "IDirectDrawSurface7 (textures)");
 }
 
 static void r11_tex_free(struct r11_tex *t)
