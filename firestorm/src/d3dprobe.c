@@ -471,18 +471,34 @@ static DWORD g_prretakes;
 static void pr_retake(void *dev)
 {
 	static const int slots[] = { 25, 26, 29, 30, 31, 32, 20, 35, 37 };
+	static void **wvt[64];			/* vtables found writable as they are (d3dim700's: inside the device, which it
+						 * rewrites itself) - taken back without VirtualProtect, two system calls a
+						 * retake that were 2.5% of the game thread (9 Dec 2026 profile) */
+	static int nwvt;
 	void **vt = *(void ***)dev;
 	DWORD old;
-	int i, k;
+	int i, k, w;
 	for (i = 0; i < g_nprvt && g_prvt[i] != vt; i++) ;
 	if (i == g_nprvt) return;
+	for (w = 0; w < nwvt && wvt[w] != vt; w++) ;
 	for (k = 0; k < (int)(sizeof slots / sizeof slots[0]); k++) {
 		int sl = slots[k];
 		if (g_prfn[sl] && vt[sl] != g_prfn[sl]) {
 			g_pro[i][sl] = vt[sl];
-			VirtualProtect(&vt[sl], sizeof(void *), PAGE_EXECUTE_READWRITE, &old);
-			vt[sl] = g_prfn[sl];
-			VirtualProtect(&vt[sl], sizeof(void *), old, &old);
+			if (w == nwvt) {		/* (once a vtable: is its memory writable already?) */
+				MEMORY_BASIC_INFORMATION mi;
+				if (VirtualQuery(vt, &mi, sizeof mi) == sizeof mi && mi.State == MEM_COMMIT && !(mi.Protect & PAGE_GUARD)
+				    && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE))
+				    && (char *)&vt[40] <= (char *)mi.BaseAddress + mi.RegionSize && nwvt < 64)
+					wvt[nwvt++] = vt;
+				else w = -1;		/* (not writable: VirtualProtect each time) */
+			}
+			if (w >= 0 && w < nwvt) vt[sl] = g_prfn[sl];
+			else {
+				VirtualProtect(&vt[sl], sizeof(void *), PAGE_EXECUTE_READWRITE, &old);
+				vt[sl] = g_prfn[sl];
+				VirtualProtect(&vt[sl], sizeof(void *), old, &old);
+			}
 			if (g_prretakes++ < 20) say("probe: vtable %p slot %d was rewritten (to %p); taken back", (void *)vt, sl, g_pro[i][sl]);
 		}
 	}

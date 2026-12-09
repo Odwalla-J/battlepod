@@ -8,6 +8,33 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The pod's MFD target view shows the target again (Ultimate)**: with
+  Direct3D 11 drawing the main view, Direct3D 7 drew nothing, so the corner
+  the game copies the target camera's picture from was empty. The target
+  camera's pass (marked by its two calls in `Adept::VideoRenderer::vf04`) is
+  now drawn by Direct3D 7 alone (`[d3d11] target_view`, default 1).
+- **Faster frames, from a profile of the game thread** (`FirestormPlay\re\tools\mw4prof.py`,
+  BigCity at night, every setting at its highest):
+  - the shim's memory checks made ~600 VirtualQuery calls a frame (23% of the
+    thread): kept shapes' answers are kept for the shape's read, regions found
+    unreadable are refused without asking again (MLR "primitives" that are
+    colours), 256 regions a frame - ~110 calls a frame now;
+  - the MFD target view's 128x128 corner is read in 16-byte streaming loads
+    into a cached copy (`[d3d11] fast_readback`, default as `enable`, so
+    Ultimate only): 1.9 ms a frame to 0.04 ms (Direct3D 7 path: 3.5 to 0.5 ms);
+  - point lights' shadow cubes: each shape into only the faces its bounding
+    sphere reaches (2.8 ms to 0.1 ms a frame with lights about; checked over
+    1.2 million random cases that no reached face is left out);
+  - d3dim700's vtable slots taken back without VirtualProtect where the
+    vtable is writable already; `shim.ini` no longer read from disk each
+    frame; an inline floor for the per-vertex terrain normals;
+  - BigCity's street lamps found per terrain patch through an index by x -
+    each patch had looked at all 2,420 lamps (~6% of the thread; checked:
+    8.7 million candidates, none outside the index's range).
+- **Memory scans reach above 2 GB**: Ultimate's MW4.exe is large-address-aware
+  (`FirestormPlay\tools\laa.py`; up to 4 GB of address space), so the sun, texture-pool and
+  object scans run to the top of the address space, not 2 GB.
+
 - **Grass no longer grows on BigCity's roads and pavement (Direct3D 11)**:
   the green kind needs clearly green ground (`grass_green` 0.05, and green
   at least 18% of it - the asphalt is a faintly green grey), the dry kind

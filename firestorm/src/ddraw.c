@@ -34,6 +34,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <mmsystem.h>
+#include <smmintrin.h>	/* SSE2 / SSE4.1 loads (fast_lock_rect; functions marked with target attributes) */
 #include "mfdstream.h"
 
 static HMODULE g_real;
@@ -3251,6 +3252,109 @@ static void widen_hooks(void)
 		say("main view: this MW4.exe is not the build the shim knows; the view is stretched");
 }
 
+/* The pod's MFD target view (Pod::TargetViewCopy): each frame the game read-locks the 128x128 corner of the frame's
+ * surface and copies 102 rows of 120 16-bit pixels out of it, 4 bytes a read. The surface is in graphics memory,
+ * uncached for the CPU: the 9 Dec 2026 profile (re\tools\mw4prof.py, BigCity at night) had 11% of the game thread
+ * on that one load. [d3d11] fast_readback (default: as [d3d11] enable, so Ultimate only) repoints its read-only
+ * lock to fast_lock_rect: the same Lock, the corner then read in 16-byte loads (streaming loads where the CPU has
+ * them) into a cached copy, whose address the game reads instead. Nothing is written back (the lock is read-only);
+ * the game's own Pod::UnlockRect still unlocks the surface. */
+typedef void *(__stdcall *LockRect_t)(void *surface, RECT *r, LONG *pitch, DWORD flags);
+static __attribute__((aligned(16))) BYTE g_rb_copy[128 * 256];
+static unsigned g_rb_n, g_rb_us;		/* (counted, for the log) */
+
+__attribute__((target("sse4.1"))) static void rb_rows_sse41(BYTE *dst, const BYTE *src, LONG pitch, int rows, int bytes)
+{
+	int y, x;
+	for (y = 0; y < rows; y++, src += pitch, dst += 256)
+		for (x = 0; x < bytes; x += 16)
+			_mm_store_si128((__m128i *)(dst + x), _mm_stream_load_si128((__m128i *)(src + x)));
+}
+
+__attribute__((target("sse2"))) static void rb_rows_sse2(BYTE *dst, const BYTE *src, LONG pitch, int rows, int bytes)
+{
+	int y, x;
+	for (y = 0; y < rows; y++, src += pitch, dst += 256)
+		for (x = 0; x < bytes; x += 16)
+			_mm_store_si128((__m128i *)(dst + x), _mm_loadu_si128((const __m128i *)(src + x)));
+}
+
+static void *__stdcall fast_lock_rect(void *surface, RECT *r, LONG *pitch, DWORD flags)
+{
+	static int sse41 = -1;
+	LARGE_INTEGER t0, t1, f;
+	BYTE *px = ((LockRect_t)MW4F_Pod_LockRect)(surface, r, pitch, flags);
+	int rows, bytes;
+	static DWORD told;
+	if (!px || !pitch || !r || !(flags & DDLOCK_READONLY)) return px;
+	rows = r->bottom - r->top; bytes = (r->right - r->left) * 2;		/* (16-bit: the game reads it so) */
+	if (rows <= 0 || rows > 128 || bytes <= 0 || bytes > 256 || *pitch < bytes || (*pitch & 3)) return px;
+	if (sse41 < 0) {
+		DDSURFACEDESC2 sd;
+		sse41 = __builtin_cpu_supports("sse4.1") ? 1 : 0;
+		memset(&sd, 0, sizeof sd); sd.dwSize = sizeof sd;
+		IDirectDrawSurface7_GetSurfaceDesc((LPDIRECTDRAWSURFACE7)surface, &sd);
+		{
+			int i;
+			const char *who = "no device of ours";
+			static const char *const kinds[] = { "?", "main", "mfd", "radar" };
+			static char buf[40];
+			for (i = 0; i < MAX_DEVS; i++)
+				if (g_dev[i].dd && (surface == g_dev[i].prim || surface == g_dev[i].back)) {
+					snprintf(buf, sizeof buf, "%s%d's %s", kinds[g_dev[i].kind & 3], g_dev[i].serial,
+						 surface == g_dev[i].prim ? "primary" : "back buffer");
+					who = buf;
+				}
+			say("pod MFD target view: reads surface %p = %s (%lux%lu, caps %08lX, pitch %ld) [%ld,%ld-%ld,%ld]", surface, who,
+			    sd.dwWidth, sd.dwHeight, sd.ddsCaps.dwCaps, *pitch, r->left, r->top, r->right, r->bottom);
+		}
+	}
+	QueryPerformanceCounter(&t0);
+	bytes = (bytes + 15) & ~15;
+	if (sse41 && !(((ULONG_PTR)px | (ULONG_PTR)*pitch) & 15)) rb_rows_sse41(g_rb_copy, px, *pitch, rows, bytes);
+	else rb_rows_sse2(g_rb_copy, px, *pitch, rows, bytes);
+	QueryPerformanceCounter(&t1);
+	QueryPerformanceFrequency(&f);
+	g_rb_us += (unsigned)((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart);
+	if (++g_rb_n >= 600 || GetTickCount() - told > 60000) {
+		if (told) say("pod MFD target view: read back in %.3f ms a frame (%u frames, %s)", g_rb_us / 1000.0 / g_rb_n, g_rb_n,
+			      sse41 ? "streaming loads" : "16-byte loads");
+		told = GetTickCount(); g_rb_n = g_rb_us = 0;
+	}
+	*pitch = 256;
+	return g_rb_copy;
+}
+
+/* The target camera's pass marked (g_tv_pass, mlr.c): the call just before its render (0x506FE2, to 0x507120) and
+ * the call to Pod::TargetViewCopy after its copy (0x507031) go through these: each sets or clears the flag and jumps
+ * on to the game's function, registers and stack untouched. [d3d11] target_view (1) when Direct3D 7 doesn't draw. */
+__attribute__((naked)) static void tv_begin(void)
+{
+	__asm__ volatile ("movl $1, _g_tv_pass\n\tpushl $0x507120\n\tret");
+}
+
+__attribute__((naked)) static void tv_end(void)
+{
+	__asm__ volatile ("movl $0, _g_tv_pass\n\tpushl $0x4245D0\n\tret");
+}
+
+static void tv_hooks(void)
+{
+	static const DWORD begin[] = { 0x506FE2 }, end[] = { 0x507031 };
+	if (!cfg_int("d3d11", "enable", 0) || cfg_int("d3d11", "d3d7_draws", 1) || !cfg_int("d3d11", "target_view", 1)) return;
+	if (repoint(end, 1, MW4F_Pod_TargetViewCopy, tv_end) && repoint(begin, 1, MW4F_Adept_VideoRenderer_TargetPassBegin, tv_begin))	/* (the end first: never a pass begun that nothing ends) */
+		say("pod MFD target view: drawn by Direct3D 7 (the game's own picture)");
+	else say("pod MFD target view: this MW4.exe is not the build the shim knows; left empty");
+}
+
+static void readback_hooks(void)
+{
+	static const DWORD sites[] = { 0x424627 };	/* Pod::TargetViewCopy's read-only lock (its write lock, 0x424724, stays) */
+	if (!cfg_int("d3d11", "fast_readback", cfg_int("d3d11", "enable", 0))) return;
+	if (repoint(sites, 1, MW4F_Pod_LockRect, fast_lock_rect)) say("pod MFD target view: read back fast");
+	else say("pod MFD target view: this MW4.exe is not the build the shim knows; read back as the game does");
+}
+
 /* The console's slots, filled in from the seats. A pilot seated in a pod
  * (profiles\assign.ini, from the launcher's Pilots page) used to reach the
  * pod only at LOAD, and only if the operator had put that pod in a slot -
@@ -5525,6 +5629,8 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 			CreateThread(NULL, 0, ctl_main, NULL, 0, NULL);
 			if (g_cockpit) main_mode();
 			if (g_cockpit) widen_hooks();
+			if (g_cockpit) readback_hooks();
+			if (g_cockpit) tv_hooks();
 			if (g_cockpit) text_hooks();
 			if (g_cockpit) hud_hooks();
 			{

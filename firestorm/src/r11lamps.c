@@ -21,6 +21,9 @@ typedef void *(__fastcall *lamp_ms_t)(void *self, void *edx, const void *data, D
 
 struct r11_lamp { float u, v, du, dv, x, z, y; int hy; float m[12], im[12]; };
 static struct r11_lamp *g_slamp;
+static int *g_lamp_byx, g_lamp_byxn = -1;
+static float *g_lamp_x0;			/* their x as sorted (a placed lamp's x moves an arm's length after) */	/* the lamps' indices by x (as loaded), for r11_lamps_ground: each terrain patch drawn
+						 * had looked at every lamp - BigCity's thousands, ~6% of the game thread (9 Dec 2026) */
 static int g_nslamp, g_lamps_inside;
 static const void *g_lamps_for;		/* the look-up light they were placed by (a map's) */
 static void *g_lamp_shape;
@@ -52,6 +55,7 @@ static void r11_lamps_load(const BYTE *L)
 	int i;
 	g_lamps_for = L;
 	g_nslamp = 0;
+	g_lamp_byxn = -1;
 	if (!r11_lamps_mission(L, m, sizeof m)) { say("d3d11: street lamps: the map's name not found"); return; }
 	snprintf(p, sizeof p, "%sd3d11\\lamps\\%s.txt", g_dir, m);
 	if (!(f = fopen(p, "r"))) return;		/* (no lamps for this map) */
@@ -111,16 +115,62 @@ static void r11_lamps_load(const BYTE *L)
 	say("d3d11: street lamps: %d for %s", g_nslamp, m);
 }
 
+static int r11_lamp_xcmp(const void *a, const void *b)
+{
+	float d = g_slamp[*(const int *)a].x - g_slamp[*(const int *)b].x;
+	return d < 0 ? -1 : d > 0;
+}
+
+static int r11_lamps_placed(void)
+{
+	int j, n = 0;
+	for (j = 0; j < g_nslamp; j++) n += g_slamp[j].hy != 0;
+	return n;
+}
+
 /* A terrain patch drawn: the ground's height under the lamps it covers (their triangles, in x and z). */
 static void r11_lamps_ground(void *shape, const float *M)
 {
 	void **prims;
-	int np = mlr_shape_prims(shape, &prims), k, t, j;
+	int np = mlr_shape_prims(shape, &prims), k, t, j, lo, hi, jj;
 	float w[3], r = r11_shape_sphere(shape, M, w), near2 = (LAMPS_NEAR + 100) * (LAMPS_NEAR + 100);
 	const float *c = r11_view();
 	if (r <= 0 || np <= 0 || !c) return;
-	for (j = 0; j < g_nslamp; j++) {
-		struct r11_lamp *q = &g_slamp[j];
+	if (g_lamp_byxn != g_nslamp) {		/* (the index, once a load) */
+		free(g_lamp_byx); free(g_lamp_x0);
+		g_lamp_byx = g_nslamp > 0 ? malloc(sizeof(int) * g_nslamp) : NULL;
+		g_lamp_x0 = g_nslamp > 0 ? malloc(sizeof(float) * g_nslamp) : NULL;
+		if (!g_lamp_byx || !g_lamp_x0) { g_lamp_byxn = -1; return; }
+		for (j = 0; j < g_nslamp; j++) g_lamp_byx[j] = j;
+		qsort(g_lamp_byx, g_nslamp, sizeof(int), r11_lamp_xcmp);
+		for (j = 0; j < g_nslamp; j++) g_lamp_x0[j] = g_slamp[g_lamp_byx[j]].x;
+		g_lamp_byxn = g_nslamp;
+	}
+	static int full = -1;
+	if (full < 0) full = cfg_int("d3d11", "lamps_fullscan", 0);	/* research: 1 every lamp, as before the index; 2 the index checked against that */
+	if (full == 1) { lo = 0; hi = g_nslamp; goto scan; }
+	for (lo = 0, hi = g_nslamp; lo < hi; ) {	/* the first lamp at or past the patch's west edge */
+		int mid = (lo + hi) / 2;
+		if (g_lamp_x0[mid] < w[0] - r) lo = mid + 1; else hi = mid;
+	}
+	hi = -1;
+	if (full == 2) {	/* research (lamps_fullscan=2): every lamp the full scan would take is in the index's range */
+		static unsigned checked, missed; static DWORD told;
+		int a, b = lo;
+		while (b < g_nslamp && g_lamp_x0[b] <= w[0] + r) b++;
+		for (a = 0; a < g_nslamp; a++) {
+			int pos;
+			const struct r11_lamp *q = &g_slamp[g_lamp_byx[a]];
+			if (q->hy || fabsf(q->x - w[0]) > r || fabsf(q->z - w[2]) > r) continue;
+			pos = a;
+			checked++;
+			if (pos < lo || pos >= b) missed++;
+		}
+		if (GetTickCount() - told > 10000) { told = GetTickCount(); say("d3d11: street lamps: index check: %u lamps a full scan takes, %u outside the index's range", checked, missed); }
+	}
+scan:
+	for (jj = lo; jj < g_nslamp && (hi >= 0 || g_lamp_x0[jj] <= w[0] + r); jj++) {
+		struct r11_lamp *q = &g_slamp[j = g_lamp_byx[jj]];
 		const float *pv; const BYTE *ix; int nv, ni;
 		if (q->hy || fabsf(q->x - w[0]) > r || fabsf(q->z - w[2]) > r) continue;
 		if ((q->x - c[3]) * (q->x - c[3]) + (q->z - c[11]) * (q->z - c[11]) > near2) continue;
@@ -204,7 +254,7 @@ static void r11_lamps_after(void *clipper, DWORD *info)
 		g_lamps_inside = 0;
 		us += qpc_us() - t0; frames++; drawn += n;
 		if (frames >= 600) {
-			say("d3d11: street lamps: %.1f a frame drawn, %.2f ms of CPU", (double)drawn / frames, us / frames / 1000);
+			say("d3d11: street lamps: %.1f a frame drawn, %.2f ms of CPU (%d of %d placed on the ground)", (double)drawn / frames, us / frames / 1000, r11_lamps_placed(), g_nslamp);
 			us = 0; frames = drawn = 0;
 		}
 	}

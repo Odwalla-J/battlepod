@@ -206,6 +206,7 @@ static struct {
 	int spl_max, spl_n, spl_slot[4];	/* [d3d11] searchlight_shadow_count (1-4); this frame's casting searchlights: their places among the lights */
 	float spl_rows[4][16], spl_w[4][3], spl_range[4];	/* each one's view -> its map, place in the world, range */
 	int pnt_on, pnt_max, pnt_size, pnt_n, pnt_slot[4];	/* [d3d11] point_shadows (2: red), point_shadow_count, point_shadow_size; this frame's casting point lights */
+	int pnt_allfaces;		/* research (r11 pntallfaces 1): every shape into all six faces, as before the face test */
 	float pnt_rows[4][6][16], pnt_w[4][3], pnt_reach[4];	/* each one's view -> its cube's faces, place in the world, reach + 30 m */
 	ID3D11Texture2D *pnt_tex; ID3D11DepthStencilView *pnt_dsv[24]; ID3D11ShaderResourceView *pnt_srv; ID3D11Buffer *pnt_vb;	/* six slices per light */
 	int lookup_shadows;		/* [d3d11] lookup_shadows: the look-up sun's baked shadows (2 objects and the ground, 1 objects, 0 none, 3 as 2 with the ground's red) */
@@ -2099,6 +2100,17 @@ static void r11_set_viewport(void *dev7, LPD3DVIEWPORT7 vp)
 {
 	if (r11r_state(dev7, 3, 0, 0, vp)) return;
 	if (!r11_mine(dev7) || !vp) return;
+	if (memcmp(&R.vp, vp, 16)) {	/* research: the main device's viewports (the pod's MFD target view, 9 Dec 2026) */
+		static struct { DWORD x, y, w, h; } seen[16];
+		static int nseen;
+		int i;
+		for (i = 0; i < nseen && (seen[i].x != vp->dwX || seen[i].y != vp->dwY || seen[i].w != vp->dwWidth || seen[i].h != vp->dwHeight); i++) ;
+		if (i == nseen && nseen < 16) {
+			seen[nseen].x = vp->dwX; seen[nseen].y = vp->dwY; seen[nseen].w = vp->dwWidth; seen[nseen].h = vp->dwHeight; nseen++;
+			say("d3d11: viewport %lu,%lu %lux%lu (z %.2f-%.2f) set from %08lX", vp->dwX, vp->dwY, vp->dwWidth, vp->dwHeight,
+			    vp->dvMinZ, vp->dvMaxZ, (unsigned long)(DWORD)__builtin_return_address(1));
+		}
+	}
 	R.vp = *vp;
 }
 
@@ -2121,7 +2133,9 @@ static void r11_clear(void *dev7, DWORD n, LPD3DRECT rects, DWORD flags, D3DCOLO
 	float c[4];
 	if (r11r_is(dev7)) { r11r_clear(n, rects, flags, color); return; }
 	fb_clear(dev7, flags, color);	/* (a flipbook frame begun) */
-	if ((flags & D3DCLEAR_ZBUFFER) && !r11_mine(dev7) && cfg_int("probe", "radar", 0) == 2) {	/* PROBE: the flipbook's frames */
+	static int probe_radar = -1;		/* (read once: each Clear of the radar's and MFDs' read shim.ini from disk) */
+	if (probe_radar < 0) probe_radar = cfg_int("probe", "radar", 0);
+	if ((flags & D3DCLEAR_ZBUFFER) && !r11_mine(dev7) && probe_radar == 2) {	/* PROBE: the flipbook's frames */
 		static int nc;
 		if (nc++ < 40) say("probe: device %p Clear flags %lX %lu rect(s) [%ld,%ld-%ld,%ld] colour %08lX", dev7, (unsigned long)flags, (unsigned long)n,
 				   n && rects ? rects[0].x1 : -1, n && rects ? rects[0].y1 : -1, n && rects ? rects[0].x2 : -1, n && rects ? rects[0].y2 : -1, (unsigned long)color);
@@ -2445,6 +2459,15 @@ static int r11_gsurf_is(LPDIRECTDRAWSURFACE7 s)
 	return 0;
 }
 
+
+/* floor to an int, inline: MinGW's floorf switches the x87 rounding mode each call - per vertex in r11_th it was 4%
+ * of the game thread (9 Dec 2026 profile). Exact for |f| < 2^31 (grid cells of world metres). */
+static inline int r11_ifloor(float f)
+{
+	int i = (int)f;
+	return i - (f < (float)i);
+}
+
 static void r11_fog_gather(const float *q, DWORD nv)
 {
 	const float *c, *P;
@@ -2470,7 +2493,7 @@ static void r11_fog_gather(const float *q, DWORD nv)
 		vy = (1 - (v[1] - Y0) / H * 2) / fy * z;
 		wx = c[0] * vx + c[1] * vy + c[2] * z + c[3];
 		wz = c[8] * vx + c[9] * vy + c[10] * z + c[11];
-		ix = (int)floorf((wx - g_fg_x0) / FG_CELL); iz = (int)floorf((wz - g_fg_z0) / FG_CELL);
+		ix = r11_ifloor((wx - g_fg_x0) / FG_CELL); iz = r11_ifloor((wz - g_fg_z0) / FG_CELL);
 		if (ix < 0 || iz < 0 || ix >= FG_N || iz >= FG_N) continue;
 		g_fg_s[iz * FG_N + ix] += f - (R.fog_a + R.fog_b * z);
 		g_fg_w[iz * FG_N + ix] += 1;
@@ -2814,6 +2837,7 @@ static void r11_bigwatch(D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv,
 
 static void r11_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWORD nv, const WORD *ix, DWORD ni)
 {
+	if (g_tv_pass) return;		/* the target view's draws: Direct3D 7's alone (g_tv_pass) */
 	D3D11_PRIMITIVE_TOPOLOGY topo;
 	int base, first = 0, glow = 0;
 	DWORD sh_fan_n = 0;
@@ -3014,7 +3038,7 @@ static void r11_sun_scan(void)
 	if (R.sun_obj) { R.sun_obj = NULL; R.sun_scanning = 0; }	/* gone (a mech's shadow light, the mech dead): look again */
 	if (!R.sun_scanning) { R.sun_scanning = 1; R.sun_scan = (char *)0x10000; R.sun_obj = NULL; }
 	if (!R.sun_scan) return;
-	while (done < (24u << 20) && (ULONG_PTR)R.sun_scan < 0x7FFF0000 && VirtualQuery(R.sun_scan, &mi, sizeof mi) == sizeof mi) {
+	while (done < (24u << 20) && (ULONG_PTR)R.sun_scan < mem_top() && VirtualQuery(R.sun_scan, &mi, sizeof mi) == sizeof mi) {
 		if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
 			static DWORD buf[16384];		/* read by copies: a region may go while we look */
 			char *p = mi.BaseAddress, *end = p + mi.RegionSize;
@@ -3038,7 +3062,7 @@ static void r11_sun_scan(void)
 		}
 		R.sun_scan = (char *)mi.BaseAddress + mi.RegionSize;
 	}
-	if ((ULONG_PTR)R.sun_scan >= 0x7FFF0000 || done == 0) {
+	if ((ULONG_PTR)R.sun_scan >= mem_top() || done == 0) {
 		say("d3d11: no sun found - no sun shadows this mission");
 		R.sun_scan = NULL;
 	}
@@ -3102,6 +3126,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "lookupshadows")) R.lookup_shadows = (int)v;
 	else if (!strcmp(name, "splshadows")) R.spl_on = (int)v;
 	else if (!strcmp(name, "pntshadows")) R.pnt_on = (int)v;
+	else if (!strcmp(name, "pntallfaces")) R.pnt_allfaces = (int)v;	/* research: every shape into all six faces (the face test off) */
 	else if (!strcmp(name, "lamps")) g_lamps_on = v != 0;	/* street lamps (r11lamps.c) */
 	else if (!strcmp(name, "lampsdraw")) g_lamps_inject = v != 0;
 	else if (!strcmp(name, "splfake")) g_r11_splfake = (int)v;
@@ -3302,7 +3327,7 @@ static int r11_mlr_shadow(const float *rows, const float *frows)
 		if (!r11_main_view_shape(M, g_mlr_keep[i].clipper, c)) continue;
 		for (j = 0; j < g_mlr_nshapes && g_mlr_shapes[j].shape != g_mlr_keep[i].shape; j++) ;
 		if (j < g_mlr_nshapes) continue;
-		g_mlr_fresh = 1;
+		mlr_fresh_begin();
 		if (mlr_keep_ok(g_mlr_keep[i].shape)) {
 			n = r11_mlr_shadow_shape2(g_mlr_keep[i].shape, M, c, nearm ? rows : NULL, NULL, out, n, max, to_far ? frows : NULL, out2, to_far ? &n2 : NULL);
 			kept++;
@@ -3607,11 +3632,26 @@ static void r11_shadow_pass(float *cp)
  * 90 degrees (PNT_T) so their filtering meets; near 1 m, far the light's reach. Shapes within 6 m of the light
  * are left out (a muzzle flash is inside its 'Mech), and those beyond its reach + 30 m. */
 #define PNT_T 0.95f
+static const float PNT_X[6][3] = { { 0, 0, -1 }, { 0, 0, 1 }, { 1, 0, 0 }, { 1, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 } };
+static const float PNT_Y[6][3] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 }, { 0, 1, 0 }, { 0, 1, 0 } };
+static const float PNT_Z[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+
+/* Whether a sphere (its centre d from the light, in view space; radius r) reaches into face f's frustum: inside
+ * all four side planes (|T x| <= z, |T y| <= z), a plane's normal (z -+ T x) / sqrt(1 + T^2). Most shapes fall in
+ * one or two of a light's six faces; writing each into all six cost ~2.8 ms a frame with lights about. */
+static int r11_pnt_face_hit(const float *d, float r, int f)
+{
+	const float *X = PNT_X[f], *Y = PNT_Y[f], *Z = PNT_Z[f];
+	float z = Z[0] * d[0] + Z[1] * d[1] + Z[2] * d[2];
+	float x = PNT_T * (X[0] * d[0] + X[1] * d[1] + X[2] * d[2]);
+	float y = PNT_T * (Y[0] * d[0] + Y[1] * d[1] + Y[2] * d[2]);
+	float m = -r * 1.3793f;		/* sqrt(1 + 0.95^2) */
+	return z - x >= m && z + x >= m && z - y >= m && z + y >= m;
+}
+
 static void r11_pnt_face(const float *P, float out, int f, float *S)
 {
-	static const float X[6][3] = { { 0, 0, -1 }, { 0, 0, 1 }, { 1, 0, 0 }, { 1, 0, 0 }, { 1, 0, 0 }, { -1, 0, 0 } };
-	static const float Y[6][3] = { { 0, 1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 }, { 0, 1, 0 }, { 0, 1, 0 } };
-	static const float Z[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+	const float (*X)[3] = PNT_X, (*Y)[3] = PNT_Y, (*Z)[3] = PNT_Z;
 	float nr = 1.0f, fa = out / (out - nr), fb = -nr * out / (out - nr);
 	int k;
 	for (k = 0; k < 3; k++) {
@@ -3675,7 +3715,7 @@ static int r11_pnt_pass(void)
 	ID3D11ShaderResourceView *nul = NULL;
 	struct r11_sout o[24], use[24];
 	UINT seg, stride = 16, off = 0, n = 0;
-	int i, j, h, k, idx[24], nf, skipped = 0, drawn = 0;
+	int i, j, h, k, idx[24], nf, skipped = 0, drawn = 0, facesk = 0;
 	static DWORD told;
 	if (!R.pnt_on || R.pnt_n <= 0 || !R.pnt_srv || !R.pnt_vb || !g_mlr_nshapes || !(c = r11_view())) return 0;
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.pnt_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
@@ -3695,7 +3735,15 @@ static int r11_pnt_pass(void)
 			if (dd < 36.0f) { skipped++; continue; }	/* its own 'Mech (a muzzle flash), its lamp */
 			if (!bs) { br = r11_shape_sphere(g_mlr_shapes[i].shape, M, bw); bs = 1; }
 			if (br <= 0 || r11_sphere_gap(bw, br, R.pnt_w[j]) > R.pnt_reach[j] - 30.0f) continue;	/* beyond its reach (unknown size: left out) */
-			for (h = 0; h < 6; h++) { idx[nu] = j * 6 + h; use[nu++] = o[j * 6 + h]; }
+			{	/* the faces it reaches into (r11_pnt_face_hit): its centre's offset from the light, in view space */
+				float w0 = bw[0] - R.pnt_w[j][0], w1 = bw[1] - R.pnt_w[j][1], w2 = bw[2] - R.pnt_w[j][2], d[3];
+				d[0] = w0 * c[0] + w1 * c[4] + w2 * c[8];
+				d[1] = w0 * c[1] + w1 * c[5] + w2 * c[9];
+				d[2] = w0 * c[2] + w1 * c[6] + w2 * c[10];
+				for (h = 0; h < 6; h++)
+					if (!R.pnt_allfaces && !r11_pnt_face_hit(d, br, h)) facesk++;
+					else { idx[nu] = j * 6 + h; use[nu++] = o[j * 6 + h]; }
+			}
 		}
 		if (!nu || !r11_main_view_shape(M, g_mlr_shapes[i].clipper, c)) continue;
 		drawn++;
@@ -3706,7 +3754,7 @@ static int r11_pnt_pass(void)
 	for (j = 0; j < nf; j++) n += o[j].n;
 	if (GetTickCount() - told > 10000) {
 		told = GetTickCount();
-		say("mlr: point light shadows: %d cubes, %u triangles from %d shapes, %d of their own left out", R.pnt_n, n / 3, drawn, skipped);
+		say("mlr: point light shadows: %d cubes, %u triangles from %d shapes, %d of their own left out, %d shape-faces culled", R.pnt_n, n / 3, drawn, skipped, facesk);
 		for (j = 0; j < R.pnt_n; j++) {
 			float dx = R.pnt_w[j][0] - c[3], dy = R.pnt_w[j][1] - c[7], dz = R.pnt_w[j][2] - c[11];
 			say("mlr:   cube %d: light %d, %.1f m from the camera, reach %.0f m", j, R.pnt_slot[j], sqrtf(dx * dx + dy * dy + dz * dz), R.pnt_reach[j] - 30.0f);
@@ -4161,7 +4209,7 @@ static struct { int x, z, used; float n[3]; } g_th[R11_TH];
 
 static float *r11_th(float wx, float wz, int add)
 {
-	int x = (int)floorf(wx * 4.0f + 0.5f), z = (int)floorf(wz * 4.0f + 0.5f), k;
+	int x = r11_ifloor(wx * 4.0f + 0.5f), z = r11_ifloor(wz * 4.0f + 0.5f), k;
 	unsigned h = ((unsigned)x * 73856093u ^ (unsigned)z * 19349663u) & (R11_TH - 1);
 	for (k = 0; k < 32; k++, h = (h + 1) & (R11_TH - 1)) {
 		if (g_th[h].used && g_th[h].x == x && g_th[h].z == z) return g_th[h].n;
@@ -4795,7 +4843,12 @@ static int r11_present(struct dev *d)
 		cp[8] = R.ao_radius; cp[9] = R.ao_strength; cp[10] = R.ssao ? 1.0f : 0.0f; cp[11] = R.sharpen;
 		cp[19] = 0;
 		cp[12] = (float)(R.frame & 255);
-		cp[13] = (float)(g_r11_dbg >= 0 ? g_r11_dbg : cfg_int("d3d11", "ssao_debug", 0));
+		{	/* ([d3d11] ssao_debug read once a second, not each frame: two reads of shim.ini from disk a call - with the
+			 * other per-frame reads they were ~1% of the game thread, 9 Dec 2026 profile) */
+			static int ssao_dbg; static unsigned at = ~0u;
+			if (R.frame / 60 != at) { at = R.frame / 60; ssao_dbg = cfg_int("d3d11", "ssao_debug", 0); }
+			cp[13] = (float)(g_r11_dbg >= 0 ? g_r11_dbg : ssao_dbg);
+		}
 		memcpy(cp + 40, R.lt, sizeof R.lt);	/* MLR's ambient and sun colours (r11_mlr_consts), for the shadows on lit objects */
 		cp[43] = R.lt_ok && R.shadow_relight ? 1.0f : 0.0f;
 		cp[14] = R.bloom;
@@ -4988,7 +5041,17 @@ static int r11_present(struct dev *d)
 			say("d3d11: world draw parts per frame: tex scan %.2f ms, normals pre-pass %.2f, main loop %.2f; %.1f calls a frame",
 			    R.tw[0] / R.t_frames / 1000, R.tw[1] / R.t_frames / 1000, R.tw[2] / R.t_frames / 1000, (double)R.t_calls / R.t_frames);
 			memset(R.tw, 0, sizeof R.tw); R.t_calls = 0;
-			say("d3d11: memory checks per frame: %u, of them system calls %u", g_mlr_nread / R.t_frames, g_mlr_nvq / R.t_frames);
+			say("d3d11: memory checks per frame: %u, of them system calls %u (kept shapes' %u, refused %u; up to %u regions a frame)",
+			    g_mlr_nread / R.t_frames, g_mlr_nvq / R.t_frames, g_mlr_nvqf / R.t_frames, g_mlr_nvqno / R.t_frames, g_mlr_nokmax);
+			{ int q; for (q = 0; q < 16 && g_mlr_noc[q].from; q++) {
+				if (g_mlr_noc[q].n > R.t_frames) {
+					HMODULE mod = NULL;
+					GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)g_mlr_noc[q].from, &mod);
+					say("d3d11:   refused from %08lX (as linked; %u a frame), e.g. %p", (unsigned long)((char *)g_mlr_noc[q].from - (char *)mod + 0x67500000),
+					    g_mlr_noc[q].n / R.t_frames, g_mlr_noc[q].p);
+				}
+				g_mlr_noc[q].n = 0; } }
+			g_mlr_nvqf = g_mlr_nvqno = g_mlr_nokmax = 0;
 			g_mlr_nread = g_mlr_nvq = 0;
 			say("d3d11: our CPU per frame: world %.2f ms, shadow map %.2f (far %.2f), G-buffer %.2f, grass map %.2f, grass %.2f",
 			    R.t_us[0] / R.t_frames / 1000, R.t_us[1] / R.t_frames / 1000, R.t_far_us / R.t_frames / 1000, R.t_us[2] / R.t_frames / 1000,
@@ -5090,7 +5153,7 @@ static int r11_present(struct dev *d)
 		int found = 0;
 		snprintf(path, sizeof path, "%sd3d11-objects.txt", g_dir);
 		f = fopen(path, "a");
-		while (f && (ULONG_PTR)a < 0x7FFF0000 && VirtualQuery(a, &mi, sizeof mi) == sizeof mi) {
+		while (f && (ULONG_PTR)a < mem_top() && VirtualQuery(a, &mi, sizeof mi) == sizeof mi) {
 			if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
 				DWORD *p = (DWORD *)mi.BaseAddress, *e = (DWORD *)((char *)mi.BaseAddress + mi.RegionSize);
 				for (; p + 64 <= e && found < 40; p++) {
@@ -5197,7 +5260,7 @@ static int r11_snapshot(struct dev *d)
 /* Whether the Direct3D 7 device should draw too. */
 static int r11_d3d7_draws(void *dev7)
 {
-	return !r11_mine(dev7) || R.d3d7_draws;
+	return !r11_mine(dev7) || R.d3d7_draws || g_tv_pass;	/* (the pod's MFD target view: the game's own picture, see g_tv_pass) */
 }
 
 /* ------------------------------------------------ the shapes captured (the control port's "mlrcap")

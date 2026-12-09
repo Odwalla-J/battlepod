@@ -18,6 +18,13 @@
 #define MLR_SHAPES 2048
 #define MLR_TERRAIN2_VT MW4VT_MidLevelRenderer_MLR_Terrain2	/* MLR_Terrain2: the ground's patches */
 
+/* The pod's MFD target view (Adept::VideoRenderer::vf04): the target camera renders first, into the frame's
+ * corner, which the game copies (BltFast, 0,10-120,112) to a 128x128 surface for the MFD. With [d3d11]
+ * d3d7_draws=0 Direct3D 7 drew nothing, so the MFD's target picture was empty in Ultimate. While this is set
+ * (from the call before the target camera's render to Pod::TargetViewCopy, ddraw.c tv_hooks) Direct3D 7 draws
+ * the game's own picture and ours takes none of it. */
+static volatile int g_tv_pass;
+
 struct mlr_shape { void *shape; float m[12]; void *clipper; };
 static struct mlr_shape g_mlr_shapes[MLR_SHAPES];
 static int g_mlr_nshapes, g_mlr_on;
@@ -25,39 +32,107 @@ static BYTE *g_mlr_tramp;			/* DrawShape's first 6 bytes, then a jump back */
 
 /* Readable memory, by VirtualQuery; the regions found this frame are kept
  * (and forgotten at its end), so the hundreds of checks a frame cost a few
- * system calls. */
-static struct { const char *lo, *hi; } g_mlr_ok[64];
-static int g_mlr_nok, g_mlr_last;		/* the region that answered last: nearly every check is in it */
-static unsigned g_mlr_nread, g_mlr_nvq;		/* (counted, for the log) */
+ * system calls. (A VirtualQuery is several microseconds under WOW64: in the
+ * 9 Dec 2026 profile of BigCity at night they were 23% of the game thread's
+ * time - ~600 a frame, up to 2,300 - mostly kept shapes asked afresh for every
+ * array they read. 256 regions now, replaced in turn, and see g_mlr_fresh.) */
+#define MLR_OK_N 256
+static struct { const char *lo, *hi; } g_mlr_ok[MLR_OK_N];
+static int g_mlr_nok, g_mlr_last, g_mlr_next;	/* the region that answered last: nearly every check is in it; the next to replace */
+static unsigned g_mlr_nread, g_mlr_nvq, g_mlr_nvqf, g_mlr_nvqno, g_mlr_nokmax;	/* (counted, for the log: all, kept shapes', refused; most regions in a frame) */
 static int g_mlr_fresh;				/* asked afresh, not from the frame's regions: shapes kept from earlier
 						 * frames, whose memory the game may have freed since a region was found
-						 * this frame (a stale region let the shadow map read freed memory: Tline) */
+						 * this frame (a stale region let the shadow map read freed memory: Tline).
+						 * Afresh means at the start of each such shape's read (mlr_fresh_begin):
+						 * the regions found while reading that one shape are kept till the next -
+						 * no game code runs in between, so none can be freed meanwhile. */
+static struct { const char *lo, *hi; } g_mlr_okf[16];
+static int g_mlr_nokf;
+/* Regions found unreadable this frame (free, reserved, no access): checks inside them refused at once. Most
+ * refusals came again and again from the same few places - MLR "primitives" that are not pointers (0xFF00BB00,
+ * colours) in some shapes' lists, ~450 system calls a frame (9 Dec 2026). Refusing from here errs safe: memory
+ * committed there since is only left out for the rest of the frame. */
+static struct { const char *lo, *hi; } g_mlr_no[32];
+static int g_mlr_nno, g_mlr_nextno;
+
+/* A kept shape's read begins: its memory asked afresh, once a region. */
+static void mlr_fresh_begin(void)
+{
+	g_mlr_fresh = 1;
+	g_mlr_nokf = 0;
+}
 
 /* The regions found readable this frame, forgotten: at a frame's end the game may have freed what it drew
  * (a destroyed object, a level swapped) - BigCity: the shadow map read a primitive freed since. */
 static void mlr_regions_forget(void)
 {
+	if ((unsigned)g_mlr_nok > g_mlr_nokmax) g_mlr_nokmax = g_mlr_nok;
 	g_mlr_nok = 0;
+	g_mlr_nno = g_mlr_nextno = 0;
 	g_mlr_last = 0;
+	g_mlr_next = 0;
 }
 
-static int mlr_readable(const void *p, size_t n)
+/* The top of the game's address space: 2 GB, or nearly 4 GB once MW4.exe is large-address-aware (Ultimate's
+ * copy is) - memory scans stopped at 2 GB would miss what the game keeps above it. */
+static ULONG_PTR mem_top(void)
+{
+	static ULONG_PTR top;
+	if (!top) {
+		SYSTEM_INFO si;
+		GetSystemInfo(&si);
+		top = (ULONG_PTR)si.lpMaximumApplicationAddress;
+	}
+	return top;
+}
+
+static struct { void *from; const void *p; unsigned n; } g_mlr_noc[16];	/* research: who asks about unreadable memory */
+static void mlr_refused(void *from, const void *p)
+{
+	int i;
+	g_mlr_nvqno++;
+	for (i = 0; i < 16 && g_mlr_noc[i].from && g_mlr_noc[i].from != from; i++) ;
+	if (i < 16) { g_mlr_noc[i].from = from; g_mlr_noc[i].p = p; g_mlr_noc[i].n++; }
+}
+
+__attribute__((noinline)) static int mlr_readable(const void *p, size_t n)
 {
 	MEMORY_BASIC_INFORMATION mi;
 	const char *a = p, *e = a + n;
 	int i;
 	if (!p || (ULONG_PTR)p < 0x10000 || e < a) return 0;
 	g_mlr_nread++;
-	if (g_mlr_fresh) goto ask;
+	if (g_mlr_fresh) {
+		for (i = 0; i < g_mlr_nokf; i++)
+			if (a >= g_mlr_okf[i].lo && e <= g_mlr_okf[i].hi) return 1;
+		goto ask;
+	}
 	if (g_mlr_last < g_mlr_nok && a >= g_mlr_ok[g_mlr_last].lo && e <= g_mlr_ok[g_mlr_last].hi) return 1;
 	for (i = 0; i < g_mlr_nok; i++)
 		if (a >= g_mlr_ok[i].lo && e <= g_mlr_ok[i].hi) { g_mlr_last = i; return 1; }
 ask:
+	for (i = 0; i < g_mlr_nno; i++)
+		if (a >= g_mlr_no[i].lo && a < g_mlr_no[i].hi) return 0;
 	g_mlr_nvq++;
-	if (VirtualQuery(p, &mi, sizeof mi) != sizeof mi || mi.State != MEM_COMMIT) return 0;
-	if (!(mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_READ)) || (mi.Protect & PAGE_GUARD)) return 0;
-	if (e > (const char *)mi.BaseAddress + mi.RegionSize) return 0;
-	i = g_mlr_nok < 64 ? g_mlr_nok++ : (int)(((ULONG_PTR)a >> 12) & 63);
+	if (g_mlr_fresh) g_mlr_nvqf++;
+	if (VirtualQuery(p, &mi, sizeof mi) != sizeof mi) { mlr_refused(__builtin_return_address(0), p); return 0; }
+	if (mi.State != MEM_COMMIT || !(mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_READ))
+	    || (mi.Protect & PAGE_GUARD)) {
+		i = g_mlr_nno < 32 ? g_mlr_nno++ : (g_mlr_nextno = (g_mlr_nextno + 1) % 32);
+		g_mlr_no[i].lo = mi.BaseAddress;
+		g_mlr_no[i].hi = (const char *)mi.BaseAddress + mi.RegionSize;
+		mlr_refused(__builtin_return_address(0), p);
+		return 0;
+	}
+	if (e > (const char *)mi.BaseAddress + mi.RegionSize) { mlr_refused(__builtin_return_address(0), p); return 0; }
+	if (g_mlr_fresh) {			/* (this shape's regions only: see g_mlr_fresh) */
+		i = g_mlr_nokf < 16 ? g_mlr_nokf++ : (int)(((ULONG_PTR)a >> 12) & 15);
+		g_mlr_okf[i].lo = mi.BaseAddress;
+		g_mlr_okf[i].hi = (const char *)mi.BaseAddress + mi.RegionSize;
+		return 1;
+	}
+	if (g_mlr_nok < MLR_OK_N) i = g_mlr_nok++;
+	else { i = g_mlr_next; g_mlr_next = (g_mlr_next + 1) % MLR_OK_N; }
 	g_mlr_ok[i].lo = mi.BaseAddress;
 	g_mlr_ok[i].hi = (const char *)mi.BaseAddress + mi.RegionSize;
 	g_mlr_last = i;
@@ -547,7 +622,7 @@ static void mlr_tex_scan(void)
 	static DWORD buf[16384];
 	MEMORY_BASIC_INFORMATION mi;
 	size_t budget = 8u << 20;
-	while (g_mlr_tscan && budget && (ULONG_PTR)g_mlr_tscan < 0x7FFF0000 && VirtualQuery(g_mlr_tscan, &mi, sizeof mi) == sizeof mi) {
+	while (g_mlr_tscan && budget && (ULONG_PTR)g_mlr_tscan < mem_top() && VirtualQuery(g_mlr_tscan, &mi, sizeof mi) == sizeof mi) {
 		char *end = (char *)mi.BaseAddress + mi.RegionSize;
 		if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD)) {
 			char *p = (char *)(((ULONG_PTR)g_mlr_tscan + 3) & ~(ULONG_PTR)3);
@@ -568,7 +643,7 @@ static void mlr_tex_scan(void)
 		}
 		g_mlr_tscan = end;
 	}
-	if (g_mlr_tscan && (ULONG_PTR)g_mlr_tscan >= 0x7FFF0000) {
+	if (g_mlr_tscan && (ULONG_PTR)g_mlr_tscan >= mem_top()) {
 		say("mlr: %d MLR textures found (no pool)", g_nmlr_tex);
 		g_mlr_tscan = NULL;
 	}
