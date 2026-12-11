@@ -23,6 +23,7 @@ ddraw.dll); by default the folder this file is in if MW4.exe is there, else
 ../firestorm-run/MW4 beside the repository.
 """
 import argparse
+import collections
 import ctypes
 import json
 import os
@@ -866,61 +867,310 @@ class Launcher:
         except OSError as e:
             raise ValueError("cannot reach the console's launcher at %s (%s)" % (addr, getattr(e, "reason", e)))
 
-    def bay_start(self):
-        """The Mech Bay served to the network for phones (make_bay_handler)."""
+    # ---- the Mech Bay for phones (make_bay_handler): its own server on the network,
+    # run and set from the Pilots menu's Mech Bay server tab.
+    def bay_settings(self):
+        """[launcher] mechbay (0: off), mechbay_port, mechbay_public (the firewall rule on public networks too)."""
+        ini = self.ini("launcher.ini")
         try:
-            port = int(self.ini("launcher.ini").get("launcher", "mechbay_port", str(MECHBAY_PORT)) or 0)
+            port = int(ini.get("launcher", "mechbay_port", str(MECHBAY_PORT)) or 0)
         except ValueError:
             port = MECHBAY_PORT
-        self.bay_port = 0
-        if not port:
+        on = ini.get("launcher", "mechbay", "1") != "0" and port > 0    # (mechbay_port=0 was the old off)
+        return {"enabled": on, "port": port if 0 < port < 65536 else MECHBAY_PORT,
+                "public": ini.get("launcher", "mechbay_public", "0") == "1",
+                "hotspot": ini.get("launcher", "mechbay_hotspot", "0") == "1"}
+
+    def _bay_init(self):
+        if not hasattr(self, "bay_log"):
+            self.bay_log = collections.deque(maxlen=150)    # (time, ip, method, path, code)
+            self.bay_clients = {}                           # ip -> {first, last, hits, agent}
+            self.bay_lock = threading.Lock()
+
+    def bay_start(self):
+        """The Mech Bay served to the network for phones (make_bay_handler)."""
+        self._bay_init()
+        self.bay_srv, self.bay_port, self.bay_error, self.bay_since = None, 0, "", 0
+        s = self.bay_settings()
+        if not s["enabled"]:
+            print("Mech Bay for phones: off", flush=True)
             return
         try:
-            srv = Server(("0.0.0.0", port), make_bay_handler(self))
+            srv = Server(("0.0.0.0", s["port"]), make_bay_handler(self))
         except OSError as e:
-            print("Mech Bay for phones: port %d not free (%s)" % (port, e), flush=True)
+            self.bay_error = "port %d is taken by another program (%s)" % (s["port"], e.strerror or e)
+            print("Mech Bay for phones: port %d not free (%s)" % (s["port"], e), flush=True)
             return
         threading.Thread(target=srv.serve_forever, daemon=True).start()
-        self.bay_port = port
+        self.bay_srv, self.bay_port, self.bay_since = srv, s["port"], time.time()
         print("Mech Bay for phones: %s" % ", ".join(self.bay_urls()), flush=True)
+
+    def bay_stop(self):
+        srv, self.bay_srv, self.bay_port = getattr(self, "bay_srv", None), None, 0
+        if srv:
+            srv.shutdown()
+            srv.server_close()
+            print("Mech Bay for phones: stopped", flush=True)
+
+    def bay_save(self, b):
+        """The tab's settings saved, and the server restarted with them."""
+        port = int(b.get("port") or 0)
+        if not 1024 <= port <= 65535:
+            raise ValueError("the port is a number from 1024 to 65535")
+        if port in (POD_PORT, podagent.AGENT_PORT):
+            raise ValueError("port %d is the pods' own" % port)
+        ini = self.ini("launcher.ini")
+        ini.set("launcher", "mechbay", "1" if b.get("enabled") else "0")
+        ini.set("launcher", "mechbay_port", str(port))
+        ini.set("launcher", "mechbay_public", "1" if b.get("public") else "0")
+        if "hotspot" in b:
+            ini.set("launcher", "mechbay_hotspot", "1" if b.get("hotspot") else "0")
+        ini.save()
+        self.bay_stop()
+        self.bay_start()
+
+    def bay_addresses(self):
+        """This PC's network addresses a phone could use: not loopback, not self-assigned (169.254)."""
+        return [a for a in local_addresses() if not a.startswith(("127.", "169.254."))]
 
     def bay_urls(self):
         """Where a phone on the network finds the Mech Bay."""
         port = getattr(self, "bay_port", 0)
         if not port:
             return []
-        return ["http://%s:%d/mechbay/" % (a, port) for a in local_addresses() if not a.startswith("127.")]
+        return ["http://%s:%d/mechbay/" % (a, port) for a in self.bay_addresses()]
 
-    def bay_firewall(self):
-        """Whether Windows Firewall lets phones in to the bay's port: True, False, or None (unknown)."""
-        port = getattr(self, "bay_port", 0)
-        if not port:
+    def bay_seen(self, ip, method, path, code, agent):
+        """A request from the network, for the tab's activity list."""
+        now = time.time()
+        with self.bay_lock:
+            c = self.bay_clients.setdefault(ip, {"first": now, "hits": 0})
+            c.update(last=now, hits=c["hits"] + 1, agent=agent[:200] or c.get("agent", ""))
+            if not path.startswith(("/mechbay/models/", "/mechbay/livery", "/mechbay/vendor/", "/game/")):
+                self.bay_log.append((now, ip, method, path, code))
+
+    def bay_networks(self):
+        """The PC's connected networks and whether Windows calls each Private or Public."""
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                "Get-NetConnectionProfile | ForEach-Object { '{0}|{1}|{2}' -f "
+                                "$_.InterfaceAlias, $_.Name, $_.NetworkCategory }"],
+                               capture_output=True, text=True, timeout=15, creationflags=0x08000000)
+        except (OSError, subprocess.SubprocessError):
             return None
+        out = []
+        for line in r.stdout.splitlines():
+            p = line.strip().split("|")
+            if len(p) == 3:
+                out.append({"adapter": p[0], "name": p[1], "category": p[2]})
+        return out
+
+    def bay_firewall_rule(self):
+        """The bay's Windows Firewall rule: {port, profiles, enabled} or None when there is none."""
         try:
             r = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", "name=" + BAY_RULE, "verbose"],
                                capture_output=True, text=True, timeout=10, creationflags=0x08000000)
         except (OSError, subprocess.SubprocessError):
-            return None
+            return {"unknown": True}
         if r.returncode:
-            return False                        # (no such rule)
-        return bool(re.search(r"LocalPort:\s*%d\b" % port, r.stdout)) and "Allow" in r.stdout
+            return None
+        rule = {"ports": set(), "profiles": set(), "enabled": False}
+        for block in r.stdout.split("Rule Name:")[1:]:          # (several rules may share the name)
+            if not re.search(r"Action:\s*Allow", block) or not re.search(r"Enabled:\s*Yes", block):
+                continue
+            rule["enabled"] = True
+            m = re.search(r"LocalPort:\s*(\S+)", block)
+            if m:
+                rule["ports"] |= set(m.group(1).split(","))
+            m = re.search(r"Profiles:\s*(\S+)", block)
+            if m:
+                rule["profiles"] |= {x.lower() for x in m.group(1).split(",")}
+        return {"ports": sorted(rule["ports"]), "profiles": sorted(rule["profiles"]), "enabled": rule["enabled"]}
 
-    def bay_firewall_allow(self):
-        """The rule for the bay's port added, by netsh run as administrator: Windows asks first (UAC).
-        Inbound TCP on that port alone, private networks only."""
+    def bay_firewall(self, networks=None):
+        """Whether Windows Firewall lets phones in to the bay's port: True, False, or None (unknown)."""
         port = getattr(self, "bay_port", 0)
         if not port:
-            return {"error": "the Mech Bay is not served to the network ([launcher] mechbay_port)"}
-        args = ('advfirewall firewall add rule name="%s" dir=in action=allow protocol=TCP localport=%d profile=private'
-                % (BAY_RULE, port))
-        rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", "netsh", args, None, 0)
-        if rc <= 32:
-            return {"error": "Windows did not run it (%s)" % ("declined" if rc == 5 else "error %d" % rc)}
-        for _ in range(20):                     # the prompt answered, the rule there
-            time.sleep(0.5)
-            if self.bay_firewall():
-                return {"ok": True}
-        return {"error": "no rule yet: was the Windows prompt declined?"}
+            return None
+        rule = self.bay_firewall_rule()
+        if rule is None:
+            return False
+        if rule.get("unknown"):
+            return None
+        if not rule["enabled"] or str(port) not in rule["ports"] and "any" not in [p.lower() for p in rule["ports"]]:
+            return False
+        if {"all", "any"} & set(rule["profiles"]):
+            return True
+        cats = {n["category"].lower() for n in (networks if networks is not None else self.bay_networks() or [])}
+        return not cats or bool(cats & set(rule["profiles"]))
+
+    def _elevated(self, lines, what):
+        """Commands run as administrator (Windows asks first, UAC); False if permission was not given."""
+        ok = self.path("profiles", "bay-admin.ok")
+        try:
+            os.remove(ok)
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(ok), exist_ok=True)
+        cmd = os.path.join(os.environ.get("TEMP", HERE), "battletech-%s.cmd" % what)
+        with open(cmd, "w", encoding="mbcs", newline="\r\n") as f:
+            f.write("\n".join(["@echo off"] + lines + ['echo done> "%s"' % ok]) + "\n")
+        subprocess.run(["powershell", "-NoProfile", "-Command",
+                        "Start-Process -FilePath cmd.exe -ArgumentList '/c','\"%s\"' -Verb RunAs -Wait -WindowStyle Hidden"
+                        % cmd.replace("'", "''")], capture_output=True, timeout=120, creationflags=0x08000000)
+        return os.path.exists(ok)
+
+    def bay_firewall_allow(self):
+        """The bay's rule made anew for its port, as an administrator (Windows asks first, UAC).
+        Inbound TCP on that port alone; private networks, and public ones too if the tab says so."""
+        port = getattr(self, "bay_port", 0)
+        if not port:
+            return {"error": "the Mech Bay server is not running"}
+        prof = "private,public" if self.bay_settings()["public"] else "private"
+        if not self._elevated(['netsh advfirewall firewall delete rule name="%s" >nul 2>&1' % BAY_RULE,
+                               'netsh advfirewall firewall add rule name="%s" dir=in action=allow protocol=TCP '
+                               'localport=%d profile=%s' % (BAY_RULE, port, prof),
+                               # the hotspot's own network has no profile of its own (Windows counts it public):
+                               # its rule is for the hotspot's address alone, which exists only while it is on
+                               'netsh advfirewall firewall delete rule name="%s" >nul 2>&1' % BAY_HOTSPOT_RULE,
+                               'netsh advfirewall firewall add rule name="%s" dir=in action=allow protocol=TCP '
+                               'localport=%d localip=%s profile=any' % (BAY_HOTSPOT_RULE, port, HOTSPOT_ADDR)],
+                              "mechbay-firewall"):
+            return {"error": "Windows Firewall was not changed (the administrator's permission was not given)"}
+        return {"ok": bool(self.bay_firewall())}
+
+    def bay_hotspot(self, do="state", ssid=None, passphrase=None):
+        """Windows Mobile Hotspot (hotspot.ps1): this PC's own Wi-Fi network, for phones the building's
+        network keeps out. state/on/off/config -> {state, ssid, passphrase, count, max, clients, capability}."""
+        env = dict(os.environ)
+        env.pop("HS_SSID", None)
+        env.pop("HS_PASS", None)
+        if ssid:
+            env["HS_SSID"] = ssid
+        if passphrase:
+            env["HS_PASS"] = passphrase
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                os.path.join(HERE, "hotspot.ps1"), do],
+                               capture_output=True, text=True, timeout=60, env=env, creationflags=0x08000000)
+        except (OSError, subprocess.SubprocessError) as e:
+            return {"error": "could not ask Windows (%s)" % e}
+        try:
+            return json.loads(r.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"error": (r.stderr or r.stdout or "no answer from Windows").strip()[:300]}
+
+    def bay_hotspot_set(self, b):
+        """The tab's hotspot switch, name and password, and whether it comes on with the launcher."""
+        if "auto" in b:
+            ini = self.ini("launcher.ini")
+            ini.set("launcher", "mechbay_hotspot", "1" if b["auto"] else "0")
+            ini.save()
+        do = b.get("do")
+        if do in ("on", "off"):
+            out = self.bay_hotspot(do)
+            if do == "on" and out.get("result") == "Success":
+                print("Mech Bay hotspot: on (%s)" % out.get("ssid"), flush=True)
+        elif do == "config":
+            ssid, pw = (b.get("ssid") or "").strip(), b.get("passphrase") or ""
+            if not 1 <= len(ssid) <= 32 or not re.match(r"^[ -~]+$", ssid):
+                raise ValueError("the network name is 1 to 32 plain letters, digits and punctuation")
+            if not 8 <= len(pw) <= 63 or not re.match(r"^[ -~]+$", pw):
+                raise ValueError("the password is 8 to 63 plain letters, digits and punctuation")
+            out = self.bay_hotspot("config", ssid, pw)
+        else:
+            out = self.bay_hotspot()
+        if out.get("result") not in (None, "Success") and not out.get("error"):
+            out["error"] = HOTSPOT_ERRORS.get(out["result"], out["result"]) + (
+                ": " + out["message"] if out.get("message") else "")
+        return out
+
+    def bay_hotspot_rule(self):
+        """Whether the hotspot's firewall rule lets devices in on the bay's port."""
+        try:
+            r = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", "name=" + BAY_HOTSPOT_RULE, "verbose"],
+                               capture_output=True, text=True, timeout=10, creationflags=0x08000000)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode:
+            return False
+        port = getattr(self, "bay_port", 0)
+        return bool(re.search(r"LocalPort:\s*%d\b" % port, r.stdout)) and bool(re.search(r"Action:\s*Allow", r.stdout))
+
+    def bay_make_private(self, adapter):
+        """A network Windows calls Public marked Private (home or work), as an administrator."""
+        if not re.match(r"^[\w .*()#-]+$", adapter or ""):
+            return {"error": "no such network adapter"}
+        if not self._elevated(['powershell -NoProfile -Command "Set-NetConnectionProfile -InterfaceAlias \'%s\' '
+                               '-NetworkCategory Private"' % adapter], "mechbay-network"):
+            return {"error": "the network was not changed (the administrator's permission was not given)"}
+        return {"ok": True}
+
+    def bay_selftest(self):
+        """Each address asked for the bay's page, as a phone would. (From this PC, so it proves the server
+        answers there, not that the firewall or the Wi-Fi lets others in.)"""
+        import urllib.request
+        out = []
+        for u in self.bay_urls():
+            t = time.time()
+            try:
+                with urllib.request.urlopen(u, timeout=4) as r:
+                    out.append({"url": u, "ok": r.status == 200, "ms": int((time.time() - t) * 1000)})
+            except OSError as e:
+                out.append({"url": u, "ok": False, "error": str(getattr(e, "reason", e))})
+        return out
+
+    def bay_address_note(self, addrs):
+        """The addresses remembered between runs: when they change, links and QR codes people saved go stale."""
+        f = self.path("profiles", "mechbay-server.json")
+        try:
+            with open(f, encoding="utf-8") as fh:
+                rec = json.load(fh)
+        except (OSError, ValueError):
+            rec = {}
+        if addrs and sorted(addrs) != sorted(rec.get("addresses", [])):
+            if rec.get("addresses"):
+                rec["previous"], rec["changed"] = rec["addresses"], time.time()
+            rec["addresses"] = sorted(addrs)
+            try:
+                os.makedirs(os.path.dirname(f), exist_ok=True)
+                with open(f, "w", encoding="utf-8") as fh:
+                    json.dump(rec, fh)
+            except OSError:
+                pass
+        return rec
+
+    def bay_view(self, quick=False):
+        """The tab's picture; quick (its few-second refresh) leaves out the slow network and firewall checks."""
+        self._bay_init()
+        s = self.bay_settings()
+        networks = None if quick else self.bay_networks()
+        addrs = self.bay_addresses()
+        rec = self.bay_address_note([x for x in addrs if x != HOTSPOT_ADDR])   # (the hotspot's comes and goes)
+        now = time.time()
+        with self.mechbay.lock:
+            names = {p["id"]: p.get("name", "?") for p in self.mechbay._read()}
+        sessions = [{"pilot": names.get(pid, "?"), "until": int(exp)}
+                    for pid, exp in list(self.mechbay.sessions.values()) if exp > now]
+        with self.bay_lock:
+            clients = [dict(c, ip=ip) for ip, c in self.bay_clients.items()]
+            log = [{"t": t, "ip": ip, "method": m, "path": p, "code": c} for t, ip, m, p, c in self.bay_log]
+        changed = rec.get("changed", 0)
+        return {"settings": s, "running": bool(getattr(self, "bay_srv", None)), "port": getattr(self, "bay_port", 0),
+                "error": getattr(self, "bay_error", ""), "since": getattr(self, "bay_since", 0), "now": now,
+                "urls": self.bay_urls(), "addresses": addrs, "hostname": socket.gethostname(),
+                "previous": rec.get("previous", []) if now - changed < 14 * 86400 else [], "changed": changed,
+                "hotspot": None if quick else self.bay_hotspot(),
+                "hotspot_rule": None if quick else self.bay_hotspot_rule(), "hotspot_addr": HOTSPOT_ADDR,
+                "quick": quick, "networks": networks, "rule": None if quick else self.bay_firewall_rule(),
+                "firewall": None if quick else self.bay_firewall(networks),
+                "sessions": sorted(sessions, key=lambda x: x["pilot"].lower()),
+                "clients": sorted(clients, key=lambda c: -c["last"]), "log": log[::-1]}
+
+    def bay_signout_all(self):
+        n = len(self.mechbay.sessions)
+        self.mechbay.sessions = {}
+        return {"ok": True, "ended": n}
 
     def _mechbay_changed(self, prof):
         """A pilot's primary 'Mech or name changed in the Mech Bay: a pod they sit in flies it next match."""
@@ -2912,6 +3162,8 @@ def make_handler(app):
                 if not png:
                     return self.send(404, {"error": "no picture"})
                 return self.send(200, png, "image/png")
+            if path == "/api/bay":
+                return self.send(200, app.bay_view(quick="quick=1" in self.path))
             if path == "/api/pilots":
                 try:
                     return self.send(200, app.pilots_view())
@@ -2973,6 +3225,32 @@ def make_handler(app):
                 return self.bay("POST", raw)
             if self.path == "/api/bay/firewall":    # phones let in to the Mech Bay (Windows asks first)
                 return self.send(200, app.bay_firewall_allow())
+            if self.path.startswith("/api/bay/"):   # the Mech Bay server tab
+                try:
+                    b = json.loads(raw or b"{}")
+                    if self.path == "/api/bay/settings":
+                        app.bay_save(b)
+                        return self.send(200, app.bay_view())
+                    if self.path == "/api/bay/restart":
+                        app.bay_stop()
+                        app.bay_start()
+                        return self.send(200, app.bay_view())
+                    if self.path == "/api/bay/hotspot":
+                        return self.send(200, app.bay_hotspot_set(b))
+                    if self.path == "/api/bay/network":
+                        return self.send(200, app.bay_make_private(b.get("adapter")))
+                    if self.path == "/api/bay/test":
+                        return self.send(200, {"results": app.bay_selftest()})
+                    if self.path == "/api/bay/signout":
+                        return self.send(200, app.bay_signout_all())
+                    if self.path == "/api/bay/clearlog":
+                        with app.bay_lock:
+                            app.bay_log.clear()
+                            app.bay_clients.clear()
+                        return self.send(200, {"ok": True})
+                except (ValueError, TypeError) as e:
+                    return self.send(200, {"error": str(e)})
+                return self.send(404, {"error": "not found"})
             if self.path == "/api/bye":         # the window closing (navigator.sendBeacon)
                 app.bye = time.time()
                 return self.send(200, {"ok": True})
@@ -3194,6 +3472,13 @@ def window_titled(title):
 
 MECHBAY_PORT = 8765
 BAY_RULE = "BattleTech Mech Bay (phones)"     # Windows Firewall: the bay's port, inbound, private networks
+BAY_HOTSPOT_RULE = "BattleTech Mech Bay (hotspot)"  # ... and on the Mobile Hotspot's address alone
+HOTSPOT_ADDR = "192.168.137.1"                # Windows' Mobile Hotspot (Internet Connection Sharing) address
+HOTSPOT_ERRORS = {"WiFiDeviceOff": "this PC's Wi-Fi is turned off",
+                  "EntitlementCheckFailure": "the network's provider does not allow sharing it",
+                  "OperationInProgress": "Windows is already switching the hotspot: try again in a moment",
+                  "BluetoothDeviceOff": "Bluetooth is off", "NetworkLimitedConnectivity": "this PC's network has no internet",
+                  "MobileBroadbandDeviceOff": "the mobile broadband device is off"}
 
 
 def make_bay_handler(app):
@@ -3216,6 +3501,8 @@ def make_bay_handler(app):
             self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             self.wfile.write(data)
+            app.bay_seen(self.client_address[0], self.command, self.path.split("?")[0], code,
+                         self.headers.get("User-Agent", ""))
 
         def go(self, method):
             n = int(self.headers.get("Content-Length") or 0)
@@ -3435,6 +3722,8 @@ def main():
     # On the console, the Mech Bay for phones on the network ([launcher] mechbay_port; 0: none).
     if app.role() in ("console", "both") and not agent:
         app.bay_start()
+        if app.bay_srv and app.bay_settings()["hotspot"]:   # the phones' own Wi-Fi, if the tab says so
+            threading.Thread(target=app.bay_hotspot_set, args=({"do": "on"},), daemon=True).start()
 
     # On a pod, its finished matches to the console's careers.
     if app.role() in ("pod", "both") or app.bt3.available:

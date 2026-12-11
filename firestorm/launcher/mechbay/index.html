@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mech Bay</title>
 <script>/* a phone: its own page (mobile.html); ?desktop keeps this one */
-try { if (matchMedia("(max-width: 700px)").matches && !/[?&]desktop/.test(location.search)) location.replace("mobile.html" + location.search + location.hash); } catch (e) {}
+try { if ((matchMedia("(max-width: 700px)").matches || /iPhone|iPod|Android.*Mobile|Mobile.*Firefox/.test(navigator.userAgent)) && !/[?&]desktop\b/.test(location.search)) location.replace("mobile.html" + location.search + location.hash); } catch (e) {}
 </script>
 <link rel="stylesheet" href="mechbay.css">
 <script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.min.js" } }</script>

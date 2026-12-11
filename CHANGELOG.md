@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Mech Bay: phones get the phone page by their browser too** (Firefox on
+  Android had the desktop page), and `?desktop` keeps the desktop page again
+  (a corrupted byte had stood for `\b` in its test).
+- **Mech Bay 3D models: arms and cannons back** (tools/mech2gltf.py): parts
+  are kept within the radius of the torso, not of the part nearest the
+  camera (a foot) - the Behemoth and Behemoth II had lost both arms, the
+  Masakari, Mad Cat MKII and Hauptmann some parts; and a part built facing
+  backwards turns back with the torso (the Cauldron-Born's shoulder
+  launcher floated 3 m off).
 - **Firestorm: the MFD target view's fast copy too**: `[d3d11] fast_readback`
   now defaults to on in both editions (it had followed `enable`, so
   Ultimate only). On Firestorm's Direct3D 7 path the game's own copy was
@@ -62,6 +71,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Launcher: a Mech Bay server tab (Pilots & scores)**: the bay served to
+  phones and laptops on the network, with its status, a QR code and link,
+  connection checks (the server, the network Private or Public with a
+  Make Private button, the Windows Firewall rule with a Fix button, a
+  self-test, a warning when the PC's address changed), settings (on/off,
+  port, public networks), who is signed in (Sign everyone out) and every
+  device whose request arrived. Settings in launcher.ini [launcher]
+  mechbay, mechbay_port, mechbay_public; restarts without the launcher.
+- **Launcher: a phone hotspot for the Mech Bay**: phones that a guest or
+  tenant Wi-Fi keeps apart from the PC join the PC's own Windows Mobile
+  Hotspot (hotspot.ps1, no administrator needed): on/off, its name and
+  password, a QR code to join and one to open the bay, the phones joined,
+  and on at launcher start ([launcher] mechbay_hotspot). The firewall rule
+  for it covers the hotspot's address (192.168.137.1) alone.
 - **Launcher: a Lighting & effects card (Ultimate)**: every lighting and
   effects setting the Direct3D 11 renderer has gained - map lights, light
   pools, street lamps, baked and far sun shadows, searchlight and lamp

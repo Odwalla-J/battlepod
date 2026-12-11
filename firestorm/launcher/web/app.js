@@ -32,11 +32,11 @@ const MENUS = {
          ["bt3display", "3.0 display"], ["bt3controls", "3.0 controls"]],
   cab: [["pc", "This PC"], ["displays", "Screens"], ["cabcontrols", "Cockpit controls"], ["mfds", "MFD boards"],
         ["plasma", "Plasma sign"], ["console", "Console", forConsole]],
-  pilots: [["pilots", "Pilots"], ["leaderboards", "Leaderboards"]],
+  pilots: [["pilots", "Pilots"], ["leaderboards", "Leaderboards"], ["bayserver", "Mech Bay server", forConsole]],
 };
 // Pages that keep their own settings (saved as they change, or with their own
 // buttons): the footer's Save and Revert are not for them.
-const OWN_SAVE = new Set(["home", "launch", "match", "bt3", "pods", "bt3display", "bt3controls", "pilots", "leaderboards"]);
+const OWN_SAVE = new Set(["home", "launch", "match", "bt3", "pods", "bt3display", "bt3controls", "pilots", "leaderboards", "bayserver"]);
 const menuOf = page => Object.keys(MENUS).find(m => MENUS[m].some(t => t[0] === page));
 function renderTabs(page) {
   const menu = menuOf(page), tabs = MENUS[menu].filter(t => !t[2] || t[2]());
@@ -59,6 +59,7 @@ function show(page) {
   if (page === "pilots") loadPilots();
   if (page === "mfds") loadMfd();
   if (page === "leaderboards") loadBoards();
+  if (page === "bayserver") { loadBay(); bayPoll(); }
 }
 window.addEventListener("hashchange", () => show(location.hash.slice(1) || "home"));
 // A menu opens on the tab last used in it.
@@ -913,6 +914,7 @@ async function loadPilots() {
   const phones = $("#bay-phones"), urls = P.bay_urls || [];
   phones.hidden = !urls.length;
   phones.innerHTML = !urls.length ? "" : "On a phone (same network): " + urls.map(u => `<b>${esc(u)}</b>`).join(" or ") +
+    ` <a href="#bayserver">Server settings</a>` +
     (P.bay_firewall === false ? ` <span style="color: var(--hazard)">Windows Firewall keeps phones out:</span> <button id="bay-fw" class="small">Allow phones</button>` : "");
   const fw = $("#bay-fw");
   if (fw) fw.onclick = async () => {
@@ -1079,3 +1081,219 @@ function wirePilots() {
     selected = null; edit(null); loadPilots();
   });
 }
+
+// ------------------------------------------------------------ Mech Bay server
+// The bay for phones and laptops on the network (fslauncher make_bay_handler):
+// settings, checks of why a device can't reach it, and who has.
+let BS = null, bsTimer = 0, bsEdited = false;
+const ago = t => {
+  const s = Math.max(0, Math.round(Date.now() / 1000 - t));
+  return s < 60 ? s + " s ago" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago";
+};
+function deviceName(ua) {
+  if (!ua) return "?";
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" :
+    /Windows/.test(ua) ? "Windows" : /Mac OS X/.test(ua) ? "Mac" : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "Linux" : "";
+  const br = /Edg\//.test(ua) ? "Edge" : /SamsungBrowser/.test(ua) ? "Samsung Internet" : /Firefox|FxiOS/.test(ua) ? "Firefox" :
+    /Chrome|CriOS/.test(ua) ? "Chrome" : /Safari/.test(ua) ? "Safari" : "";
+  return [os, br].filter(Boolean).join(", ") || ua.slice(0, 40);
+}
+async function loadBay(quick) {
+  const v = await api("/api/bay" + (quick ? "?quick=1" : "")).catch(e => ({ error: String(e) }));
+  if (v.error && !v.settings) {
+    const b = $("#bs-banner"); b.hidden = false;
+    b.textContent = v.error === "not found"     // (a launcher started before this tab was added)
+      ? "This launcher started before the Mech Bay server tab was added: close the launcher fully and start it again."
+      : v.error;
+    return;
+  }
+  if (quick && BS) { for (const k of ["networks", "rule", "firewall", "quick", "hotspot", "hotspot_rule"]) v[k] = BS[k]; }
+  v.test = BS && BS.port === v.port ? BS.test : null;
+  BS = v;
+  drawBay();
+}
+function drawBay() {
+  const v = BS, s = v.settings;
+  const ban = $("#bs-banner");
+  ban.hidden = !v.error;
+  ban.textContent = v.error ? "The server could not start: " + v.error + ". Choose another port in Settings." : "";
+  // status
+  $("#bs-status").innerHTML = `
+    <div class="row"><span class="bs-dot${v.running ? " on" : ""}"></span><b>${v.running ? "Running" : s.enabled ? "Not running" : "Off"}</b>
+      ${v.running ? `<span class="hint">on port ${v.port}, since ${new Date(v.since * 1000).toLocaleTimeString()}</span>` : ""}</div>
+    <div class="row"><label>This PC</label><span class="mono">${esc(v.hostname)}</span></div>
+    <div class="row"><label>Addresses</label><span class="mono">${v.addresses.map(esc).join(", ") || "none: not connected to a network"}</span></div>`;
+  // share
+  const onHotspot = u => u.includes("//" + v.hotspot_addr + ":");
+  const urls = (v.urls || []).filter(u => !onHotspot(u));
+  $("#bs-share").hidden = !urls.length;
+  $("#bs-qr").innerHTML = urls.length && window.qrcode ? (() => {
+    const q = qrcode(0, "M"); q.addData(urls[0]); q.make();
+    return q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
+  })() : "";
+  $("#bs-links").innerHTML = urls.map((u, i) => `<div class="bs-url${i ? " alt" : ""}"><span>${esc(u)}</span>
+    <button class="btn ghost" data-copy="${esc(u)}">Copy</button></div>`).join("");
+  $$("#bs-links [data-copy]").forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy)
+    .then(() => status("Copied " + b.dataset.copy), () => status("Copy failed: select the address instead", false, true)));
+  // checks: what stands between a phone and the bay, each with its fix
+  const C = [];
+  const add = (state, title, hint, button) => C.push({ state, title, hint, button });
+  if (!s.enabled) add("bad", "The server is off", "Tick <i>Serve the Mech Bay to the network</i> in Settings.");
+  else if (!v.running) add("bad", "The server is not running", esc(v.error || "Press Restart server."));
+  else add("ok", "The server is running on port " + v.port);
+  if (!v.addresses.length) add("bad", "This PC is not on a network", "Connect it to the same Wi-Fi as the phones.");
+  if (v.previous && v.previous.length) add("warn", "This PC's address changed " + ago(v.changed),
+    `It was <span class="mono">${v.previous.map(esc).join(", ")}</span>. Links and QR codes from before point nowhere; share the new one. If this keeps happening, ask whoever runs the router to reserve an address for this PC.`);
+  if (v.networks) {
+    v.networks.filter(n => n.category !== "Public").forEach(n => add("ok", `Network "${esc(n.name)}" (${esc(n.adapter)}) is ${esc(n.category)}`));
+    v.networks.filter(n => n.category === "Public").forEach(n => add(s.public ? "warn" : "bad", `Network "${esc(n.name)}" (${esc(n.adapter)}) is Public`,
+      s.public ? "Devices are let in anyway because public networks are allowed in Settings. Marking it Private is better."
+               : "Windows keeps other devices out on a Public network. Mark it Private if it's a network you trust.",
+      `<button class="btn ghost" data-private="${esc(n.adapter)}">Make Private</button>`));
+  }
+  if (v.running && v.firewall != null) {
+    const r = v.rule;
+    if (v.firewall) add("ok", "Windows Firewall lets devices in",
+      r ? `Rule "BattleTech Mech Bay (phones)": TCP ${esc(r.ports.join(", "))}, ${esc(r.profiles.join(", "))} networks.` : "");
+    else add("bad", "Windows Firewall keeps devices out",
+      !r ? "There is no rule for the Mech Bay yet." :
+      !r.ports.includes(String(v.port)) ? `The rule is for port ${esc(r.ports.join(", "))}, but the server is on ${v.port}.` :
+      `The rule covers ${esc(r.profiles.join(", "))} networks only, and this network is not one of them.`,
+      `<button class="btn ghost" data-fw>Fix firewall</button>`);
+  } else if (v.running && !v.quick) add("warn", "Could not read Windows Firewall's rules");
+  if (v.running && v.hotspot && v.hotspot.state === "On" && v.hotspot_rule === false)
+    add("bad", "Windows Firewall keeps hotspot phones out", "There is no rule for the bay's port on the hotspot's address yet.",
+      `<button class="btn ghost" data-fw>Fix firewall</button>`);
+  if (v.running) {
+    const T = v.test, good = T && T.length && T.every(t => t.ok);
+    add(!T ? "warn" : good ? "ok" : "bad",
+      !T ? "Self-test not run" : good ? "Self-test: the bay answers at every address" : "Self-test: the bay did not answer",
+      T ? T.map(t => `<span class="mono">${esc(t.url)}</span> ${t.ok ? t.ms + " ms" : esc(t.error || "failed")}`).join("<br>") : "",
+      `<button class="btn ghost" id="bs-test">Test</button>`);
+  }
+  $("#bs-checks").innerHTML = C.map(c => `<div class="bs-check ${c.state}"><span class="ic">${c.state === "ok" ? "&#10003;" : c.state === "bad" ? "&#10007;" : "!"}</span>
+    <div><b>${c.title}</b>${c.hint ? `<p class="hint">${c.hint}</p>` : ""}</div><div>${c.button || ""}</div></div>`).join("");
+  $$("#bs-checks [data-fw]").forEach(b => b.onclick = () => bayAdmin(b, "/api/bay/firewall", {}, "Firewall rules updated"));
+  $$("#bs-checks [data-private]").forEach(b => b.onclick = () => bayAdmin(b, "/api/bay/network", { adapter: b.dataset.private }, "Network marked Private"));
+  const t = $("#bs-test");
+  if (t) t.onclick = async () => {
+    t.disabled = true; t.textContent = "Testing...";
+    const r = await api("/api/bay/test", {}).catch(e => ({ results: [{ url: "", ok: false, error: String(e) }] }));
+    BS.test = r.results || [];
+    drawBay();
+  };
+  drawHotspot();
+  // settings: left alone while being edited
+  if (!bsEdited) {
+    $("#bs-enabled").checked = s.enabled;
+    $("#bs-port").value = s.port;
+    $("#bs-public").checked = s.public;
+  }
+  // sessions
+  $("#bs-sessions").innerHTML = v.sessions.length ? `<table class="tbl"><thead><tr><th>Pilot</th><th>Signed in until</th></tr></thead><tbody>` +
+    v.sessions.map(x => `<tr><td>${esc(x.pilot)}</td><td>${new Date(x.until * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}</td></tr>`).join("") +
+    `</tbody></table>` : `<p class="hint">Nobody is signed in to the Mech Bay.</p>`;
+  // devices and requests
+  $("#bs-clients tbody").innerHTML = v.clients.length ? v.clients.map(c => `<tr><td class="mono">${esc(c.ip)}</td>
+    <td title="${esc(c.agent)}">${v.addresses.includes(c.ip) ? "This PC (self-test)" : esc(deviceName(c.agent))}</td><td class="n">${c.hits}</td><td>${ago(c.last)}</td></tr>`).join("")
+    : `<tr><td colspan="4" class="hint">No device has reached the server yet.</td></tr>`;
+  $("#bs-log tbody").innerHTML = v.log.map(l => `<tr><td>${new Date(l.t * 1000).toLocaleTimeString()}</td><td>${esc(l.ip)}</td>
+    <td>${esc(l.method)} ${esc(l.path)}</td><td style="color:${l.code < 400 ? "var(--ok)" : "var(--bad)"}">${l.code}</td></tr>`).join("")
+    || `<tr><td class="hint">None yet.</td></tr>`;
+}
+async function bayAdmin(btn, path, body, done) {
+  btn.disabled = true; btn.textContent = "Windows is asking...";
+  const r = await api(path, body).catch(e => ({ error: String(e) }));
+  if (r.error) status(r.error, false, true); else status(done);
+  loadBay();
+}
+function bayPoll() {
+  clearInterval(bsTimer);
+  bsTimer = setInterval(() => {
+    if (current !== "bayserver") return clearInterval(bsTimer);
+    if (!document.hidden) loadBay(true);
+  }, 5000);
+}
+["#bs-enabled", "#bs-port", "#bs-public"].forEach(s => $(s).addEventListener("input", () => { bsEdited = true; }));
+$("#bs-save").onclick = async () => {
+  const b = $("#bs-save");
+  b.disabled = true;
+  const r = await api("/api/bay/settings", { enabled: $("#bs-enabled").checked, port: +$("#bs-port").value, public: $("#bs-public").checked })
+    .catch(e => ({ error: String(e) }));
+  b.disabled = false;
+  if (r.error && !r.settings) return status("Error: " + r.error, false, true);
+  bsEdited = false;
+  BS = r; drawBay();
+  if (r.running && r.firewall === false) status("Saved and restarted. Windows Firewall needs updating: press Fix firewall", false, true);
+  else status(r.running ? "Mech Bay server restarted on port " + r.port : r.settings.enabled ? "The server did not start" : "Mech Bay server off",
+              false, !r.running && r.settings.enabled);
+};
+$("#bs-refresh").onclick = () => { if (BS) BS.test = null; loadBay(); };
+$("#bs-restart").onclick = async () => {
+  BS = await api("/api/bay/restart", {});
+  drawBay();
+  status(BS.running ? "Mech Bay server restarted" : "The server did not start", false, !BS.running);
+};
+$("#bs-signout").onclick = async () => {
+  if (!confirm("Sign every pilot out of the Mech Bay? They sign in again with their name and PIN.")) return;
+  const r = await api("/api/bay/signout", {});
+  status(r.ended + " session" + (r.ended === 1 ? "" : "s") + " ended");
+  loadBay(true);
+};
+$("#bs-clear").onclick = async () => { await api("/api/bay/clearlog", {}); loadBay(true); };
+
+// The phones' own Wi-Fi: Windows Mobile Hotspot (fslauncher bay_hotspot, hotspot.ps1).
+let hsEdited = false;
+const wifiEsc = t => String(t).replace(/([\\;,:"])/g, "\\$1");
+const qrSvg = text => { if (!window.qrcode) return ""; const q = qrcode(0, "M"); q.addData(text); q.make();
+  return q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); };
+function drawHotspot() {
+  const v = BS, h = v.hotspot, tg = $("#hs-toggle");
+  $("#hs-auto").checked = !!v.settings.hotspot;
+  if (!h) return;                                // (a quick refresh: kept as it was)
+  const on = h.state === "On", busy = h.state === "InTransition";
+  const can = h.capability === "Enabled";
+  tg.disabled = busy || (!can && !on) || !!h.error && !h.state;
+  tg.textContent = busy ? "Switching..." : on ? "Turn off" : "Turn on";
+  tg.className = on ? "btn ghost" : "btn";
+  $("#hs-state").innerHTML = h.error && !h.state ? `<span style="color:var(--bad)">${esc(h.error)}</span>` :
+    !can && !on ? `<span style="color:var(--bad)">This PC can't run a hotspot now (${esc(
+      { NoNetwork: "it isn't connected to a network", DisabledByGroupPolicy: "turned off by policy",
+        DisabledByHardwareLimitation: "its Wi-Fi can't", DisabledBySystemCapability: "Windows doesn't allow it",
+        DisabledByOperator: "the network doesn't allow sharing" }[h.capability] || h.capability)}).</span>` :
+    `<div class="row"><span class="bs-dot${on ? " on" : ""}"></span><b>${on ? "On" : busy ? "Switching" : "Off"}</b>
+      ${on ? `<span class="hint">${h.count} of ${h.max} phones joined</span>` : ""}</div>`;
+  const url = "http://" + v.hotspot_addr + ":" + v.port + "/mechbay/";
+  $("#hs-steps").hidden = !on || !v.running;
+  if (on && v.running) {
+    $("#hs-qr-wifi").innerHTML = qrSvg(`WIFI:T:WPA;S:${wifiEsc(h.ssid)};P:${wifiEsc(h.passphrase)};;`);
+    $("#hs-cred").innerHTML = `Network <b class="mono">${esc(h.ssid)}</b><br>Password <b class="mono">${esc(h.passphrase)}</b>`;
+    $("#hs-qr-bay").innerHTML = qrSvg(url);
+    $("#hs-url").textContent = url;
+  }
+  $("#hs-clients").innerHTML = on && h.clients && h.clients.length ? `<p class="hint">Joined: ${h.clients.map(c =>
+    esc((c.names || []).find(n => !/^[\d.:]+$/.test(n)) || c.mac)).join(", ")}</p>` : "";
+  if (!hsEdited) { $("#hs-ssid").value = h.ssid || ""; $("#hs-pass").value = h.passphrase || ""; }
+}
+async function hotspot(body, done) {
+  const r = await api("/api/bay/hotspot", body).catch(e => ({ error: String(e) }));
+  if (r.error) status("Hotspot: " + r.error, false, true); else if (done) status(done);
+  await loadBay();
+  return r;
+}
+$("#hs-toggle").onclick = async () => {
+  const b = $("#hs-toggle"), on = BS && BS.hotspot && BS.hotspot.state === "On";
+  b.disabled = true; b.textContent = on ? "Turning off..." : "Turning on...";
+  await hotspot({ do: on ? "off" : "on" }, on ? "Hotspot off" : "Hotspot on: phones join it with the first QR code");
+};
+$("#hs-auto").onchange = e => hotspot({ auto: e.target.checked },
+  e.target.checked ? "The hotspot comes on when the launcher starts" : "The hotspot stays off when the launcher starts");
+["#hs-ssid", "#hs-pass"].forEach(s => $(s).addEventListener("input", () => { hsEdited = true; }));
+$("#hs-save").onclick = async () => {
+  const r = await api("/api/bay/hotspot", { do: "config", ssid: $("#hs-ssid").value, passphrase: $("#hs-pass").value })
+    .catch(e => ({ error: String(e) }));
+  if (r.error) return status("Hotspot: " + r.error, false, true);
+  hsEdited = false;
+  status("Hotspot name and password saved");
+  loadBay();
+};

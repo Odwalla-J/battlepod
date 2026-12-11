@@ -479,6 +479,75 @@
       </div>
     </section>
 
+    <!-- Mech Bay server: the bay for phones and laptops on the network -->
+    <section class="page" id="page-bayserver">
+      <h1>Mech Bay server</h1>
+      <p class="lead">The Mech Bay served to phones and laptops on the same network, so pilots can sign in and pick their 'Mechs from their own devices. The launcher's own pages and controls never leave this PC; only the bay is shared.</p>
+      <div class="banner" id="bs-banner" hidden></div>
+      <div class="bs-cols">
+        <div>
+          <div class="card">
+            <div class="card-head"><h3>Status</h3><div><button class="btn ghost" id="bs-refresh">Check again</button> <button class="btn ghost" id="bs-restart">Restart server</button></div></div>
+            <div id="bs-status"></div>
+          </div>
+          <div class="card">
+            <h3>Connection checks</h3>
+            <div id="bs-checks"></div>
+            <p class="hint">The self-test asks for the bay at each address from this PC. It proves the server answers there, but not that the firewall or the Wi-Fi lets other devices in. For that, open the address on a phone and look for it under <i>Devices seen</i>.</p>
+          </div>
+          <div class="card">
+            <h3>Settings</h3>
+            <div class="row"><label></label><label class="check"><input type="checkbox" id="bs-enabled"> Serve the Mech Bay to the network</label></div>
+            <div class="row"><label>Port</label><input id="bs-port" class="num" maxlength="5"><span class="hint">1024 to 65535; 8765 unless another program needs it.</span></div>
+            <div class="row"><label></label><label class="check"><input type="checkbox" id="bs-public"> Let devices in on public networks too</label></div>
+            <p class="hint">Windows treats a network it calls <i>Public</i> as untrusted and keeps devices out. Best is to mark the network Private (Connection checks). Tick this only on a network you can't change; the firewall rule is then rebuilt to cover public networks too.</p>
+            <div class="row"><label></label><button class="btn primary" id="bs-save">Save and restart</button></div>
+          </div>
+        </div>
+        <div>
+          <div class="card bs-share" id="bs-share">
+            <h3>Join from a phone</h3>
+            <div id="bs-qr" class="bs-qr"></div>
+            <div id="bs-links"></div>
+            <p class="hint">Same Wi-Fi as this PC, not mobile data. Type <b>http://</b>, not https. The address comes from the network and can change when this PC reconnects, so check here before sharing a saved link.</p>
+          </div>
+          <div class="card" id="bs-hotspot">
+            <div class="card-head"><h3>Phone hotspot</h3><button class="btn" id="hs-toggle" disabled>Turn on</button></div>
+            <p class="hint">For phones the building's Wi-Fi keeps out, as a guest network does: this PC makes its own Wi-Fi network, the phone joins it and opens the bay. This PC stays on its own network meanwhile, and joined phones reach the internet through it.</p>
+            <div id="hs-state" class="hint">Asking Windows...</div>
+            <div class="hs-steps" id="hs-steps" hidden>
+              <div><b>1. Join the Wi-Fi</b><div class="bs-qr" id="hs-qr-wifi"></div><div id="hs-cred"></div></div>
+              <div><b>2. Open the Mech Bay</b><div class="bs-qr" id="hs-qr-bay"></div><div class="mono" id="hs-url"></div></div>
+            </div>
+            <div id="hs-clients"></div>
+            <details class="bs-log" id="hs-edit"><summary>Network name and password</summary>
+              <div class="row"><label>Name</label><input id="hs-ssid" maxlength="32"></div>
+              <div class="row"><label>Password</label><input id="hs-pass" maxlength="63"><span class="hint">8 or more characters.</span></div>
+              <div class="row"><label></label><button class="btn ghost" id="hs-save">Save name and password</button></div>
+              <p class="hint">Phones already joined have to join again after a change.</p>
+            </details>
+            <label class="check" style="margin: 10px 0"><input type="checkbox" id="hs-auto"> Turn the hotspot on when the launcher starts</label>
+            <p class="hint">Windows turns the hotspot off after 5 minutes with no phone joined, unless <i>Power saving</i> is turned off in Settings &gt; Network &amp; Internet &gt; Mobile hotspot.</p>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Signed in</h3><button class="btn ghost" id="bs-signout">Sign everyone out</button></div>
+            <div id="bs-sessions"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h3>Devices seen</h3><button class="btn ghost" id="bs-clear">Clear</button></div>
+            <div class="tbl-wrap"><table class="tbl" id="bs-clients">
+              <thead><tr><th>Address</th><th>Device</th><th class="n">Requests</th><th>Last</th></tr></thead>
+              <tbody></tbody>
+            </table></div>
+            <p class="hint">Every device whose request reached this PC since the launcher started. If a phone can't load the page and isn't listed, its request never got here: it's on another network or mobile data, the Wi-Fi keeps devices apart (common on guest and tenant networks), or the firewall stopped it.</p>
+            <details class="bs-log"><summary>Recent requests</summary>
+              <div class="tbl-wrap"><table class="tbl" id="bs-log"><tbody></tbody></table></div>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- BattleTech 3.0 -->
     <section class="page" id="page-bt3">
       <h1>BattleTech 3.0</h1>
@@ -668,6 +737,7 @@
   <div id="status">Loading...</div>
   <div class="bar-btns"><button class="btn ghost" id="revert">Revert</button><button class="btn primary" id="save">Save</button></div>
 </footer>
+<script src="qrcode.js"></script>
 <script src="app.js"></script>
 <script src="bt3.js"></script>
 <script src="pods.js"></script>
