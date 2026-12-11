@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Memory checks without asking Windows each frame (Direct3D 11)**: the
+  regions the renderer found readable were forgotten twice a frame and asked
+  again (~110-200 VirtualQuery calls a frame, 7-11% of the game thread on
+  BigCity). Readability only changes through ntdll's NtFreeVirtualMemory,
+  NtProtectVirtualMemory and NtUnmapViewOfSection(Ex); these are hooked to
+  bump a counter (an atomic 8-byte patch of each stub), and private memory's
+  regions are kept until it moves - about once every ten frames. 5-7 calls a
+  frame now. `[d3d11] vm_cache=0` goes back to the old way.
 - **Mech Bay: phones get the phone page by their browser too** (Firefox on
   Android had the desktop page), and `?desktop` keeps the desktop page again
   (a corrupted byte had stood for `\b` in its test).

@@ -1606,6 +1606,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.terrain_fine = cfg_int("d3d11", "terrain_fine", 1);
 			if (R.water_on) { mlr_install(); mlr_sort_install(); }
 			if (R.mlr_replace) { mlr_install(); mlr_tex_install(); R.mlr_draw = g_mlr_on; }
+			if (g_mlr_on && cfg_int("d3d11", "vm_cache", 1)) mlr_vm_hooks();	/* (the memory checks' regions kept while the memory map holds) */
 			if (R.mlr_hide || R.mlr_replace || cfg_int("d3d11", "mlr_sort", 0)) mlr_sort_install();
 			R.mlr_replace = R.mlr_replace && g_mlr_on && g_mlr_sd[0];
 			if (cfg_int("d3d11", "mlr_draw", 0) || R.mlr_gbuffer) { mlr_install(); mlr_tex_install(); }
@@ -5078,8 +5079,10 @@ static int r11_present(struct dev *d)
 			say("d3d11: world draw parts per frame: tex scan %.2f ms, normals pre-pass %.2f, main loop %.2f; %.1f calls a frame",
 			    R.tw[0] / R.t_frames / 1000, R.tw[1] / R.t_frames / 1000, R.tw[2] / R.t_frames / 1000, (double)R.t_calls / R.t_frames);
 			memset(R.tw, 0, sizeof R.tw); R.t_calls = 0;
-			say("d3d11: memory checks per frame: %u, of them system calls %u (kept shapes' %u, refused %u; up to %u regions a frame)",
-			    g_mlr_nread / R.t_frames, g_mlr_nvq / R.t_frames, g_mlr_nvqf / R.t_frames, g_mlr_nvqno / R.t_frames, g_mlr_nokmax);
+			say("d3d11: memory checks per frame: %u, of them system calls %u (kept shapes' %u, refused %u; up to %u regions a frame; memory map changed %.1f times a frame)",
+			    g_mlr_nread / R.t_frames, g_mlr_nvq / R.t_frames, g_mlr_nvqf / R.t_frames, g_mlr_nvqno / R.t_frames, g_mlr_nokmax, (double)g_vm_clears / R.t_frames);
+			say("d3d11:   regions asked: private %u, image %u, mapped %u, other %u", g_vm_types[0], g_vm_types[1], g_vm_types[2], g_vm_types[3]);
+			g_vm_clears = 0; memset(g_vm_types, 0, sizeof g_vm_types);
 			{ int q; for (q = 0; q < 16 && g_mlr_noc[q].from; q++) {
 				if (g_mlr_noc[q].n > R.t_frames) {
 					HMODULE mod = NULL;

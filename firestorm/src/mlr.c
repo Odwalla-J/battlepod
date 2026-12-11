@@ -55,6 +55,54 @@ static int g_mlr_nokf;
 static struct { const char *lo, *hi; } g_mlr_no[32];
 static int g_mlr_nno, g_mlr_nextno;
 
+/* The process's memory map changed (mlr_vm_hooks): every free, protection change or unmapped view of memory in
+ * MW4.exe goes through ntdll's NtFreeVirtualMemory, NtProtectVirtualMemory or NtUnmapViewOfSection(Ex) - hooked
+ * to bump this. A region found readable stays so until it moves, so the regions are kept across frames while it
+ * holds still, not forgotten twice a frame and asked again (~110-200 VirtualQuery calls a frame, each several
+ * microseconds under WOW64: 7-11% of the game thread on BigCity, 11 Dec 2026). Only private memory and images
+ * are kept so (a graphics driver can unmap a mapped view from the kernel, past these hooks). [d3d11] vm_cache. */
+static volatile LONG g_vm_gen;
+static LONG g_vm_seen;
+static int g_vm_hooked;
+static unsigned g_vm_clears;		/* (counted, for the log) */
+static unsigned g_vm_types[4];		/* (research: regions asked by type - private, image, mapped, other) */
+static char g_mlr_okkeep[MLR_OK_N];	/* this region outlives the frame (private memory or an image) */
+
+static void mlr_vm_hooks(void)
+{
+	static const char *const names[] = { "NtFreeVirtualMemory", "NtProtectVirtualMemory", "NtUnmapViewOfSection", "NtUnmapViewOfSectionEx" };
+	HMODULE nt = GetModuleHandleA("ntdll.dll");
+	BYTE *t;
+	int i, n = 0;
+	if (g_vm_hooked || !nt) return;
+	t = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+	if (!t) return;
+	for (i = 0; i < 4; i++) {
+		BYTE *f = (BYTE *)GetProcAddress(nt, names[i]), *tr = t + i * 32;
+		LONGLONG old8, new8;
+		DWORD prot;
+		if (!f) continue;
+		if (f[0] != 0xB8 || ((ULONG_PTR)f & 7)) { say("mlr: %s is not the stub the shim knows - memory checks as before", names[i]); continue; }
+		/* lock inc dword [g_vm_gen]; mov eax, <its service number>; jmp back past that */
+		tr[0] = 0xF0; tr[1] = 0xFF; tr[2] = 0x05; *(DWORD *)(tr + 3) = (DWORD)&g_vm_gen;
+		memcpy(tr + 7, f, 5);
+		tr[12] = 0xE9; *(LONG *)(tr + 13) = (LONG)((DWORD)(f + 5) - (DWORD)(tr + 17));
+		old8 = *(volatile LONGLONG *)f;
+		new8 = old8;
+		((BYTE *)&new8)[0] = 0xE9;
+		*(LONG *)((BYTE *)&new8 + 1) = (LONG)((DWORD)tr - (DWORD)(f + 5));
+		if (!VirtualProtect(f, 8, PAGE_EXECUTE_READWRITE, &prot)) continue;
+		InterlockedCompareExchange64((volatile LONGLONG *)f, new8, old8);	/* (one 8-byte write: no caller sees half of it) */
+		VirtualProtect(f, 8, prot, &prot);
+		FlushInstructionCache(GetCurrentProcess(), f, 8);
+		n++;
+	}
+	FlushInstructionCache(GetCurrentProcess(), t, 4096);
+	g_vm_hooked = n >= 3;	/* (NtUnmapViewOfSectionEx is new in Windows 10; the other three are needed) */
+	g_vm_seen = g_vm_gen;
+	say("mlr: memory map changes watched (%d of 4 ntdll calls) - readable regions kept across frames%s", n, g_vm_hooked ? "" : ": NOT, too few hooked");
+}
+
 /* A kept shape's read begins: its memory asked afresh, once a region. */
 static void mlr_fresh_begin(void)
 {
@@ -66,9 +114,14 @@ static void mlr_fresh_begin(void)
  * (a destroyed object, a level swapped) - BigCity: the shadow map read a primitive freed since. */
 static void mlr_regions_forget(void)
 {
+	int i, k;
 	if ((unsigned)g_mlr_nok > g_mlr_nokmax) g_mlr_nokmax = g_mlr_nok;
-	g_mlr_nok = 0;
-	g_mlr_nno = g_mlr_nextno = 0;
+	g_mlr_nno = g_mlr_nextno = 0;		/* (unreadable ones always: memory committed since is no longer left out) */
+	if (g_vm_hooked) {			/* the memory map watched: only regions that are not private memory or images go */
+		for (i = k = 0; i < g_mlr_nok; i++)
+			if (g_mlr_okkeep[i]) { g_mlr_ok[k] = g_mlr_ok[i]; g_mlr_okkeep[k] = 1; k++; }
+		g_mlr_nok = k;
+	} else g_mlr_nok = 0;
 	g_mlr_last = 0;
 	g_mlr_next = 0;
 }
@@ -102,7 +155,13 @@ __attribute__((noinline)) static int mlr_readable(const void *p, size_t n)
 	int i;
 	if (!p || (ULONG_PTR)p < 0x10000 || e < a) return 0;
 	g_mlr_nread++;
-	if (g_mlr_fresh) {
+	if (g_vm_hooked && g_vm_gen != g_vm_seen) {	/* the memory map changed: every region asked again */
+		g_vm_seen = g_vm_gen;
+		g_mlr_nok = g_mlr_last = g_mlr_next = 0;
+		g_mlr_nokf = 0;
+		g_vm_clears++;
+	}
+	if (g_mlr_fresh && !g_vm_hooked) {	/* (watched, the regions kept are as good as a fresh answer) */
 		for (i = 0; i < g_mlr_nokf; i++)
 			if (a >= g_mlr_okf[i].lo && e <= g_mlr_okf[i].hi) return 1;
 		goto ask;
@@ -125,7 +184,7 @@ ask:
 		return 0;
 	}
 	if (e > (const char *)mi.BaseAddress + mi.RegionSize) { mlr_refused(__builtin_return_address(0), p); return 0; }
-	if (g_mlr_fresh) {			/* (this shape's regions only: see g_mlr_fresh) */
+	if (g_mlr_fresh && !g_vm_hooked) {	/* (this shape's regions only: see g_mlr_fresh) */
 		i = g_mlr_nokf < 16 ? g_mlr_nokf++ : (int)(((ULONG_PTR)a >> 12) & 15);
 		g_mlr_okf[i].lo = mi.BaseAddress;
 		g_mlr_okf[i].hi = (const char *)mi.BaseAddress + mi.RegionSize;
@@ -133,6 +192,8 @@ ask:
 	}
 	if (g_mlr_nok < MLR_OK_N) i = g_mlr_nok++;
 	else { i = g_mlr_next; g_mlr_next = (g_mlr_next + 1) % MLR_OK_N; }
+	g_mlr_okkeep[i] = mi.Type == MEM_PRIVATE || mi.Type == MEM_IMAGE;
+	g_vm_types[mi.Type == MEM_PRIVATE ? 0 : mi.Type == MEM_IMAGE ? 1 : mi.Type == MEM_MAPPED ? 2 : 3]++;	/* (research: what the regions are) */
 	g_mlr_ok[i].lo = mi.BaseAddress;
 	g_mlr_ok[i].hi = (const char *)mi.BaseAddress + mi.RegionSize;
 	g_mlr_last = i;
@@ -427,7 +488,7 @@ static void mlr_frame_done(void)
 {
 	if (g_mlr_keep_on) mlr_keep_frame();
 	g_mlr_nshapes = 0;
-	g_mlr_nok = 0;
+	mlr_regions_forget();		/* (all of them, or - the memory map watched - those not kept across frames) */
 	g_mlr_nflight = 0;
 }
 
