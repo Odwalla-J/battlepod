@@ -61,12 +61,68 @@ static int g_mlr_nno, g_mlr_nextno;
  * holds still, not forgotten twice a frame and asked again (~110-200 VirtualQuery calls a frame, each several
  * microseconds under WOW64: 7-11% of the game thread on BigCity, 11 Dec 2026). Only private memory and images
  * are kept so (a graphics driver can unmap a mapped view from the kernel, past these hooks). [d3d11] vm_cache. */
-static volatile LONG g_vm_gen;
+static volatile LONG g_vm_gen;		/* bumped for a change the ring below cannot carry: every region asked again */
 static LONG g_vm_seen;
-static int g_vm_hooked;
-static unsigned g_vm_clears;		/* (counted, for the log) */
+static int g_vm_hooked, g_vm_installed;	/* (on; hooks in - r11 vmcache 0/1 switches the first, research) */
+static unsigned g_vm_clears, g_vm_ranges, g_vm_dropped;	/* (counted, for the log: whole clears, ranges, regions dropped by them) */
 static unsigned g_vm_types[4];		/* (research: regions asked by type - private, image, mapped, other) */
 static char g_mlr_okkeep[MLR_OK_N];	/* this region outlives the frame (private memory or an image) */
+static const char *g_mlr_okalloc[MLR_OK_N];	/* the allocation it is part of (VirtualQuery's AllocationBase) */
+
+/* The memory map's changes, by range (11 Dec 2026): at every setting's highest the map changed ~1.2 times a frame,
+ * so the whole cache went each frame (~92 VirtualQuery calls). Each hooked call now notes what it touches - a free's
+ * or a protection change's base and size, an unmapped view's base - in this ring, and the next memory check drops
+ * only the regions that overlap it (size 0: the rest of the allocation holding that base). Written from any thread
+ * (a slot taken by InterlockedIncrement, its seq written last); a slot not yet written, an overrun ring, another
+ * process's handle or arguments that cannot be read bump g_vm_gen instead: everything asked again, as before. */
+#define VM_RING 64
+static struct { volatile LONG seq; const char *base; SIZE_T size; } g_vm_ring[VM_RING];
+static volatile LONG g_vm_w;
+static LONG g_vm_r;
+
+/* From the hooked stubs (any thread, before the call goes on): kind 0 free, 1 protect - args (process, &base,
+ * &size, ...); 2, 3 unmap - (process, base, ...). Reads its arguments only after checking they can be read. */
+static void __cdecl vm_note(int kind, const DWORD *args)
+{
+	const char *base;
+	SIZE_T size = 0;
+	LONG k;
+	if (IsBadReadPtr(args, 12) || (HANDLE)args[0] != (HANDLE)-1) { InterlockedIncrement(&g_vm_gen); return; }
+	if (kind <= 1) {
+		if (IsBadReadPtr((void *)args[1], 4) || IsBadReadPtr((void *)args[2], 4)) { InterlockedIncrement(&g_vm_gen); return; }
+		base = *(const char *const *)args[1];
+		size = *(const SIZE_T *)args[2];
+	} else base = (const char *)args[1];
+	k = InterlockedIncrement(&g_vm_w) - 1;
+	g_vm_ring[k & (VM_RING - 1)].base = base;
+	g_vm_ring[k & (VM_RING - 1)].size = size;
+	InterlockedExchange(&g_vm_ring[k & (VM_RING - 1)].seq, k + 1);
+}
+
+/* The ring's ranges applied to the cache: the regions they touch dropped (main thread, from mlr_readable). */
+static void mlr_vm_drain(void)
+{
+	LONG w = g_vm_w;
+	int i, k;
+	if (w - g_vm_r > VM_RING) { InterlockedIncrement(&g_vm_gen); g_vm_r = w; return; }
+	for (; g_vm_r != w; g_vm_r++) {
+		const char *lo, *hi;
+		int slot = g_vm_r & (VM_RING - 1);
+		if (g_vm_ring[slot].seq != g_vm_r + 1) { InterlockedIncrement(&g_vm_gen); g_vm_r = w; return; }	/* (still being written) */
+		lo = (const char *)((ULONG_PTR)g_vm_ring[slot].base & ~(ULONG_PTR)0xFFF);
+		hi = g_vm_ring[slot].size ? (const char *)(((ULONG_PTR)g_vm_ring[slot].base + g_vm_ring[slot].size + 0xFFF) & ~(ULONG_PTR)0xFFF) : NULL;
+		g_vm_ranges++;
+		for (i = k = 0; i < g_mlr_nok; i++) {
+			int hit = hi ? (g_mlr_ok[i].lo < hi && g_mlr_ok[i].hi > lo)	/* overlaps the range */
+				     : (g_mlr_okalloc[i] <= lo && g_mlr_ok[i].hi > lo);	/* (size 0) in the allocation, at or past the base */
+			if (hit) { g_vm_dropped++; continue; }
+			g_mlr_ok[k] = g_mlr_ok[i]; g_mlr_okkeep[k] = g_mlr_okkeep[i]; g_mlr_okalloc[k] = g_mlr_okalloc[i]; k++;
+		}
+		g_mlr_nok = k;
+	}
+	g_mlr_last = 0;
+	g_mlr_next = 0;
+}
 
 static void mlr_vm_hooks(void)
 {
@@ -78,15 +134,24 @@ static void mlr_vm_hooks(void)
 	t = VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
 	if (!t) return;
 	for (i = 0; i < 4; i++) {
-		BYTE *f = (BYTE *)GetProcAddress(nt, names[i]), *tr = t + i * 32;
+		BYTE *f = (BYTE *)GetProcAddress(nt, names[i]), *tr = t + i * 64, *p;
 		LONGLONG old8, new8;
 		DWORD prot;
 		if (!f) continue;
 		if (f[0] != 0xB8 || ((ULONG_PTR)f & 7)) { say("mlr: %s is not the stub the shim knows - memory checks as before", names[i]); continue; }
-		/* lock inc dword [g_vm_gen]; mov eax, <its service number>; jmp back past that */
-		tr[0] = 0xF0; tr[1] = 0xFF; tr[2] = 0x05; *(DWORD *)(tr + 3) = (DWORD)&g_vm_gen;
-		memcpy(tr + 7, f, 5);
-		tr[12] = 0xE9; *(LONG *)(tr + 13) = (LONG)((DWORD)(f + 5) - (DWORD)(tr + 17));
+		/* pushad; pushfd; lea eax, [esp+0x28] (the call's arguments); push eax; push kind; call vm_note; add esp, 8;
+		 * popfd; popad; mov eax, <its service number>; jmp back past that */
+		p = tr;
+		*p++ = 0x60; *p++ = 0x9C;
+		*p++ = 0x8D; *p++ = 0x44; *p++ = 0x24; *p++ = 0x28;
+		*p++ = 0x50;
+		*p++ = 0x6A; *p++ = (BYTE)i;
+		*p++ = 0xE8; *(LONG *)p = (LONG)((DWORD)vm_note - (DWORD)(p + 4)); p += 4;
+		*p++ = 0x83; *p++ = 0xC4; *p++ = 0x08;
+		*p++ = 0x9D; *p++ = 0x61;
+		memcpy(p, f, 5); p += 5;
+		*p++ = 0xE9; *(LONG *)p = (LONG)((DWORD)(f + 5) - (DWORD)(p + 4)); p += 4;
+		FlushInstructionCache(GetCurrentProcess(), tr, 64);
 		old8 = *(volatile LONGLONG *)f;
 		new8 = old8;
 		((BYTE *)&new8)[0] = 0xE9;
@@ -97,10 +162,10 @@ static void mlr_vm_hooks(void)
 		FlushInstructionCache(GetCurrentProcess(), f, 8);
 		n++;
 	}
-	FlushInstructionCache(GetCurrentProcess(), t, 4096);
-	g_vm_hooked = n >= 3;	/* (NtUnmapViewOfSectionEx is new in Windows 10; the other three are needed) */
+	g_vm_hooked = g_vm_installed = n >= 3;	/* (NtUnmapViewOfSectionEx is new in Windows 10; the other three are needed) */
 	g_vm_seen = g_vm_gen;
-	say("mlr: memory map changes watched (%d of 4 ntdll calls) - readable regions kept across frames%s", n, g_vm_hooked ? "" : ": NOT, too few hooked");
+	g_vm_r = g_vm_w;
+	say("mlr: memory map changes watched by range (%d of 4 ntdll calls) - readable regions kept across frames%s", n, g_vm_hooked ? "" : ": NOT, too few hooked");
 }
 
 /* A kept shape's read begins: its memory asked afresh, once a region. */
@@ -119,7 +184,7 @@ static void mlr_regions_forget(void)
 	g_mlr_nno = g_mlr_nextno = 0;		/* (unreadable ones always: memory committed since is no longer left out) */
 	if (g_vm_hooked) {			/* the memory map watched: only regions that are not private memory or images go */
 		for (i = k = 0; i < g_mlr_nok; i++)
-			if (g_mlr_okkeep[i]) { g_mlr_ok[k] = g_mlr_ok[i]; g_mlr_okkeep[k] = 1; k++; }
+			if (g_mlr_okkeep[i]) { g_mlr_ok[k] = g_mlr_ok[i]; g_mlr_okkeep[k] = 1; g_mlr_okalloc[k] = g_mlr_okalloc[i]; k++; }
 		g_mlr_nok = k;
 	} else g_mlr_nok = 0;
 	g_mlr_last = 0;
@@ -155,7 +220,8 @@ __attribute__((noinline)) static int mlr_readable(const void *p, size_t n)
 	int i;
 	if (!p || (ULONG_PTR)p < 0x10000 || e < a) return 0;
 	g_mlr_nread++;
-	if (g_vm_hooked && g_vm_gen != g_vm_seen) {	/* the memory map changed: every region asked again */
+	if (g_vm_hooked && g_vm_w != g_vm_r) mlr_vm_drain();	/* the memory map changed here and there: those regions asked again */
+	if (g_vm_hooked && g_vm_gen != g_vm_seen) {	/* ... or in a way not known: every region asked again */
 		g_vm_seen = g_vm_gen;
 		g_mlr_nok = g_mlr_last = g_mlr_next = 0;
 		g_mlr_nokf = 0;
@@ -193,6 +259,7 @@ ask:
 	if (g_mlr_nok < MLR_OK_N) i = g_mlr_nok++;
 	else { i = g_mlr_next; g_mlr_next = (g_mlr_next + 1) % MLR_OK_N; }
 	g_mlr_okkeep[i] = mi.Type == MEM_PRIVATE || mi.Type == MEM_IMAGE;
+	g_mlr_okalloc[i] = mi.AllocationBase;
 	g_vm_types[mi.Type == MEM_PRIVATE ? 0 : mi.Type == MEM_IMAGE ? 1 : mi.Type == MEM_MAPPED ? 2 : 3]++;	/* (research: what the regions are) */
 	g_mlr_ok[i].lo = mi.BaseAddress;
 	g_mlr_ok[i].hi = (const char *)mi.BaseAddress + mi.RegionSize;

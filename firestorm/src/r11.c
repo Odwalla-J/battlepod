@@ -3146,7 +3146,12 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "lookupshadows")) R.lookup_shadows = (int)v;
 	else if (!strcmp(name, "splshadows")) R.spl_on = (int)v;
 	else if (!strcmp(name, "pntshadows")) R.pnt_on = (int)v;
-	else if (!strcmp(name, "pntallfaces")) R.pnt_allfaces = (int)v;	/* research: every shape into all six faces (the face test off) */
+	else if (!strcmp(name, "pntallfaces")) R.pnt_allfaces = (int)v;
+	else if (!strcmp(name, "vmcache")) {	/* research: the memory checks' regions kept across frames (1) or not (0) */
+		g_vm_hooked = v != 0 && g_vm_installed;
+		g_vm_seen = g_vm_gen; g_vm_r = g_vm_w; g_mlr_nok = g_mlr_last = g_mlr_next = 0;
+		say("d3d11: memory checks' regions kept across frames: %s", g_vm_hooked ? "yes" : "no");
+	}	/* research: every shape into all six faces (the face test off) */
 	else if (!strcmp(name, "lamps")) g_lamps_on = v != 0;	/* street lamps (r11lamps.c) */
 	else if (!strcmp(name, "lampsdraw")) g_lamps_inject = v != 0;
 	else if (!strcmp(name, "splfake")) g_r11_splfake = (int)v;
@@ -5079,10 +5084,11 @@ static int r11_present(struct dev *d)
 			say("d3d11: world draw parts per frame: tex scan %.2f ms, normals pre-pass %.2f, main loop %.2f; %.1f calls a frame",
 			    R.tw[0] / R.t_frames / 1000, R.tw[1] / R.t_frames / 1000, R.tw[2] / R.t_frames / 1000, (double)R.t_calls / R.t_frames);
 			memset(R.tw, 0, sizeof R.tw); R.t_calls = 0;
-			say("d3d11: memory checks per frame: %u, of them system calls %u (kept shapes' %u, refused %u; up to %u regions a frame; memory map changed %.1f times a frame)",
+			say("d3d11: memory checks per frame: %u, of them system calls %u (kept shapes' %u, refused %u; up to %u regions a frame; whole clears %.1f a frame)",
 			    g_mlr_nread / R.t_frames, g_mlr_nvq / R.t_frames, g_mlr_nvqf / R.t_frames, g_mlr_nvqno / R.t_frames, g_mlr_nokmax, (double)g_vm_clears / R.t_frames);
-			say("d3d11:   regions asked: private %u, image %u, mapped %u, other %u", g_vm_types[0], g_vm_types[1], g_vm_types[2], g_vm_types[3]);
-			g_vm_clears = 0; memset(g_vm_types, 0, sizeof g_vm_types);
+			say("d3d11:   regions asked: private %u, image %u, mapped %u, other %u; memory map changes by range %.1f a frame, %u regions dropped by them",
+			    g_vm_types[0], g_vm_types[1], g_vm_types[2], g_vm_types[3], (double)g_vm_ranges / R.t_frames, g_vm_dropped);
+			g_vm_clears = g_vm_ranges = g_vm_dropped = 0; memset(g_vm_types, 0, sizeof g_vm_types);
 			{ int q; for (q = 0; q < 16 && g_mlr_noc[q].from; q++) {
 				if (g_mlr_noc[q].n > R.t_frames) {
 					HMODULE mod = NULL;

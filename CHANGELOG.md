@@ -15,7 +15,11 @@ All notable changes to this project are documented here. The format follows
   NtProtectVirtualMemory and NtUnmapViewOfSection(Ex); these are hooked to
   bump a counter (an atomic 8-byte patch of each stub), and private memory's
   regions are kept until it moves - about once every ten frames. 5-7 calls a
-  frame now. `[d3d11] vm_cache=0` goes back to the old way.
+  frame now. `[d3d11] vm_cache=0` goes back to the old way. Then by range:
+  each hooked call notes what it touches (a free's or protection change's
+  base and size, an unmapped view's base) and only the cached regions it
+  overlaps are dropped - at every setting's highest the map changed ~1.2
+  times a frame and the whole cache went with it (~92 calls); now ~0.
 - **Mech Bay: phones get the phone page by their browser too** (Firefox on
   Android had the desktop page), and `?desktop` keeps the desktop page again
   (a corrupted byte had stood for `\b` in its test).
