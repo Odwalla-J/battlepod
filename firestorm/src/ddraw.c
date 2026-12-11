@@ -3255,7 +3255,7 @@ static void widen_hooks(void)
 /* The pod's MFD target view (Pod::TargetViewCopy): each frame the game read-locks the 128x128 corner of the frame's
  * surface and copies 102 rows of 120 16-bit pixels out of it, 4 bytes a read. The surface is in graphics memory,
  * uncached for the CPU: the 9 Dec 2026 profile (re\tools\mw4prof.py, BigCity at night) had 11% of the game thread
- * on that one load. [d3d11] fast_readback (default: as [d3d11] enable, so Ultimate only) repoints its read-only
+ * on that one load (Firestorm's Direct3D 7 path: 21%). [d3d11] fast_readback (default 1, both editions) repoints its read-only
  * lock to fast_lock_rect: the same Lock, the corner then read in 16-byte loads (streaming loads where the CPU has
  * them) into a cached copy, whose address the game reads instead. Nothing is written back (the lock is read-only);
  * the game's own Pod::UnlockRect still unlocks the surface. */
@@ -3350,7 +3350,8 @@ static void tv_hooks(void)
 static void readback_hooks(void)
 {
 	static const DWORD sites[] = { 0x424627 };	/* Pod::TargetViewCopy's read-only lock (its write lock, 0x424724, stays) */
-	if (!cfg_int("d3d11", "fast_readback", cfg_int("d3d11", "enable", 0))) return;
+	if (!cfg_int("d3d11", "fast_readback", 1)) return;	/* (both editions since 11 Dec 2026, the user's choice: the same
+							 * picture; Firestorm's Direct3D 7 path saves ~3 ms a frame) */
 	if (repoint(sites, 1, MW4F_Pod_LockRect, fast_lock_rect)) say("pod MFD target view: read back fast");
 	else say("pod MFD target view: this MW4.exe is not the build the shim knows; read back as the game does");
 }

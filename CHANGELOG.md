@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Firestorm: the MFD target view's fast copy too**: `[d3d11] fast_readback`
+  now defaults to on in both editions (it had followed `enable`, so
+  Ultimate only). On Firestorm's Direct3D 7 path the game's own copy was
+  21% of the game thread; the game thread went from 56% to 34% of a core,
+  same picture. `fast_readback=0` turns it off.
 - **MLR shapes read only the primitives they use**: a shape's list at +0x14
   has room for +0x18 entries, but MLRClipper::DrawShape draws the first
   (byte) +0x1C of them; shapes made with room for 8 and one or two in use
