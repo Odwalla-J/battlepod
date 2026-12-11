@@ -24,6 +24,7 @@
 #define R11_VB_BYTES (8u << 20)
 #define R11_IB_BYTES (2u << 20)
 #define R11_TEXES 4096
+static int g_r11_drawfast;			/* (defined with the scene pass, r11_mlr_draw) */
 #define R11_LEVELS 13
 
 struct r11_tex {
@@ -3192,6 +3193,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "splshadows")) R.spl_on = (int)v;
 	else if (!strcmp(name, "pntshadows")) R.pnt_on = (int)v;
 	else if (!strcmp(name, "pntallfaces")) R.pnt_allfaces = (int)v;
+	else if (!strcmp(name, "drawfast")) g_r11_drawfast = v != 0;	/* research: the scene pass's normals the old way (0) */
 	else if (!strcmp(name, "vmcache")) {	/* research: the memory checks' regions kept across frames (1) or not (0) */
 		g_vm_hooked = v != 0 && g_vm_installed;
 		g_vm_seen = g_vm_gen; g_vm_r = g_vm_w; g_mlr_nok = g_mlr_last = g_mlr_next = 0;
@@ -4313,6 +4315,10 @@ static float *r11_th(float wx, float wz, int add)
 
 #define R11_MLR_VERTS 8192
 static float g_vvc[R11_MLR_VERTS][3], g_vnc[R11_MLR_VERTS][3];	/* a primitive's vertices in view space, their normals */
+static float g_vnu[R11_MLR_VERTS][3];		/* ... their normals' unit lengths (0 0 0: none) - drawfast */
+static float g_thw[R11_MLR_VERTS][3], g_ths[R11_MLR_VERTS][3];	/* a ground patch's vertices in the world, their triangles' normals summed */
+static char g_thu[R11_MLR_VERTS];		/* ... a triangle uses it */
+static int g_r11_drawfast = 1;			/* the scene pass's normals the quicker way (r11 drawfast 0: as before, research) */
 
 static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 {
@@ -4365,6 +4371,35 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			int nv, ni;
 			if (!mlr_readable(prims[k], 4) || *(const DWORD *)prims[k] != MLR_TERRAIN2_VT) continue;
 			if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni)) continue;
+			if (g_r11_drawfast && nv <= R11_MLR_VERTS) {	/* each vertex's triangles summed here, then one r11_th a vertex:
+				 * a call a triangle's corner was ~6 a vertex, r11_th 6% of the game thread (11 Dec 2026) */
+				int j;
+				for (j = 0; j < nv; j++) {
+					const float *P = pv + j * 3;
+					g_thw[j][0] = M[0] * P[0] + M[1] * P[1] + M[2] * P[2] + M[3];
+					g_thw[j][1] = M[4] * P[0] + M[5] * P[1] + M[6] * P[2] + M[7];
+					g_thw[j][2] = M[8] * P[0] + M[9] * P[1] + M[10] * P[2] + M[11];
+					g_ths[j][0] = g_ths[j][1] = g_ths[j][2] = 0;
+					g_thu[j] = 0;
+				}
+				for (t = 0; t + 2 < ni; t += 3) {
+					const float *a, *b, *cc;
+					float e1[3], e2[3], nn[3];
+					int e;
+					if (ix[t] >= nv || ix[t + 1] >= nv || ix[t + 2] >= nv) continue;
+					a = g_thw[ix[t]]; b = g_thw[ix[t + 1]]; cc = g_thw[ix[t + 2]];
+					for (e = 0; e < 3; e++) { e1[e] = b[e] - a[e]; e2[e] = cc[e] - a[e]; }
+					nn[0] = e1[1] * e2[2] - e1[2] * e2[1]; nn[1] = e1[2] * e2[0] - e1[0] * e2[2]; nn[2] = e1[0] * e2[1] - e1[1] * e2[0];
+					if (nn[1] < 0) { nn[0] = -nn[0]; nn[1] = -nn[1]; nn[2] = -nn[2]; }	/* up */
+					for (e = 0; e < 3; e++) { float *o = g_ths[ix[t + e]]; o[0] += nn[0]; o[1] += nn[1]; o[2] += nn[2]; g_thu[ix[t + e]] = 1; }
+				}
+				for (j = 0; j < nv; j++) {
+					float *o;
+					if (!g_thu[j] || !(o = r11_th(g_thw[j][0], g_thw[j][2], 1))) continue;
+					o[0] += g_ths[j][0]; o[1] += g_ths[j][1]; o[2] += g_ths[j][2];
+				}
+				continue;
+			}
 			for (t = 0; t + 2 < ni; t += 3) {
 				float w[3][3], e1[3], e2[3], nn[3];
 				int e;
@@ -4588,6 +4623,16 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			/* the game's lighting off for this primitive (its render state's bit 0x00200000: most buildings,
 			 * lit in their textures): drawn white as the game draws it - its normal stored 4 times long, which
 			 * mlr_lit takes for "unlit" (6 December; before, all were lit and such buildings came out near black) */
+			if (smooth && g_r11_drawfast) {	/* each vertex's smooth normal made unit once (a square root and three
+							 * divisions at every triangle's corner had been, ~6 a vertex) */
+				int j;
+				for (j = 0; j < nv; j++) {
+					const float *sn = g_vnc[j];
+					float sl = sqrtf(sn[0] * sn[0] + sn[1] * sn[1] + sn[2] * sn[2]);
+					if (sl > 1e-12f) { g_vnu[j][0] = sn[0] / sl; g_vnu[j][1] = sn[1] / sl; g_vnu[j][2] = sn[2] / sl; }
+					else g_vnu[j][0] = g_vnu[j][1] = g_vnu[j][2] = 0;
+				}
+			}
 			nlen = tf ? 2.0f : (R.mlr_unlit && mlr_readable((const BYTE *)prims[k] + 0x24, 4)
 				&& (*(const DWORD *)((const BYTE *)prims[k] + 0x24) & 0x00200000)) ? 4.0f : tex->cut && R.twoside ? 1.2f : 1.0f;	/* (the ground: 2; cut-out: 1.2) */
 			for (t = 0; t + 2 < ni && n + 3 <= max; t += 3) {
@@ -4628,6 +4673,21 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 				/* towards the camera: against the way from it to the triangle (the normal's z
 				 * alone is no guide when the camera looks along the surface - the ground ahead) */
 				if (nn[0] * (vv[0][0] + vv[1][0] + vv[2][0]) + nn[1] * (vv[0][1] + vv[1][1] + vv[2][1]) + nn[2] * (vv[0][2] + vv[1][2] + vv[2][2]) > 0) l = -l;
+				if (smooth && g_r11_drawfast) {
+					float il = 1.0f / l;
+					for (e = 0; e < 3; e++) {
+						const float *u = g_vnu[ix[t + e]];
+						float f[3] = { nn[0] * il, nn[1] * il, nn[2] * il }, dp = u[0] * f[0] + u[1] * f[1] + u[2] * f[2];
+						if (u[0] != 0 || u[1] != 0 || u[2] != 0) {
+							float sg = dp < 0 ? -1.0f : 1.0f;	/* the face's side (the triangles' winding may differ) */
+							if (dp * sg > 0.5f) { f[0] = u[0] * sg; f[1] = u[1] * sg; f[2] = u[2] * sg; }	/* else a crease: the face's own */
+						}
+						q[e][6] = f[0] * nlen; q[e][7] = f[1] * nlen; q[e][8] = f[2] * nlen;
+					}
+					memcpy(out + n * 9, q, sizeof q);
+					n += 3;
+					continue;
+				}
 				for (e = 0; e < 3; e++) {
 					float f[3] = { nn[0] / l, nn[1] / l, nn[2] / l }, *sn = smooth ? g_vnc[ix[t + e]] : NULL, sl, dp;
 					if (sn && (sl = sqrtf(sn[0] * sn[0] + sn[1] * sn[1] + sn[2] * sn[2])) > 1e-12f) {

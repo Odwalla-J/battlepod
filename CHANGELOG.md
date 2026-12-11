@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The scene pass does its normals with less repetition (Direct3D 11)**:
+  the ground's smoothed normals were added to their 0.25 m grid once per
+  triangle corner (~6 lookups a vertex) - each vertex's triangles are now
+  summed first and looked up once; and each vertex's smoothed normal is made
+  unit once, not at every triangle corner (a square root and three
+  divisions each). Same picture (same-moment snapshots compared);
+  `r11 drawfast 0` (research) switches back live.
 - **Textures found by an index, not a walk of the list (Direct3D 11)**: with
   the HD pack in, every lookup of the renderer's copy of a game texture
   walked thousands of entries - 10% of the game thread on BigCity with every
