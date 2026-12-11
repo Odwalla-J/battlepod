@@ -1652,11 +1652,39 @@ static int fb_draw(void *dev7, D3DPRIMITIVETYPE t, DWORD fvf, const void *v, DWO
 static void fb_unlocked(void *s, LPRECT r);
 static int fb_sheet_for(struct r11_tex *t);
 
+/* The textures by surface: an open-addressed index into R.tx (entry + 1; 0 empty). A walk of the whole list per
+ * lookup was 10% of the game thread on BigCity with every setting at its highest (11 Dec 2026). Entries are
+ * added as R.tx grows; a slot reused for another surface (the list full) or a shorter list means it is built
+ * again. A hit is the entry whose surface it is - a stale index slot is passed over. */
+#define R11_TXH 16384
+static unsigned short g_txh[R11_TXH];
+static int g_txh_n = -1;		/* the entries indexed (R.ntx when built); -1: build it again */
+
+static unsigned r11_txh_slot(const void *s)
+{
+	return (unsigned)(((ULONG_PTR)s >> 3) * 2654435761u) >> 18;	/* (14 bits) */
+}
+
+static void r11_txh_put(int i)
+{
+	unsigned h = r11_txh_slot(R.tx[i].s);
+	while (g_txh[h]) h = (h + 1) & (R11_TXH - 1);
+	g_txh[h] = (unsigned short)(i + 1);
+}
+
 static struct r11_tex *r11_find(LPDIRECTDRAWSURFACE7 s)
 {
+	unsigned h;
 	int i;
-	for (i = 0; i < R.ntx; i++)
-		if (R.tx[i].s == s) return &R.tx[i];
+	if (g_txh_n != R.ntx) {			/* (built again: a slot reused, or the list not as indexed) */
+		memset(g_txh, 0, sizeof g_txh);
+		for (i = 0; i < R.ntx; i++) r11_txh_put(i);
+		g_txh_n = R.ntx;
+	}
+	for (h = r11_txh_slot(s); g_txh[h]; h = (h + 1) & (R11_TXH - 1)) {
+		i = g_txh[h] - 1;
+		if (i < R.ntx && R.tx[i].s == s) return &R.tx[i];
+	}
 	return NULL;
 }
 
@@ -1890,10 +1918,12 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 				if (R.tx[i].used < R.tx[old].used) old = i;
 			r11_tex_free(&R.tx[old]);
 			t = &R.tx[old];
+			g_txh_n = -1;			/* (another surface in that slot: the index built again) */
 		} else t = &R.tx[R.ntx++];
 		memset(t, 0, sizeof *t);
 		t->s = s;
 		t->gen = 1;
+		if (g_txh_n >= 0 && g_txh_n == R.ntx - 1 && t == &R.tx[R.ntx - 1]) { r11_txh_put(R.ntx - 1); g_txh_n = R.ntx; }
 	}
 	t->used = R.frame;
 	if (t->srv && t->gen == t->upgen && (!t->rendered || t->upframe == R.frame)) return t;
@@ -1925,6 +1955,21 @@ static struct r11_tex *r11_texture(LPDIRECTDRAWSURFACE7 s)
 		if (sd.ddpfPixelFormat.dwFlags & DDPF_FOURCC) {
 			if (R.texfail++ < 10) say("d3d11: texture %p is %.4s - not read", (void *)s, (char *)&sd.ddpfPixelFormat.dwFourCC);
 			return NULL;
+		}
+	}
+	if (t->nlv > 1) {	/* the mip levels found again from the surface itself: GameOS destroys textures whatever their count
+			 * and may make another of the same size at the same address - the levels kept were the old one's,
+			 * destroyed (a Lock on one faulted, BigCity at every setting's highest, 11 Dec 2026) */
+		LPDIRECTDRAWSURFACE7 cur = s, next;
+		DDSCAPS2 c2;
+		memset(&c2, 0, sizeof c2);
+		c2.dwCaps = DDSCAPS_TEXTURE | DDSCAPS_MIPMAP;
+		t->lv[0] = s;
+		t->nlv = 1;
+		while (t->nlv < R11_LEVELS && SUCCEEDED(IDirectDrawSurface7_GetAttachedSurface(cur, &c2, &next)) && next) {
+			t->lv[t->nlv++] = next;
+			IDirectDrawSurface7_Release(next);
+			cur = next;
 		}
 	}
 	for (k = 0; k < t->nlv; k++) {

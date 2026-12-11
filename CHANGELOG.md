@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Textures found by an index, not a walk of the list (Direct3D 11)**: with
+  the HD pack in, every lookup of the renderer's copy of a game texture
+  walked thousands of entries - 10% of the game thread on BigCity with every
+  setting at its highest. An open-addressed index by surface now (rebuilt
+  when a slot is reused; a hit is always checked against the entry).
+- **No more reading a destroyed texture's mip levels**: GameOS destroys
+  textures whatever their reference count and can make another of the same
+  size at the same address; the renderer kept the old one's mip-level list
+  and, when the picture changed, read those destroyed surfaces (a fault in
+  the max-settings BigCity showcase). The levels are now found again from
+  the live surface whenever a texture is read.
 - **Memory checks without asking Windows each frame (Direct3D 11)**: the
   regions the renderer found readable were forgotten twice a frame and asked
   again (~110-200 VirtualQuery calls a frame, 7-11% of the game thread on
