@@ -119,9 +119,13 @@ def main():
     if not best:
         sys.exit('no captures of %s' % a.tag)
     d0, f, ob = best
+    # The bot's parts: those within --radius of its torso. (Of the nearest shape, a foot as often as not,
+    # cut a big 'Mech's far arm off: the Behemoth's both, 3.4 - 5.4 m from its torso.)
     root = ob[0][1]['m']
     rx, ry, rz = root[3], root[7], root[11]
     parts = [s for d, s in ob if math.dist((s['m'][3], s['m'][7], s['m'][11]), (rx, ry, rz)) < a.radius]
+    body = max(parts, key=lambda s: sum(len(p['v']) for p in s['prims']))['m']
+    parts = [s for d, s in ob if math.dist((s['m'][3], s['m'][7], s['m'][11]), (body[3], body[7], body[11])) < a.radius]
     print('%s: the bot %.1f m away, %d shapes' % (os.path.basename(f), d0, len(parts)))
     # The bot's torso is turned on its legs (torso twist; it aims at the player): turned back, over the
     # legs, about the torso's upright axis. The torso's front is its matrix's z column (it faces the
@@ -172,7 +176,9 @@ def main():
         d1 = abs((f1 - toward + math.pi) % (2 * math.pi) - math.pi)
         d2 = abs((f2 - toward + math.pi) % (2 * math.pi) - math.pi)
         return f1 if d1 < d2 else f2
-    upper = [s for s in parts if near(heading(s['m']), th) and s['m'][7] > ty - 3.0]
+    # (a part made facing backwards turns with the torso too: the Cauldron-Born's shoulder cannon)
+    upper = [s for s in parts if (near(heading(s['m']), th) or near(heading(s['m']), th + math.pi))
+             and s['m'][7] > ty - 3.0]
     lower = [s for s in parts if s not in upper]
     lu, ll = lateral(upper), lateral(lower)
     tf = square(lu, th) if lu is not None else th      # the torso's front: on its z column's side
