@@ -288,6 +288,25 @@ class Hub:
             if pod.remote:
                 print("hub: seat %d waits for a cockpit on another PC (--net-node %d)" % (pod.node, pod.node))
                 continue
+            self.launch_one(pod)
+
+    def relaunch(self, pod, now):
+        """A CPU racer whose pod has stopped racing - alive, but its racer
+        silent - is started again from cold, and joins as it did at first."""
+        print("hub: pod %d's racer has gone quiet; starting that pod again" % pod.node, flush=True)
+        if pod.proc:
+            pod.proc.kill()
+            try:
+                pod.proc.wait(5)
+            except subprocess.TimeoutExpired:
+                pass
+        pod.addr, pod.down, pod.respawn_at, pod.swept, pod.moded = None, False, 0.0, 0, 0
+        pod.started = now
+        self.mechs.pop(pod.node, None)
+        self.launch_one(pod, append=True)
+
+    def launch_one(self, pod, append=False):
+        if True:
             exe = "cockpit.exe" if pod.human else "battlepod.exe"
             cmd = [os.path.join(self.args.bin or os.path.join(ROOT, "build"), exe),
                    os.path.join(self.gf, "Full_Load_3_0")] + POD_ARGS + [
@@ -299,7 +318,7 @@ class Hub:
                 cmd += self.args.human_args.split()
             logs = self.args.logs or os.path.join(ROOT, "build")
             os.makedirs(logs, exist_ok=True)
-            pod.log = open(os.path.join(logs, "pod%d.log" % pod.node), "w")
+            pod.log = open(os.path.join(logs, "pod%d.log" % pod.node), "a" if append else "w")
             pod.proc = subprocess.Popen(cmd, stdout=pod.log, stderr=subprocess.STDOUT,
                                         cwd=ROOT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
                                         if not pod.human else 0)
@@ -383,15 +402,21 @@ class Hub:
             if by and by != src.node and time.time() - at < 15:
                 self.kills.append((time.time() - self.t0, src.node, by))
             src.down = True
-        if (op == 0xD4 and self.zones is not None and os.environ.get("HUB_OBJTYPE") == "12" and src
-                and not src.down and time.time() - src.started > self.args.settle):
+        if (op == 0xD4 and os.environ.get("HUB_OBJTYPE") == "12" and src and not src.down
+                and time.time() - src.started > self.args.settle):
             # A racer out of the race - off the track, wrecked - is parked at
             # the origin and its pod sends D4 every five seconds or so, asking
-            # to be put back: as the console did, on its start line again.
-            print("hub: pod %d's racer is out at %.0f s" % (src.node, time.time() - self.t0), flush=True)
-            self.kills.append((time.time() - self.t0, src.node, 0))
-            src.down = True
-            src.respawn_at = time.time() + (self.args.respawn if self.args.respawn > 0 else 3.0)
+            # to be put back. Every pod also sends one D4 as its race begins,
+            # so it is the second within a few seconds that means out.
+            t = time.time()
+            if t - getattr(src, "d4_at", 0) < 12.0:
+                print("hub: pod %d's racer is out at %.0f s" % (src.node, t - self.t0), flush=True)
+                self.kills.append((t - self.t0, src.node, 0))
+                src.down = True
+                src.respawn_at = t + (self.args.respawn if self.args.respawn > 0 else 1.0)
+                src.d4_at = 0
+            else:
+                src.d4_at = t
         if op in (0xE2, 0xED) and self.args.debug:
             print("hub: pod %s sent %s" % (src.node if src else "?",
                   " ".join("%02X" % b for b in packet[:0x40])), flush=True)
@@ -586,9 +611,17 @@ class Hub:
         did: its MECH_CLASS to every pod, PLAYER_LINK to its own."""
         pod.down, pod.respawn_at = False, 0.0
         pod.started, pod.moded, pod.firing = now, 0, False
+        pod.swept = 0       # (a racer built again has its controls to learn again)
         # A racer is built again on its own pod only: the others still have
         # it, and a second 0xE4 for it takes every pod out of the race.
         racer = os.environ.get("HUB_OBJTYPE") == "12"
+        if racer and pod.addr:
+            # The old racer freed first (0xE8, the thing at +0x08: its class
+            # teardown, then a free slot): 0xE4 only ORs its flags into a
+            # thing's, so a racer wrecked a certain way - flags 0x07C0 set -
+            # built again over itself stays wrecked, its pod silent.
+            if os.environ.get("HUB_TEARDOWN"):
+                self.send(pod, b"P", addressed(pkt(0xE8, 0x40, [(0x08, ">l", pod.node)]), pod.node))
         for other in self.pods:
             if other.addr and (other is pod or not racer):
                 self.send(other, b"P", pod.mech_pkt)
@@ -653,6 +686,11 @@ class Hub:
                 for pod in self.pods:
                     if pod.down and pod.respawn_at and now >= pod.respawn_at and pod.addr:
                         self.respawn(pod, now)
+                    m = self.mechs.get(pod.node)
+                    if (os.environ.get("HUB_OBJTYPE") == "12" and not pod.human and not pod.remote and pod.addr
+                            and not pod.down and m and m.seen and now - m.seen > 8.0
+                            and now - pod.started > self.args.settle + 8.0):
+                        self.relaunch(pod, now)
                 if now - last_pilot >= 0.1:
                     for pod in self.pods:
                         if not pod.human and pod.addr:

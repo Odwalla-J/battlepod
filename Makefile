@@ -31,7 +31,7 @@ OBJS := $(BUILD)/battlepod.o $(BUILD)/m68kcpu.o $(BUILD)/m68kdasm.o \
 all: $(BUILD)/battlepod.exe
 
 $(BUILD)/battlepod.exe: $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $(OBJS) -lm $(NETLIBS)
+	$(CC) $(CFLAGS) -o $@ $(OBJS) -lm $(NETLIBS) $(if $(NETLIBS),-lwinmm,)
 
 HDRS := src/rio.h src/mesh.h src/raster.h src/rig.h src/scene.h src/fx.h src/sound.h
 

@@ -2382,6 +2382,9 @@ static void live_rp_calibrate(void)
 
 	if (!live_rp() || !v || m68k_read_memory_32(v + 2) != 12) return;
 	if (v != viewer) { viewer = v; stage = 0; }
+	/* A racer torn down and built again (out of the race, put back) starts
+	 * its calibration over: the throttle's highest seen is back to -1000. */
+	if (stage >= 5 && (int16_t)m68k_read_memory_16(0x0217CF6Au) == -1000) stage = 0;
 	if (stage >= 5) return;
 	stage++;
 	lo = stage % 2 == 1;
@@ -3037,6 +3040,55 @@ static void rioport_poll(uint32_t now)
  * its game many times faster than the pods around it. */
 static int g_realtime;
 
+#ifdef _WIN32
+#include <windows.h>
+#include <mmsystem.h>
+#endif
+/* The main loop's idle: Get_Event's return with nothing due (see main). */
+#ifdef BATTLEPOD_SDL
+#define LIVE_ON g_live
+#else
+#define LIVE_ON 0
+#endif
+#define IDLE_PC 0x02138F66u
+static int g_idle = 1;			/* --no-idle: spin as the 68020 did */
+
+/* Only an empty pass counts: the loop also carries work done a piece at a
+ * time - the loader, the audio download - between Get_Event's calls. A pass
+ * that came round in fewer than IDLE_PASS instructions did nothing but look,
+ * and IDLE_RUN of those in a row is a pod with nothing to do. */
+#define IDLE_PASS 1500
+#define IDLE_RUN  8
+#define IDLE_SKIP 20000		/* instructions a millisecond's pause stands for (~24 M a second) */
+static uint64_t g_idle_hits, g_idle_sleeps, g_idle_gap;
+
+static int idle_due(uint64_t step)
+{
+	static uint64_t last;
+	static int run;
+	uint64_t gap = step - last;
+	last = step;
+	if (m68k_get_reg(NULL, M68K_REG_D0) != 0) { run = 0; return 0; }
+	g_idle_hits++;
+	g_idle_gap += gap < 100000 ? gap : 100000;
+	if (gap > IDLE_PASS) { run = 0; return 0; }
+	if (++run < IDLE_RUN) return 0;
+	g_idle_sleeps++;
+	return 1;
+}
+
+static void idle_wait(void)
+{
+#ifdef _WIN32
+	static int period;
+	if (!period) { timeBeginPeriod(1); period = 1; }
+	Sleep(1);
+#else
+	struct timespec t = { 0, 1000000 };
+	nanosleep(&t, NULL);
+#endif
+}
+
 static uint32_t wall_hundredths(void)
 {
 #ifdef _WIN32
@@ -3403,14 +3455,17 @@ static uint32_t dl_string(uint32_t ti_byte_addr, uint32_t at, uint32_t room,
 
 static uint8_t g_fill[3];		/* the renderer's $160 colour: its state */
 
-static void dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
+/* Returns the longwords the stream took, its $000 included - which can be more
+ * than the record holding it says (Red Planet's say 255 of 463). */
+static uint32_t dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
 {
 	int guard = 0, x = 0, y = 0;
+	uint32_t start = at;
 	while (room && guard++ < 2048) {
 		uint32_t op = dl_word(ti_byte_addr, at), len;
 		if (op & 0x1F || op > 0x300) {
 			rslog("        item $%X unknown; stopping\n", op);
-			return;
+			return at - start;
 		}
 		len = g_item_len[op / 0x20];
 		if (len == 0) {
@@ -3434,7 +3489,8 @@ static void dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
 			}
 			rslog("\n");
 		}
-		if (op == 0 || len > room) return;
+		if (op == 0) return at - start + 1;
+		if (len > room) return at - start;
 		/* $100 x y sets a screen position; $240 id draws there. */
 		if (op == 0x2C0 && len >= 2) {
 			g_frame_cur.sky = dl_word(ti_byte_addr, at + 1);
@@ -3480,6 +3536,7 @@ static void dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
 		at += len;
 		room -= len;
 	}
+	return at - start;
 }
 
 
@@ -3609,8 +3666,13 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 				      dl_word(ti_byte_addr, q + 3));
 			}
 		} else if (type == 7) {
+			/* The stream to its $000 - past the end the record states,
+			 * to the end of the list if need be - and the record as long
+			 * as the stream turned out to be. */
+			uint32_t used;
 			rslog("    items     %u longwords\n", len - 2);
-			dl_items(ti_byte_addr, at + 2, len - 2);
+			used = dl_items(ti_byte_addr, at + 2, count + 1 > at + 2 ? count + 1 - (at + 2) : 0);
+			if (used > len - 2) len = used + 2;
 		} else {
 			uint32_t k;
 			rslog("    type %u, %u longwords\n", type, len);
@@ -3803,6 +3865,52 @@ static int g_snap;
 static uint32_t g_snap_base, g_snap_len, g_snap_every, g_snap_next;
 static char g_snap_path[512];
 static FILE *g_snap_f;
+
+/* BATTLEPOD_PROFILE=FILE (%d the node): the pc every 4096 instructions,
+ * counted, and the busiest written out as the run ends - where a pod spends
+ * its time. */
+#define PROF_N 65536
+static uint32_t g_prof_pc[PROF_N], g_prof_n[PROF_N];
+static int g_prof_on = -1;
+
+static void prof_sample(uint32_t pc)
+{
+	uint32_t h = (pc * 2654435761u) >> 16;
+	int k;
+	for (k = 0; k < 64; k++, h = (h + 1) & (PROF_N - 1)) {
+		if (g_prof_pc[h] == pc || !g_prof_n[h]) {
+			g_prof_pc[h] = pc;
+			g_prof_n[h]++;
+			return;
+		}
+	}
+}
+
+static int prof_cmp(const void *a, const void *b)
+{
+	uint32_t x = g_prof_n[*(const int *)a], y = g_prof_n[*(const int *)b];
+	return x < y ? 1 : x > y ? -1 : 0;
+}
+
+static void prof_report(void)
+{
+	static int idx[PROF_N];
+	const char *path = getenv("BATTLEPOD_PROFILE");
+	char p[512];
+	uint64_t total = 0;
+	FILE *f;
+	int i, n = 0;
+	if (!path) return;
+	snprintf(p, sizeof p, path, g_netnode);
+	if (!(f = fopen(p, "w"))) return;
+	for (i = 0; i < PROF_N; i++)
+		if (g_prof_n[i]) { idx[n++] = i; total += g_prof_n[i]; }
+	qsort(idx, (size_t)n, sizeof *idx, prof_cmp);
+	fprintf(f, "%llu samples\n", (unsigned long long)total);
+	for (i = 0; i < n && i < 200; i++)
+		fprintf(f, "%08X %8u %5.2f%%\n", g_prof_pc[idx[i]], g_prof_n[idx[i]], 100.0 * g_prof_n[idx[i]] / (double)total);
+	fclose(f);
+}
 
 static void snap_poll(void)
 {
@@ -4802,6 +4910,7 @@ int main(int argc, char **argv)
 		 * given as hex - a control value is not text. */
 		else if (!strcmp(a, "--rio-late") && i + 1 < argc) g_rio_late = atoi(argv[++i]);
 		else if (!strcmp(a, "--realtime")) g_realtime = 1;
+		else if (!strcmp(a, "--no-idle")) g_idle = 0;
 		else if (!strcmp(a, "--net") && i + 1 < argc) {
 			if (!net_open(argv[++i])) { fprintf(stderr, "--net wants HOST:PORT\n"); return 1; }
 			g_net = 1;
@@ -4962,6 +5071,10 @@ int main(int argc, char **argv)
 		if (g_realtime && (step & 0xFFF) == 0) realtime_pace();
 		if (g_rec && (step & 0xFFF) == 0) rec_poll();
 		if (g_snap && (step & 0xFFF) == 0) snap_poll();
+		if (g_prof_on && (step & 0xFFF) == 0) {
+			if (g_prof_on < 0) g_prof_on = getenv("BATTLEPOD_PROFILE") != NULL;
+			if (g_prof_on) prof_sample(pc);
+		}
 		if (g_monstub && (pc - g_monstub) < MON_SLOTS * MON_STUB_SZ &&
 		    !((pc - g_monstub) % MON_STUB_SZ)) {
 			uint32_t slot = (pc - g_monstub) / MON_STUB_SZ;
@@ -4985,6 +5098,38 @@ int main(int argc, char **argv)
 			if (g_quit) { stop = "window closed"; break; }
 		}
 #endif
+		/* The main loop is a busy loop (0x02138A64): Get_Event (0x02122154)
+		 * returns 0 when nothing is due, and it is called again at once.
+		 * On the 68020 that was free; here it is a core per pod. A pod
+		 * running in real time sleeps a millisecond there instead - its
+		 * clock still the wall's, its inputs still polled - which is all
+		 * the difference it can see. (Both titles: the same ROM.) */
+		if (pc == IDLE_PC && g_idle && (g_realtime || LIVE_ON) && idle_due(step)) {
+			/* The devices keep time by instructions - the timebase ticks
+			 * every g_clock_div, a serial byte takes g_txbusy, the
+			 * renderer's line g_rirq_pending - so the instructions this
+			 * pause stands for are counted off them, as if the CPU had
+			 * spun here through them, which is all it would have done. */
+			uint64_t k = IDLE_SKIP, n = (step + k) / g_clock_div - step / g_clock_div;
+			while (n--) clock_tick();
+			g_txbusy = g_txbusy > k ? g_txbusy - (uint32_t)k : 0;
+			if (g_rirq_pending > 1) g_rirq_pending = (uint64_t)g_rirq_pending > k + 1 ? g_rirq_pending - (int)k : 1;
+			step += k;
+			idle_wait();
+			if (g_realtime) realtime_pace();
+			if (g_net) net_poll(g_clock_val);
+#ifdef BATTLEPOD_SDL
+			if (g_live) {
+				static Uint32 pumped;
+				Uint32 now = SDL_GetTicks();
+				if (now - pumped >= 8) {
+					pumped = now;
+					live_pump(step);
+					if (g_quit) { stop = "window closed"; break; }
+				}
+			}
+#endif
+		}
 
 		if (!mapped(pc)) { stop = "pc left mapped memory"; break; }
 		if (g_vector_hit) { stop = "took an exception with no vector table"; break; }
@@ -5072,6 +5217,11 @@ int main(int argc, char **argv)
 	if (g_peeks) peek_report();
 	if (g_scenefile) scene_report();
 	if (g_frameout) frame_report();
+	prof_report();
+	if (g_idle_hits)
+		printf("idle: %llu empty passes (%llu instructions each, on average), %llu sleeps\n",
+		       (unsigned long long)g_idle_hits, (unsigned long long)(g_idle_gap / g_idle_hits),
+		       (unsigned long long)g_idle_sleeps);
 	if (g_pkt_queued)
 		printf("\npackets: %u queued, the wire polled %d times\n",
 		       g_pkt_queued, g_pkt_delivered);
