@@ -123,11 +123,18 @@ static void ras_triangle(struct raster *f, const float *p0, const float *p1,
 			w0 = ((p1[0] - p0[0]) * (py - p0[1]) - (px - p0[0]) * (p1[1] - p0[1])) / area;
 			w1 = ((px - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (py - p0[1])) / area;
 			if (w0 < 0 || w1 < 0 || w0 + w1 > 1) continue;
-			z = p0[2] + w1 * (p1[2] - p0[2]) + w0 * (p2[2] - p0[2]);
+			/* Depth goes across the screen as 1/z, not z: a wall, floor
+			 * or roof running from beside the eye into the distance (every
+			 * tunnel in Red Planet) had its middle placed too far away,
+			 * and lost to whatever stood behind it. */
+			z = 1.0f / (1.0f / p0[2] + w1 * (1.0f / p1[2] - 1.0f / p0[2]) + w0 * (1.0f / p2[2] - 1.0f / p0[2]));
 			i = y * RAS_W + x;
 			if (f->flat) {
 				memcpy(&f->px[i * 3], c, 3);
-			} else if (z < f->z[i]) {
+			} else if (z < f->z[i] * 1.002f) {
+				/* (a hair's tolerance: what lies flat on a surface - a
+				 * lane marking, a light strip on a roof - comes after it
+				 * and wins, rather than fighting it pixel by pixel) */
 				f->z[i] = z;
 				memcpy(&f->px[i * 3], c, 3);
 			}

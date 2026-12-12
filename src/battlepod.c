@@ -1642,9 +1642,37 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 			memcpy(bg, fr->fill, 3);
 			for (c = 0; c < fr->nhud; c++)
 				if (fr->hud[c].id == HUD_FILL) { memcpy(bg, fr->hud[c].rgb, 3); break; }
-			for (c = 0; c < RAS_W * RAS_H; c++) {
-				memcpy(&r->px[c * 3], bg, 3);
-				r->z[c] = 1e30f;
+			if (bg[0] | bg[1] | bg[2]) {
+				for (c = 0; c < RAS_W * RAS_H; c++) {	/* a flash */
+					memcpy(&r->px[c * 3], bg, 3);
+					r->z[c] = 1e30f;
+				}
+			} else {
+				/* Cleared to black, then the list's $0E0 - which the
+				 * 3.0 lists never carry - draws what lies beyond the
+				 * track: open ground under a sky. Mars here, dusk-dark
+				 * above and dusty at the horizon, over rust, with the
+				 * same haze 3.0's ground has. Black left the open
+				 * tracks hanging in nothing, every gap a missing wall. */
+				static const uint8_t TOP[3] = { 0x1C, 0x10, 0x14 }, LOW[3] = { 0xC0, 0x78, 0x48 },
+						     GND[3] = { 0x7C, 0x40, 0x24 };
+				int yy, xx, k;
+				for (yy = 0; yy < RAS_H; yy++) {
+					uint8_t col[3];
+					float t;
+					if (yy < horizon) {
+						t = (float)yy / (horizon > 0 ? horizon : 1);
+						for (k = 0; k < 3; k++) col[k] = (uint8_t)(TOP[k] + (LOW[k] - TOP[k]) * t);
+					} else {
+						t = (float)(yy - horizon) / (RAS_H - horizon > 0 ? RAS_H - horizon : 1);
+						t = t * 3.0f < 1.0f ? t * 3.0f : 1.0f;
+						for (k = 0; k < 3; k++) col[k] = (uint8_t)(LOW[k] + (GND[k] - LOW[k]) * t);
+					}
+					for (xx = 0; xx < RAS_W; xx++) {
+						memcpy(&r->px[(yy * RAS_W + xx) * 3], col, 3);
+						r->z[yy * RAS_W + xx] = 1e30f;
+					}
+				}
 			}
 		} else {
 			ras_background(r, horizon);
@@ -3542,10 +3570,26 @@ static uint32_t dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
 
 static void rstub_dlist(uint32_t ti_byte_addr)
 {
-	uint32_t count = dl_word(ti_byte_addr, 0), at = 1;
+	/* Two longwords of header - the count and one more - then the records
+	 * (the renderer's walker, 0xFE009EE0: ADDI #$40 before the first). */
+	uint32_t count = dl_word(ti_byte_addr, 0), at = 2;
 	int records = 0;
 
 	rslog("  display list at TI %08X: %u longwords\n", ti_byte_addr, count);
+	{
+		/* BATTLEPOD_LISTRAW=FILE: lists 900 to 905 word by word, for
+		 * reading their layout against the renderer's own walker. */
+		static FILE *rf;
+		static int tried, n;
+		const char *path = getenv("BATTLEPOD_LISTRAW");
+		if (path && !tried) { char p[512]; tried = 1; snprintf(p, sizeof p, path, g_netnode); rf = fopen(p, "w"); }
+		if (rf && ++n >= 900 && n <= 905 && count < 0x4000) {
+			uint32_t k;
+			fprintf(rf, "list %d count %u\n", n, count);
+			for (k = 0; k <= count + 2; k++) fprintf(rf, "%u %08X\n", k, dl_word(ti_byte_addr, k));
+			fflush(rf);
+		}
+	}
 	if (g_frame_cur.have_cam) g_frame_latest = g_frame_cur;
 	/* Shots last one list: note them on every list, drawn or not. */
 	if (g_frame_cur.have_cam && g_fx_on) fx_note(&g_frame_cur);
@@ -3565,14 +3609,15 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 	}
 	while (at < count + 1 && records < 4096) {
 		uint32_t type = dl_word(ti_byte_addr, at);
-		/* 0xFFFFFFFF is a separator, not the end: a real frame has one
-		 * after the leading record and carries on with the viewport.
-		 * Reading it as a record type was what made every list here
-		 * look like it held nothing. */
-		if (type == 0xFFFFFFFFu) {
-			rslog("    ----\n");
-			at++;
-			continue;
+		/* A negative type ends the list (0xFE009F10: JRN). What looked like
+		 * a separator after the first record was the -1 closing the type 2
+		 * record's list of indices, read one word out of step; past the
+		 * true end lie the remains of longer lists before, which read as
+		 * records of types no renderer has - 24, 416 - and cost the rest
+		 * of the frame. */
+		if (type & 0x80000000u) {
+			rslog("    end\n");
+			break;
 		}
 		/* The renderer's walker skips the type and length, then takes the
 		 * length in longwords as what follows - so a record is 2 + len. */
