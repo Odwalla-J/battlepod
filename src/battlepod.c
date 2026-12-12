@@ -950,12 +950,14 @@ static void scene_report(void)
 #define FRAME_OBJS 1024
 #define FRAME_POSES 64
 #define FRAME_HUD 64
+#define FRAME_LINES 1024
 #define FRAME_SPOTS 16
 #define HUD_FILL 0xFFFFFFFFu
 #define MECH_SLOTS 15
 #define MECH_POSE 94			/* record word of slot 1's transform */
 struct pod_frame {
 	int have_cam, seq;
+	int other_title;		/* the pod is Red Planet / Martian Football: [0x021B74B2] counted a racer */
 	float cam[12];			/* 3x3 rotation, then the eye, display-list axes */
 	int n;
 	struct { uint32_t entity, model, arms, nvar, var[MESH_VARMAX]; int pose, ground; float rot[9], at[3], scale, stretch; } obj[FRAME_OBJS];
@@ -969,6 +971,10 @@ struct pod_frame {
 	uint8_t fill[3];		/* the $160 colour as the list ended */
 	uint32_t clock;			/* the pod's clock as the list began, hundredths */
 	struct { int x, y; uint32_t id; uint8_t rgb[3]; } hud[FRAME_HUD];	/* id HUD_FILL: a fill */
+	/* $100 x y, then $1A0 x y: a line from one to the other in the $160
+	 * colour, over the world - Red Planet's dust and streaks. */
+	int nline;
+	struct { int16_t x0, y0, x1, y1; uint8_t rgb[3]; } line[FRAME_LINES];
 	uint32_t sky;			/* the scene's $2C0: the sky's resource id */
 	/* The environment's colours: the $2C0 item's first triple is the
 	 * ground, and the draw object's words 27-29 the light - environment
@@ -1618,7 +1624,7 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 			if (t > 1.2f) t = 1.2f;
 			r->tint[c] = 0.25f + 0.75f * t;
 		}
-		if (!fr->sky) {
+		if (!fr->sky && !fr->other_title) {
 			/* No scene item: the drop bay's lists. The pod draws no
 			 * world then - only its HUD over the fill colour, black
 			 * from the moment the bay's picture stops covering the
@@ -1628,6 +1634,18 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 				r->z[c] = 1e30f;
 			}
 			no_world = 1;
+		} else if (!fr->sky) {
+			/* Red Planet's lists carry no scene item: the renderer is
+			 * cleared to the fill colour (the list's first items, a
+			 * HUD fill) and the world drawn over it. */
+			uint8_t bg[3];
+			memcpy(bg, fr->fill, 3);
+			for (c = 0; c < fr->nhud; c++)
+				if (fr->hud[c].id == HUD_FILL) { memcpy(bg, fr->hud[c].rgb, 3); break; }
+			for (c = 0; c < RAS_W * RAS_H; c++) {
+				memcpy(&r->px[c * 3], bg, 3);
+				r->z[c] = 1e30f;
+			}
 		} else {
 			ras_background(r, horizon);
 			if (sky) sky_draw(r, sky, cam.turn, horizon);
@@ -1710,7 +1728,24 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 		(*models)++;
 	}
 	if (g_fx_on && !no_world) shots_draw(r, &cam, fr->clock);
+	for (i = 0; i < fr->nline && !no_world; i++) {
+		/* The list's 2D lines, in screen pixels, over the world. */
+		int x0 = fr->line[i].x0, y0 = fr->line[i].y0, x1 = fr->line[i].x1, y1 = fr->line[i].y1;
+		int dx = abs(x1 - x0), dy = -abs(y1 - y0), sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, err = dx + dy, n = 0;
+		while (n++ < 2000) {
+			if (x0 >= 0 && x0 < RAS_W && y0 >= 0 && y0 < RAS_H)
+				memcpy(&r->px[(y0 * RAS_W + x0) * 3], fr->line[i].rgb, 3);
+			if (x0 == x1 && y0 == y1) break;
+			{
+				int e2 = 2 * err;
+				if (e2 >= dy) { err += dy; x0 += sx; }
+				if (e2 <= dx) { err += dx; y0 += sy; }
+			}
+		}
+	}
 	for (i = 0; i < fr->nhud; i++) {
+		if (fr->hud[i].id == HUD_FILL && fr->other_title && !no_world)
+			continue;		/* (the background, drawn first) */
 		if (fr->hud[i].id == HUD_FILL) {
 			int k;
 			if (log) printf("  hud fill (%u, %u, %u)\n", fr->hud[i].rgb[0], fr->hud[i].rgb[1], fr->hud[i].rgb[2]);
@@ -2028,11 +2063,28 @@ static void radar_note(const uint8_t *p, uint32_t n, int mine)
 	int i, free_at = -1;
 
 	if (!mine && n && p[0] == 0xE4) rmap_note(p, n);
-	if (n < 0x24 || p[0] != 0xEC) return;
-	b.thing = ((uint32_t)p[8] << 24) | ((uint32_t)p[9] << 16) | ((uint32_t)p[10] << 8) | p[11];
-	b.x = be_float(p + 0x0C);
-	b.y = be_float(p + 0x10);
-	b.h = be_float(p + 0x18);
+	if (n >= 0x24 && p[0] == 0xDD) {
+		/* Red Planet's broadcast: the racer at +0x0C, x and y at +0x10,
+		 * its velocity at +0x1C. The heading is the way it is going (0 is
+		 * -Y, 90 is +X, as the Mechs'), and the last one while it stands. */
+		float vx = be_float(p + 0x1C), vy = be_float(p + 0x20);
+		b.thing = ((uint32_t)p[12] << 24) | ((uint32_t)p[13] << 16) | ((uint32_t)p[14] << 8) | p[15];
+		b.x = be_float(p + 0x10);
+		b.y = be_float(p + 0x14);
+		b.h = g_me.thing == b.thing ? g_me.h : 0;
+		for (i = 0; i < RADAR_MAX; i++)
+			if (g_blips[i].seen && g_blips[i].thing == b.thing) b.h = g_blips[i].h;
+		if (vx * vx + vy * vy > 0.25f) {
+			b.h = atan2f(vx, -vy) * 57.29578f;
+			if (b.h < 0) b.h += 360.0f;
+		}
+	} else if (n >= 0x24 && p[0] == 0xEC) {
+		b.thing = ((uint32_t)p[8] << 24) | ((uint32_t)p[9] << 16) | ((uint32_t)p[10] << 8) | p[11];
+		b.x = be_float(p + 0x0C);
+		b.y = be_float(p + 0x10);
+		b.h = be_float(p + 0x18);
+	} else
+		return;
 	b.seen = SDL_GetTicks();
 	/* A thing's low byte is the node that owns it; this pod's own Mech is
 	 * the one with its node, whatever else it may send. */
@@ -2153,6 +2205,8 @@ static void draw_strip(SDL_Renderer *r, const struct rio_panel *p, int y0, int w
 	}
 }
 
+#include "sound.h"
+
 static int live_open(const char *frames)
 {
 	int i;
@@ -2162,6 +2216,7 @@ static int live_open(const char *frames)
 		fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
 		return 0;
 	}
+	snd_open();
 	/* A gamepad is a convenience, not a need: no controller support, no pad. */
 	if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0)
 		fprintf(stderr, "no gamepad support: %s\n", SDL_GetError());
@@ -2286,10 +2341,59 @@ static void live_report(const uint8_t *d, int n)
 	rx_append(f, (size_t)n + 5);
 }
 
+/* The pod is Red Planet's: the ROM's title selector counted a racer. */
+static int live_rp(void)
+{
+	return m68k_read_memory_32(0x021B74B2u) != 0;
+}
+
 static void live_analog(uint8_t id, int v)
 {
 	uint8_t d[4] = { 0xC0, id, (uint8_t)(v >> 8), (uint8_t)v };
+	/* A racer in its standard mode - the one a pilot sits down to - steers
+	 * on the stick, A4, signed: LEFT is positive (measured: +0x80 swung a
+	 * racer facing north toward the west). The keys and sticks
+	 * were laid out for the Mech's two turn channels, left on A1 and right
+	 * on A2 (0 to 0x80 each), so the two are made one. (A1 and A2 are the
+	 * racer's veteran-mode pedals.) */
+	if ((id == 0xA1 || id == 0xA2) && live_rp()) {
+		static int left, right;
+		int s;
+		if (id == 0xA1) left = v; else right = v;
+		s = left - right;
+		d[1] = 0xA4;
+		d[2] = (uint8_t)(s >> 8);
+		d[3] = (uint8_t)s;
+	}
 	live_report(d, 4);
+}
+
+/* A racer reads its controls through a calibration of its own: the lowest and
+ * highest it has seen of each axis (0x02154336, 0x0217CF68..74), as a pod's
+ * pilot set it by moving the lever end to end. Done for them once each time a
+ * racer becomes the viewer, and then the controls put back where they were. */
+static void live_rp_calibrate(void)
+{
+	static uint32_t viewer;
+	static int stage;
+	uint32_t v = m68k_read_memory_32(0x0218AEE4u);
+	uint8_t d[4] = { 0xC0, 0, 0, 0 };
+	int k, lo;
+
+	if (!live_rp() || !v || m68k_read_memory_32(v + 2) != 12) return;
+	if (v != viewer) { viewer = v; stage = 0; }
+	if (stage >= 5) return;
+	stage++;
+	lo = stage % 2 == 1;
+	for (k = 0; k < 5; k++) {
+		int val = k == 0 ? (stage == 5 ? g_live_throttle : lo ? 0 : 0x340)
+		        : k <= 2 ? (stage == 5 || lo ? 0 : 0x80)
+		        : (stage == 5 ? 0 : lo ? -0x80 : 0x80);
+		d[1] = (uint8_t)(0xA0 + k);
+		d[2] = (uint8_t)(val >> 8);
+		d[3] = (uint8_t)val;
+		live_report(d, 4);
+	}
 }
 
 static void live_button(uint8_t id, int down)
@@ -2470,6 +2574,22 @@ static void live_pump(uint64_t step)
 	int i;
 
 	rio_feed(&rd, &g_panel);
+	snd_pump();
+	/* Red Planet has no advanced mode to switch on (buttons 33 and 31 are
+	 * the Mech's), and its controls want calibrating. */
+	if (live_rp()) {
+		static Uint32 lever_at;
+		Uint32 now = SDL_GetTicks();
+		g_live_moded = 1;
+		live_rp_calibrate();
+		/* The throttle's position, again twice a second: a racer built
+		 * anew (out of the race and put back) starts with it shut, and
+		 * the keys only report a change. */
+		if (now - lever_at > 500) {
+			lever_at = now;
+			live_analog(0xA0, g_live_throttle);
+		}
+	}
 
 	while (SDL_PollEvent(&e)) {
 		if (e.type == SDL_QUIT) g_quit = 1;
@@ -2585,6 +2705,7 @@ static void live_close(void)
 	int i;
 
 	radar_close();
+	snd_close();
 	for (i = 0; i < NPANELS; i++) {
 		if (g_lr[i]) SDL_DestroyRenderer(g_lr[i]);
 		if (g_lw[i]) SDL_DestroyWindow(g_lw[i]);
@@ -3163,9 +3284,27 @@ static void note(uint32_t addr, int size, int is_write, uint32_t val)
  * timing - it is the fastest a real board could be - but it does mean nothing
  * here plays a sound. */
 #define ASTUB_SIG   0x55000000u		/* +0x00, the top byte the ROM checks */
-#define ASTUB_LEN   0x100u
+#define ASTUB_LEN   0x200u		/* the ring, then eight 20-byte voices from +0x90 */
 
 static uint32_t g_astub;		/* 68k base of the audio board, 0 = off */
+
+/* Every longword the 68020 pushes to the audio board, BATTLEPOD_AUDIOLOG=FILE
+ * (%d the node): the pod's clock, the caller's pc and the word. */
+static void astub_push(uint32_t w)
+{
+	static FILE *f;
+	static int tried;
+	if (!tried) {
+		const char *path = getenv("BATTLEPOD_AUDIOLOG");
+		tried = 1;
+		if (path) {
+			char p[512];
+			snprintf(p, sizeof p, path, g_netnode);
+			f = fopen(p, "w");
+		}
+	}
+	if (f) fprintf(f, "%u %08X %08X\n", g_clock_val, m68k_get_reg(NULL, M68K_REG_PPC), w);
+}
 
 static uint32_t g_rstub;		/* 68k address of the comm block, 0 = off */
 static uint32_t g_rsheap = RSTUB_HEAP_68K - TI_TO_68K;	/* next free, TI byte address */
@@ -3267,7 +3406,7 @@ static uint8_t g_fill[3];		/* the renderer's $160 colour: its state */
 static void dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
 {
 	int guard = 0, x = 0, y = 0;
-	while (room && guard++ < 128) {
+	while (room && guard++ < 2048) {
 		uint32_t op = dl_word(ti_byte_addr, at), len;
 		if (op & 0x1F || op > 0x300) {
 			rslog("        item $%X unknown; stopping\n", op);
@@ -3322,6 +3461,16 @@ static void dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
 		} else if (op == 0x100 && len >= 3) {
 			x = (int)dl_word(ti_byte_addr, at + 1);
 			y = (int)dl_word(ti_byte_addr, at + 2);
+		} else if (op == 0x1A0 && len >= 3) {
+			int x1 = (int)dl_word(ti_byte_addr, at + 1), y1 = (int)dl_word(ti_byte_addr, at + 2);
+			if (g_frame_cur.nline < FRAME_LINES) {
+				int l = g_frame_cur.nline++;
+				g_frame_cur.line[l].x0 = (int16_t)x; g_frame_cur.line[l].y0 = (int16_t)y;
+				g_frame_cur.line[l].x1 = (int16_t)x1; g_frame_cur.line[l].y1 = (int16_t)y1;
+				memcpy(g_frame_cur.line[l].rgb, g_fill, 3);
+			}
+			x = x1;
+			y = y1;
 		} else if (op == 0x240 && len >= 2 && g_frame_cur.nhud < FRAME_HUD) {
 			int h = g_frame_cur.nhud++;
 			g_frame_cur.hud[h].x = x;
@@ -3350,6 +3499,9 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 	memcpy(g_frame_cur.fill, g_fill, 3);
 	g_frame_cur.clock = g_clock_val;
 	g_frame_cur.seq = ++g_frames_walked;
+	/* The ROM's title selector (GAMES.md): non-zero once a class 12 racer
+	 * has been built, and then the list is Red Planet's. */
+	g_frame_cur.other_title = m68k_read_memory_32(0x021B74B2u) != 0;
 	if (count == 0 || count > 0x40000) {
 		rslog("    implausible length, not walked\n");
 		return;
@@ -3883,6 +4035,7 @@ void m68k_write_memory_32(unsigned int a, unsigned int v)
 				rstub_flag_write(v);
 		}
 		if (g_astub && a == g_astub + 4) {
+			astub_push(m68k_read_memory_32(g_astub + 0xC + (((v - 4) >> 2) & 0x1F) * 4));
 			poke32(g_astub + 8, v);		/* drained already */
 			poke32(g_astub, ASTUB_SIG | 1);	/* and downloaded */
 		}

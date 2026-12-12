@@ -61,6 +61,12 @@
             <div class="tile-state" id="tile-bt3-state"></div>
             <div class="tile-btns"><button class="big" id="home-bt3">Set up a battle</button></div>
           </div>
+          <div class="game-tile" id="tile-rp">
+            <div class="tile-name">Red Planet</div>
+            <div class="tile-desc">VWE's hover racing on the same pod and firmware: pick a racer and a track, add CPU racers, race.</div>
+            <div class="tile-state" id="tile-rp-state"></div>
+            <div class="tile-btns"><button class="big" id="home-rp">Set up a race</button></div>
+          </div>
         </div>
         <div class="home-msg" id="home-msg"></div>
 
@@ -608,6 +614,62 @@
       </div>
     </section>
 
+    <!-- Red Planet -->
+    <section class="page" id="page-rp">
+      <h1>Red Planet</h1>
+      <p class="lead">VWE's hover racing - release 13.1.8 - on the same pod, the same firmware and the same emulator as BattleTech 3.0. Pick a racer and a track, add CPU racers, and race. Every CPU racer is a whole emulated pod of its own.</p>
+      <div class="banner" id="rp-error" hidden></div>
+      <div class="bt3-setup">
+        <div class="card">
+          <h3>Your racer</h3>
+          <div class="row"><label>Pilot</label><input id="rp-pilot" maxlength="8" placeholder="Callsign"><select id="rp-roster"><option value="">From the roster...</option></select></div>
+          <div class="row"><label>Racer</label><select id="rp-vehicle"></select></div>
+          <p class="hint">Throttle W and S (X closes it), steer A and D, the triggers Space, F and G - or the controls set on the 3.0 controls page, which Red Planet uses too. The triggers fire what is grouped on them: DROP on 1, BOOST on 2, REARVU on 3 to begin with.</p>
+        </div>
+        <div class="card">
+          <h3>The race</h3>
+          <div class="row"><label>Track</label><select id="rp-scenario"></select></div>
+          <div class="row"><label>CPU racers</label><select id="rp-bots"></select></div>
+          <div class="row top"><label>Their racers</label><div id="rp-opponents" class="bt3-opps"></div></div>
+          <div class="row"><label>Other PCs</label><select id="rp-remote"><option value="0">None - only this PC's cockpit</option><option value="1">1 person on another PC</option><option value="2">2 people on other PCs</option><option value="3">3 people on other PCs</option></select></div>
+          <div class="row"><label>Time limit</label><select id="rp-minutes"><option value="0">None - until the cockpit is closed</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="20">20 minutes</option></select></div>
+          <div class="launchers bt3-go">
+            <button class="big" id="rp-start">Race</button>
+            <button class="big ghost" id="rp-stop">Stop</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h3>The track</h3><span class="hint" id="rp-clock"></span></div>
+        <div class="opview">
+          <canvas id="rp-map" width="620" height="620"></canvas>
+          <div>
+            <table class="tbl" id="rp-score"><thead><tr><th>Pilot</th><th>Racer</th><th class="n">Speed</th></tr></thead><tbody></tbody></table>
+            <p class="hint">The track from above, north up, every racer where its pod says it is.</p>
+          </div>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="card">
+          <h3>Window and sound</h3>
+          <div class="row"><label>Size</label><select id="rp-size"><option value="960">960 wide</option><option value="1280">1280 wide</option><option value="1440">1440 wide</option><option value="1920">1920 wide</option></select></div>
+          <div class="row"><label>Screen</label><select id="rp-mon"></select><label class="check"><input type="checkbox" id="rp-full"> Full screen</label></div>
+          <div class="row"><label>Radar</label><label class="check"><input type="checkbox" id="rp-radar"> A radar window too</label></div>
+          <div class="row"><label>Sound</label><label class="check"><input type="checkbox" id="rp-sound"> On</label><input type="range" id="rp-volume" min="0" max="100" step="5"><span class="hint" id="rp-volume-n"></span></div>
+          <p class="hint">The pod's own sounds, out of the release's rpAudio.dld, played as its audio board would.</p>
+        </div>
+        <div class="card">
+          <h3>Join a race on another PC</h3>
+          <div class="row"><label>Race on</label><input id="rp-join-host" class="wide" placeholder="e.g. 192.168.1.132"><label>Seat</label><select id="rp-join-seat"></select>
+            <button class="btn primary" id="rp-join">Join</button></div>
+          <h3>The release</h3>
+          <div id="rp-checks"></div>
+          <div class="row"><label>Game Files</label><input id="rp-files" class="wide" placeholder="...\Red Planet 13.1.8\Console Files\Game Files"><button class="btn" id="rp-files-save">Use this folder</button></div>
+        </div>
+      </div>
+      <div class="card"><h3>Log</h3><pre id="rp-log"></pre></div>
+    </section>
+
     <section class="page" id="page-bt3display">
       <h1>Display</h1>
       <p class="lead">The 3.0 cockpit's main view: the pod's own 480 x 360 picture, scaled to its window and kept at its shape. Saved as you change it; the next battle uses it.</p>
@@ -740,6 +802,7 @@
 <script src="qrcode.js"></script>
 <script src="app.js"></script>
 <script src="bt3.js"></script>
+<script src="rp.js"></script>
 <script src="pods.js"></script>
 <script src="plasma.js"></script>
 <script src="match.js"></script>

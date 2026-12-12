@@ -49,10 +49,10 @@ def objects(path):
             cls = int(f[0])
         except ValueError:
             continue
-        if cls not in (GROUND, TERRAIN_A, TERRAIN_B):
+        if cls not in (GROUND, TERRAIN_A, TERRAIN_B) + tuple(int(c) for c in __import__('os').environ.get('MAP_EXTRA', '').split(',') if c):
             continue
         yield (cls, int(f[1]), float(f[2]), float(f[3]), float(f[4]),
-               float(f[5]), float(f[6]), [int(v) for v in f[7:]])
+               float(f[5]), float(f[6]), [int(float(v)) for v in f[7:]])
 
 
 def packet(op, length, fields):
@@ -89,7 +89,7 @@ def create(thing, cls, shape, x, y, z, heading, scale, extras):
     if cls == GROUND:
         f += [(0x26, ">l", extras[0] if len(extras) > 1 else 0),
               (0x2A, ">f", scale), (0x2E, ">f", heading)]
-    elif cls == TERRAIN_A:
+    elif cls == TERRAIN_A or cls in (14, 15):
         f += [(0x26, ">f", scale), (0x2A, ">f", heading)]
     else:
         f += [(0x2A, ">f", heading)]

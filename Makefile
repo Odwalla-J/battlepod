@@ -33,7 +33,7 @@ all: $(BUILD)/battlepod.exe
 $(BUILD)/battlepod.exe: $(OBJS)
 	$(CC) $(CFLAGS) -o $@ $(OBJS) -lm $(NETLIBS)
 
-HDRS := src/rio.h src/mesh.h src/raster.h src/rig.h src/scene.h src/fx.h
+HDRS := src/rio.h src/mesh.h src/raster.h src/rig.h src/scene.h src/fx.h src/sound.h
 
 $(BUILD)/battlepod.o: src/battlepod.c $(HDRS) $(BUILD)/m68kops.h | $(BUILD)
 	$(CC) $(CFLAGS) $(INC) -c -o $@ $<

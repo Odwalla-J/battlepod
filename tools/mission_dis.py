@@ -546,6 +546,8 @@ def main(argv):
     base, table = BASE, TABLE
     if "--base" in argv:
         base = int(argv[argv.index("--base") + 1], 16)
+    if "--table" in argv:		# e.g. 216C8EA, Red Planet's (TABLES)
+        table = int(argv[argv.index("--table") + 1], 16)
     data = open(argv[1], "rb").read()
     if "--strings" in argv:
         sys.path.insert(0, "tools")

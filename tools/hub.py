@@ -162,6 +162,15 @@ class Hub:
         self.world = self.build_world()
         scen = os.path.join(self.gf, "Scenarios", self.args.scenario)
         self.map_objects = [(o[2], o[3], o[0]) for o in mapsend.objects(scen)]
+        # Red Planet: its scoring zones (class 15 lines), the CPU racers' goals.
+        self.zones = []
+        if os.environ.get("HUB_OBJTYPE") == "12":
+            for line in open(scen, "rb").read().decode("mac-roman", "replace").replace(chr(13), chr(10)).split(chr(10)):
+                f = line.split()
+                if len(f) >= 4 and f[0] == "15":
+                    self.zones.append((float(f[2]), float(f[3])))
+        for i, pod in enumerate(self.pods):
+            pod.zone = i
         self.bounds = console_view.world_bounds(self.map_objects)
         self.console = None
         self.t0 = time.time()
@@ -188,12 +197,12 @@ class Hub:
             if spots:
                 facing, x, y = spots[pod.node - 1]
             else:
-                facing, x, y, _ = drops[(pod.node - 1) % len(drops)]
+                facing, x, y, dz = drops[(pod.node - 1) % len(drops)]
             # The Mech belongs to its pod: +0x08 is the owner word, and a hit
             # on a Mech another pod owns is sent to that pod as 0xBA.
             pod.mech_pkt = addressed(pkt(0xE4, 0x60, [
-                (0x0E, ">l", 1), (0x12, ">l", pod.node),
-                (0x16, ">f", x), (0x1A, ">f", y), (0x1E, ">f", 5.4),
+                (0x0E, ">l", int(os.environ.get("HUB_OBJTYPE", "1"))), (0x12, ">l", pod.node),
+                (0x16, ">f", x), (0x1A, ">f", y), (0x1E, ">f", float(os.environ.get("HUB_Z", "5.4")) if not os.environ.get("HUB_Z_DROP") else dz),
                 (0x22, "8s", pod.name.encode("ascii", "replace")[:8]),
                 (0x4A, ">h", pod.vehicle), (0x4E, ">h", pod.paint),
                 (0x50, ">f", facing)]), pod.node)
@@ -254,8 +263,15 @@ class Hub:
     def start(self, pod):
         pod.outbox = ([addressed(self.world[0], pod.node)] + self.world[1:] +
                       pod.pool)
+        name = os.environ.get("HUB_MISSION", "B1_BattleTech_1").encode()
+        if os.environ.get("HUB_MISSION_THING"):
+            # The mission first: 0xED to a class 19 entity, the script's name
+            # at +0x0A. The player's link after it, so the viewer is the pod's
+            # own vehicle (0xED leaves [0x0218AEE4] on the last thing linked).
+            pod.outbox.append(addressed(pkt(0xED, 0x40, [
+                (0x0A, "16s", name), (0x32, ">l", int(os.environ["HUB_MISSION_THING"]))]), pod.node))
         pod.outbox.append(addressed(pkt(0xED, 0x40, [
-            (0x0A, "16s", b"B1_BattleTech_1"), (0x32, ">l", pod.node)]), pod.node))
+            (0x0A, "16s", self.link_name(pod)), (0x32, ">l", pod.node)]), pod.node))
         pod.started = time.time()
         print("hub: pod %d said hello; sending %d packets" % (pod.node, len(pod.outbox)))
 
@@ -361,9 +377,33 @@ class Hub:
             if by and by != src.node and time.time() - at < 15:
                 self.kills.append((time.time() - self.t0, src.node, by))
             src.down = True
+        if (op == 0xD4 and self.zones is not None and os.environ.get("HUB_OBJTYPE") == "12" and src
+                and not src.down and time.time() - src.started > self.args.settle):
+            # A racer out of the race - off the track, wrecked - is parked at
+            # the origin and its pod sends D4 every five seconds or so, asking
+            # to be put back: as the console did, on its start line again.
+            print("hub: pod %d's racer is out at %.0f s" % (src.node, time.time() - self.t0), flush=True)
+            self.kills.append((time.time() - self.t0, src.node, 0))
+            src.down = True
+            src.respawn_at = time.time() + (self.args.respawn if self.args.respawn > 0 else 3.0)
         if op in (0xE2, 0xED) and self.args.debug:
             print("hub: pod %s sent %s" % (src.node if src else "?",
                   " ".join("%02X" % b for b in packet[:0x40])), flush=True)
+        if os.environ.get("HUB_PKTLOG"):
+            with open(os.environ["HUB_PKTLOG"], "a") as f:
+                f.write("%.2f %d %s\n" % (time.time() - self.t0, src.node if src else 0, packet.hex()))
+        if op == 0xDD and len(packet) >= 0x1C:
+            # Red Planet's position broadcast: the racer at +0x0C, x y z from
+            # +0x10, its velocity at +0x1C. Heading is the way it is going
+            # (the last one while it stands).
+            thing, = struct.unpack_from(">l", packet, 0x0C)
+            x, y, z, vx, vy = struct.unpack_from(">fffff", packet, 0x10)
+            m = self.mechs.setdefault(thing, Mech(thing))
+            m.speed = math.hypot(vx, vy) / 360.0
+            # +0x30: the way its nose points, degrees - not the way it is
+            # going, which a hovercraft drifts from by 30 in a hard turn.
+            m.heading = struct.unpack_from(">f", packet, 0x30)[0] % 360.0
+            m.x, m.y, m.z, m.seen = x, y, z, time.time()
         if op == 0xEC and len(packet) >= 0x24:
             thing, = struct.unpack_from(">l", packet, 0x08)
             x, y, z, h, _fc, sp = struct.unpack_from(">ffffff", packet, 0x0C)
@@ -399,10 +439,70 @@ class Hub:
         # Advanced mode and "stick turns", so the stick steers (buttons 33,
         # 31). Pressed a couple of times in case the first went in while the
         # Mech was still dropping and ignoring its controls.
-        if pod.moded < 3 and now - pod.started > self.args.settle + 4 * pod.moded:
+        if pod.moded < 3 and now - pod.started > self.args.settle + 4 * pod.moded and not os.environ.get("HUB_NOMODE"):
             for b in (0x33, 0x31):
                 self.send(pod, b"R", rio([0xB1, b]) + rio([0xB0, b]))
             pod.moded += 1
+        if self.zones and getattr(pod, "swept", 0) < 7:
+            # The racer calibrates its controls from what it has seen
+            # (0x02154336 keeps each axis's lowest and highest reading), so a
+            # pilot sweeps them end to end first, as a hand on the lever would,
+            # and lets go.
+            k = pod.swept = getattr(pod, "swept", 0) + 1
+            lo = k % 2 == 1
+            if k == 7:
+                self.send(pod, b"R", rio([0xC0, 0xA0, 0, 0]) + rio([0xC0, 0xA1, 0, 0]) +
+                          rio([0xC0, 0xA2, 0, 0]) + rio([0xC0, 0xA3, 0, 0]) + rio([0xC0, 0xA4, 0, 0]))
+                return
+            self.send(pod, b"R", rio([0xC0, 0xA0] + ([0, 0] if lo else [0x03, 0x40])) +
+                      rio([0xC0, 0xA1, 0, 0 if lo else 0x80]) + rio([0xC0, 0xA2, 0, 0 if lo else 0x80]) +
+                      rio([0xC0, 0xA3] + ([0xFF, 0x80] if lo else [0, 0x80])) +
+                      rio([0xC0, 0xA4] + ([0xFF, 0x80] if lo else [0, 0x80])))
+            return
+        if self.zones and os.environ.get("HUB_STEERTEST"):
+            # Research: each racer holds one channel over, a little throttle.
+            ch = 0xA1 + (pod.node - 1) % 4
+            out = rio([0xC0, 0xA0, 0x01, 0x80])
+            for c in (0xA1, 0xA2, 0xA3, 0xA4):
+                out += rio([0xC0, c, 0, 0x80 if c == ch else 0])
+            self.send(pod, b"R", out)
+            if int(now * 10) % 20 == 0:
+                print("  steer %d A%X: at %.0f,%.0f h %.0f v %.1f" % (pod.node, ch & 0xF, me.x, me.y, me.heading, me.speed * 360), flush=True)
+            return
+        if self.zones:
+            # A race: through the scoring zones in turn.
+            zx, zy = self.zones[pod.zone % len(self.zones)]
+            dx, dy = zx - me.x, zy - me.y
+            dist = math.hypot(dx, dy)
+            if dist < 120:
+                pod.zone += 1
+            want = math.degrees(math.atan2(dx, -dy)) % 360.0
+            err = (want - me.heading + 540.0) % 360.0 - 180.0
+            v = me.speed * 360.0
+            # Stuck on a wall: nearly stopped with the throttle open for two
+            # seconds. Hard over for a second and a half, then on again.
+            if v < 1.0:
+                pod.slow_since = getattr(pod, "slow_since", 0) or now
+            else:
+                pod.slow_since = 0
+            if pod.slow_since and now - pod.slow_since > 2.0:
+                pod.unstick_until, pod.slow_since = now + 1.5, 0
+            # A1 turns right (the heading grows), A2 left; 0x80 is a spin.
+            # With the goal nearly behind, keep turning the way it was.
+            if abs(err) > 150 and getattr(pod, "turn_dir", 0):
+                err = abs(err) * pod.turn_dir
+            pod.turn_dir = 1 if err > 0 else -1
+            turn = min(0x80, int(abs(err) * 3))
+            a1, a2 = (turn, 0) if err > 0 else (0, turn)
+            throttle = 0x340
+            if now < getattr(pod, "unstick_until", 0):
+                a1, a2, throttle = 0x80, 0, 0x200
+            self.send(pod, b"R", rio([0xC0, 0xA0, throttle >> 8, throttle & 0xFF]) +
+                      rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
+            if self.args.debug and int(now * 10) % 20 == 0:
+                print("  racer %d: at %.0f,%.0f h %.0f v %.1f -> zone %d (%.0f,%.0f) err %.0f"
+                      % (pod.node, me.x, me.y, me.heading, me.speed * 360, pod.zone, zx, zy, err), flush=True)
+            return
         down = {p.node for p in self.pods if p.down}
         foes = [m for t, m in self.mechs.items()
                 if t != pod.node and t not in down and now - m.seen < 3.0]
@@ -461,16 +561,27 @@ class Hub:
         print("t %5.0f  relayed %6d | %s" % (now - self.t0, self.relayed, " | ".join(rows)),
               flush=True)
 
+    def link_name(self, pod):
+        """The name a PLAYER_LINK carries at +0x0A. A racer's pod prints it on
+        its status line, so Red Planet's is the pilot's; 3.0's stays as it
+        was (the script's name, which its HUD does not show)."""
+        if os.environ.get("HUB_OBJTYPE") == "12" and pod.name:
+            return pod.name.upper().encode("ascii", "replace")[:15]
+        return os.environ.get("HUB_MISSION", "B1_BattleTech_1").encode()
+
     def respawn(self, pod, now):
         """A destroyed Mech drops in again where it began, as a centre's
         did: its MECH_CLASS to every pod, PLAYER_LINK to its own."""
         pod.down, pod.respawn_at = False, 0.0
         pod.started, pod.moded, pod.firing = now, 0, False
+        # A racer is built again on its own pod only: the others still have
+        # it, and a second 0xE4 for it takes every pod out of the race.
+        racer = os.environ.get("HUB_OBJTYPE") == "12"
         for other in self.pods:
-            if other.addr:
+            if other.addr and (other is pod or not racer):
                 self.send(other, b"P", pod.mech_pkt)
         self.send(pod, b"P", addressed(pkt(0xED, 0x40, [
-            (0x0A, "16s", b"B1_BattleTech_1"), (0x32, ">l", pod.node)]), pod.node))
+            (0x0A, "16s", self.link_name(pod)), (0x32, ">l", pod.node)]), pod.node))
         print("hub: pod %d drops in again at %.0f s" % (pod.node, now - self.t0), flush=True)
 
     def write_state(self, now, over=False):
