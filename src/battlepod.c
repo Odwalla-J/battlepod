@@ -3815,7 +3815,12 @@ static void frame_report(void)
 		return;
 	}
 	poly = frame_draw(&g_sceneframe, fr, &drawn, 1);
-	f = fopen(g_frameout, "wb");
+	{
+		/* (%d in the name is the pod's node: each pod of a battle its own) */
+		static char path[512];
+		snprintf(path, sizeof path, g_frameout, g_netnode);
+		f = fopen(path, "wb");
+	}
 	if (f) {
 		fwrite(g_sceneframe.px, 1, sizeof g_sceneframe.px, f);
 		fclose(f);
