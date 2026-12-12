@@ -164,7 +164,13 @@ class Hub:
         self.map_objects = [(o[2], o[3], o[0]) for o in mapsend.objects(scen)]
         # Red Planet: its scoring zones (class 15 lines), the CPU racers' goals.
         self.zones = []
+        self.nav = None
         if os.environ.get("HUB_OBJTYPE") == "12":
+            try:
+                import rpnav
+                self.nav = rpnav.Nav(self.gf, self.args.scenario)
+            except Exception as e:     # (the racers drive straight at the zones)
+                print("hub: no route map for the CPU racers: %s" % e, flush=True)
             for line in open(scen, "rb").read().decode("mac-roman", "replace").replace(chr(13), chr(10)).split(chr(10)):
                 f = line.split()
                 if len(f) >= 4 and f[0] == "15":
@@ -472,21 +478,26 @@ class Hub:
         if self.zones:
             # A race: through the scoring zones in turn.
             zx, zy = self.zones[pod.zone % len(self.zones)]
-            dx, dy = zx - me.x, zy - me.y
-            dist = math.hypot(dx, dy)
-            if dist < 120:
+            dist = math.hypot(zx - me.x, zy - me.y)
+            if dist < 150:
                 pod.zone += 1
+            # Down the route to it (rpnav.py: the track's sections), not
+            # through the walls between.
+            wx, wy = (self.nav.waypoint(me.x, me.y, (zx, zy), 4) if self.nav else None) or (zx, zy)
+            dx, dy = wx - me.x, wy - me.y
             want = math.degrees(math.atan2(dx, -dy)) % 360.0
             err = (want - me.heading + 540.0) % 360.0 - 180.0
             v = me.speed * 360.0
             # Stuck on a wall: nearly stopped with the throttle open for two
             # seconds. Hard over for a second and a half, then on again.
-            if v < 1.0:
+            if v < 2.0:
                 pod.slow_since = getattr(pod, "slow_since", 0) or now
             else:
                 pod.slow_since = 0
             if pod.slow_since and now - pod.slow_since > 2.0:
-                pod.unstick_until, pod.slow_since = now + 1.5, 0
+                # Hard over, the other way from last time, for longer.
+                pod.unstick_until, pod.slow_since = now + 2.5, 0
+                pod.unstick_dir = -getattr(pod, "unstick_dir", -1)
             # A1 turns right (the heading grows), A2 left; 0x80 is a spin.
             # With the goal nearly behind, keep turning the way it was.
             if abs(err) > 150 and getattr(pod, "turn_dir", 0):
@@ -494,9 +505,10 @@ class Hub:
             pod.turn_dir = 1 if err > 0 else -1
             turn = min(0x80, int(abs(err) * 3))
             a1, a2 = (turn, 0) if err > 0 else (0, turn)
-            throttle = 0x340
+            throttle = 0x340 if abs(err) < 45 else 0x300     # (a racer turns as it goes)
             if now < getattr(pod, "unstick_until", 0):
-                a1, a2, throttle = 0x80, 0, 0x200
+                a1, a2 = (0x80, 0) if pod.unstick_dir > 0 else (0, 0x80)
+                throttle = 0x340
             self.send(pod, b"R", rio([0xC0, 0xA0, throttle >> 8, throttle & 0xFF]) +
                       rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
             if self.args.debug and int(now * 10) % 20 == 0:
