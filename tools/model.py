@@ -200,6 +200,12 @@ class Model:
                 prev, self.prev = self.prev, op
                 try:
                     if op == 0x000:                         # return
+                        # ...except with nothing drawn and a material next:
+                        # the box models (516 a floor slab, 508 a wall block,
+                        # 16 a pad) carry their material, corners and faces
+                        # after it, with no jump to them (src/mesh.h, the same).
+                        if not self.poly and at < len(self.w) and self.w[at] == 0x4E0:
+                            continue
                         break
                     if op == 0x020:                         # call
                         self.jumps.append((op, self.w[at]))

@@ -564,6 +564,15 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 		if (op < 0x600 && (op % 0x20) == 0) m->seen_op[op / 0x20]++;
 		switch (op) {
 		case 0x000:				/* return */
+			/* A return with nothing drawn yet and a material defined
+			 * straight after it is not the end. The box models - a
+			 * floor slab (516), a wall block (508), a pad (16), well
+			 * over a hundred of Red Planet's track pieces - open that
+			 * way, their material, corners and six faces after it and
+			 * no jump to reach them, so stopping here left them solid
+			 * to the pod and invisible to the eye. */
+			if (!sp && m->npoly == 0 && at < n && w[at] == 0x4E0)
+				continue;
 			if (!sp) return;
 			at = stack[--sp];
 			continue;
