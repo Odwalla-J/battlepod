@@ -3135,6 +3135,18 @@ static void realtime_pace(void)
 	uint32_t w = wall_hundredths();
 
 	if (!ready) {
+		/* Every pod on this PC on one clock - the PC's, in hundredths -
+		 * not each its own from its boot. A pod takes another's position
+		 * broadcast (0xDD, 0x0213BD16) only once its own clock has passed
+		 * the time the last one it took was sent (+0x44 against the
+		 * thing's +0xA8), so a pod whose clock ran ahead by a second had
+		 * every other pod see it stand still for that second and then
+		 * leap - a centre's console kept them together. This is the first
+		 * pace, before the firmware has run: nothing has read the clock. */
+		if (g_clock_addr && w > g_clock_val) {
+			g_clock_val = w;
+			m68k_write_memory_32(g_clock_addr, g_clock_val);
+		}
 		base = g_clock_val - w;
 		g_clock_rt = 1;
 		ready = 1;

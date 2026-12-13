@@ -422,7 +422,7 @@ class Hub:
                   " ".join("%02X" % b for b in packet[:0x40])), flush=True)
         if os.environ.get("HUB_PKTLOG"):
             with open(os.environ["HUB_PKTLOG"], "a") as f:
-                f.write("%.2f %d %s\n" % (time.time() - self.t0, src.node if src else 0, packet.hex()))
+                f.write("%.2f %d %s %d\n" % (time.time() - self.t0, src.node if src else 0, packet.hex(), node))
         if op == 0xDD and len(packet) >= 0x1C:
             # Red Planet's position broadcast: the racer at +0x0C, x y z from
             # +0x10, its velocity at +0x1C. Heading is the way it is going
