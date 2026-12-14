@@ -2689,9 +2689,13 @@ static void live_pump(uint64_t step)
 			live_key(e.key.keysym.sym, e.type == SDL_KEYDOWN, e.key.repeat);
 		if (e.type == SDL_KEYDOWN && !e.key.repeat) radar_key(e.key.keysym.sym, 1);
 		/* Closing the radar closes the radar; closing the view, the cockpit. */
-		if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE && g_rw &&
-		    e.window.windowID == SDL_GetWindowID(g_rw))
-			radar_close();
+		if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_CLOSE) {
+			if (g_rw && e.window.windowID == SDL_GetWindowID(g_rw))
+				radar_close();
+			else	/* (SDL_QUIT comes only with the last window: with the
+				 * radar open, the view's X did nothing) */
+				g_quit = 1;
+		}
 	}
 	radar_draw();
 	if (g_capture) { live_pad(); live_joy(); }

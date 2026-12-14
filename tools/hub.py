@@ -867,6 +867,20 @@ class Hub:
                   getattr(m, "zones_passed", 0) if m else 0, getattr(m, "dist", 0.0) if m else 0,
                   getattr(m, "score", 0.0) if m else 0), flush=True)
 
+    def finish(self, now, why):
+        """The race over as it stands: places frozen, written for the
+        launcher and the careers."""
+        self.ended_at = now
+        order = self.standings()
+        self.final = {pod.node: (k + 1, getattr(m, "zones_passed", 0) if m else 0,
+                                 round(getattr(m, "dist", 0.0), 1) if m else 0,
+                                 round(getattr(m, "score", 0.0)) if m else 0) for k, (pod, m) in enumerate(order)}
+        print("hub: the race is over at %.0f s: %s" % (now - self.t0, why), flush=True)
+        for k, (pod, m) in enumerate(order):
+            print("hub: %d. %s - %d zones, %.0f m, score %.0f" % (k + 1, pod.name or "Pod %d" % pod.node,
+                  getattr(m, "zones_passed", 0) if m else 0, getattr(m, "dist", 0.0) if m else 0,
+                  getattr(m, "score", 0.0) if m else 0), flush=True)
+
     def standings(self):
         """The racers in order, as the game places them: its own score (D6
         +0x38: 1000 to begin, 500 less for a wreck, 500 more for a kill, a
@@ -1079,6 +1093,11 @@ class Hub:
                     break
                 if any(p.human and p.proc and p.proc.poll() is not None for p in self.pods):
                     print("hub: the cockpit was closed; the centre closes")
+                    # A race run a while, closed with no time limit set:
+                    # finished as it stood - its places, the careers.
+                    if (os.environ.get("HUB_OBJTYPE") == "12" and getattr(self, "race_from", 0)
+                            and not getattr(self, "ended_at", 0) and now - self.race_from > 60.0):
+                        self.finish(now, "the cockpit closed")
                     break
                 time.sleep(0.005)
         except KeyboardInterrupt:
