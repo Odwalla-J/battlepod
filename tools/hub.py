@@ -702,7 +702,7 @@ class Hub:
                     if w and math.hypot(w[0] - me.x, w[1] - me.y) > 15:
                         h = math.degrees(math.atan2(w[0] - me.x, -(w[1] - me.y))) % 360.0
                         bend = max(bend, abs((h - me.heading + 540.0) % 360.0 - 180.0))
-                limit = 22.0 if bend > 35 else 32.0 if bend > 18 else 99.0
+                limit = 22.0 if bend > 35 else 32.0 if bend > 18 else float(os.environ.get("HUB_TOPSPEED", "99"))
                 # A step or a ramp here or a second ahead (rpnav's slow
                 # ground): over it at a pace it can take.
                 # In a narrow way (by a wall or a block, where it is now):
