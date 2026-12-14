@@ -632,6 +632,7 @@
           <div class="row"><label>CPU racers</label><select id="rp-bots"></select></div>
           <div class="row top"><label>Their racers</label><div id="rp-opponents" class="bt3-opps"></div></div>
           <div class="row"><label>Other PCs</label><select id="rp-remote"><option value="0">None - only this PC's cockpit</option><option value="1">1 person on another PC</option><option value="2">2 people on other PCs</option><option value="3">3 people on other PCs</option></select></div>
+          <div class="row"><label>Control mode</label><select id="rp-mode"><option value="basic">Basic - nose held level, the stick only steers</option><option value="standard">Standard - the stick also pitches the nose up and down</option><option value="veteran">Veteran - the pedals steer</option><option value="master">Master</option></select></div>
           <div class="row"><label>Time limit</label><select id="rp-minutes"><option value="0">None - until the cockpit is closed</option><option value="2">2 minutes</option><option value="3">3 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option><option value="15">15 minutes</option><option value="20">20 minutes</option></select></div>
           <div class="launchers bt3-go">
             <button class="big" id="rp-start">Race</button>
@@ -673,6 +674,10 @@
           <table class="tbl keys3"><tbody>
             <tr><td><span class="key">W</span> <span class="key">S</span></td><td>Throttle up and down, in eighths; <span class="key">X</span> closes it</td></tr>
             <tr><td><span class="key">A</span> <span class="key">D</span></td><td>Steer left and right</td></tr>
+            <tr><td><span class="key">&uarr;</span> <span class="key">&darr;</span></td><td>Nose up and down (Standard mode and up; Basic holds it level)</td></tr>
+            <tr><td><span class="key">B</span></td><td>Reverse</td></tr>
+            <tr><td><span class="key">1</span> <span class="key">2</span> <span class="key">3</span></td><td>The racer's three views; <span class="key">R</span> <span class="key">V</span> tilt the view, <span class="key">C</span> centres it, <span class="key">Z</span> <span class="key">-</span> zoom</td></tr>
+            <tr><td><span class="key">F5</span>-<span class="key">F8</span></td><td>Control mode now: Basic, Standard, Veteran, Master</td></tr>
             <tr><td><span class="key">Space</span> <span class="key">F</span> <span class="key">G</span></td><td>Triggers 1, 2 and 3 - BOOST on 1 (a strong push: mind the walls); the strip along the bottom shows what each works; <span class="key">Enter</span> all three</td></tr>
             <tr><td><span class="key">F1</span> <span class="key">F2</span> <span class="key">F3</span></td><td>The radar's Sector, Map and Contacts pages</td></tr>
             <tr><td><span class="key">PgUp</span> <span class="key">PgDn</span></td><td>The radar's range</td></tr>
@@ -682,7 +687,7 @@
         </div>
         <div class="card">
           <h3>Controls: USB controllers</h3>
-          <div class="row"><label class="check"><input type="checkbox" id="rpj-on"> Use USB controllers</label><label>Dead zone</label><select id="rpj-dead"><option value="0">None</option><option value="2">2%</option><option value="4">4%</option><option value="8">8%</option><option value="12">12%</option></select></div>
+          <div class="row"><label class="check"><input type="checkbox" id="rpj-on"> Use USB controllers</label><label>Dead zone</label><select id="rpj-dead"><option value="0">None</option><option value="2">2%</option><option value="4">4%</option><option value="8">8%</option><option value="12">12%</option></select><label class="check"><input type="checkbox" id="rpj-inv"> Reverse nose up and down</label></div>
           <table class="tbl" id="rpj-table"><thead><tr><th>Control</th><th>Bound to</th><th>Now</th><th></th></tr></thead><tbody></tbody></table>
           <p class="hint" id="rpj-devs"></p>
           <p class="hint">Learn, then move the axis or press the button. Saved to redplanet.ini; Red Planet's own, apart from 3.0's.</p>

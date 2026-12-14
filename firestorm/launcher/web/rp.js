@@ -38,6 +38,7 @@ function renderRp() {
   $("#rp-bots").innerHTML = rpOptions([0, 1, 2, 3, 4, 5, 6, 7].filter(n => n <= maxBots).map(n => [n, n ? `${n} CPU racer${n > 1 ? "s" : ""}` : "None"]), Math.min(+s["game.bots"] || 0, maxBots));
   $("#rp-remote").value = s["game.remote"] || "0";
   $("#rp-minutes").value = s["game.minutes"] || "0";
+  $("#rp-mode").value = s["game.mode"] || "standard";
   $("#rp-join-host").value = s["game.join_host"] || "";
   $("#rp-join-seat").innerHTML = rpOptions([2, 3, 4, 5, 6, 7, 8].map(n => [n, "Seat " + n]), s["game.join_seat"] || 2);
   $("#rp-size").value = ["960", "1280", "1440", "1920"].includes(s["view.w"]) ? s["view.w"] : "960";
@@ -102,6 +103,7 @@ $("#rp-scenario").addEventListener("change", e => setRp({ "game.scenario": e.tar
 $("#rp-bots").addEventListener("change", e => { setRp({ "game.bots": e.target.value }); renderRpOpponents(); });
 $("#rp-remote").addEventListener("change", e => { setRp({ "game.remote": e.target.value }); renderRp(); });
 $("#rp-minutes").addEventListener("change", e => setRp({ "game.minutes": e.target.value }));
+$("#rp-mode").addEventListener("change", e => setRp({ "game.mode": e.target.value }));
 $("#rp-join-host").addEventListener("input", e => setRp({ "game.join_host": e.target.value.trim() }));
 $("#rp-join-seat").addEventListener("change", e => setRp({ "game.join_seat": e.target.value }));
 // The window keeps the picture's shape: 4:3 and the strip's 84 of 480 under it.
@@ -211,8 +213,12 @@ if (location.hash.slice(1) === "rp") loadRp();
 // Controls page: move an axis or press a button while Learn waits.
 const RP_JOY = [
   ["throttle", "Throttle lever", "axis"], ["stick_x", "Steering (stick left and right)", "axis"],
+  ["stick_y", "Nose up and down (stick forward and back)", "axis"],
   ["fire1", "Trigger 1 (BOOST)"], ["fire2", "Trigger 2"], ["fire3", "Trigger 3"],
-  ["fire_all", "All three triggers"], ["view_up", "Look up"], ["view_down", "Look down"],
+  ["fire_all", "All three triggers"], ["reverse", "Reverse"],
+  ["view1", "View 1"], ["view2", "View 2"], ["view3", "View 3"],
+  ["view_up", "Tilt the view up"], ["view_down", "Tilt the view down"], ["centre", "Centre the view"],
+  ["zoom_in", "Zoom in"], ["zoom_out", "Zoom out"],
 ];
 let RJ = [], rpLearn = null;
 function rpJoyNow(ref) {
@@ -239,6 +245,7 @@ function renderRpJoy() {
   if (!RS) return;
   $("#rpj-on").checked = RS["joy.enabled"] !== "0";
   $("#rpj-dead").value = RS["joy.deadzone"] || "4";
+  $("#rpj-inv").checked = RS["joy.stick_y_invert"] === "1";
   $("#rpj-table tbody").innerHTML = RP_JOY.map(([k, label, kind]) => {
     const v = RS["joy." + k] || "", learning = rpLearn && rpLearn.key === k, shown = v && v !== "none";
     return `<tr><td>${esc(label)}</td><td class="mono">${shown ? esc(v) : `<span class="hint">-</span>`}</td><td data-rpnow="${k}">${rpJoyNow(v)}</td>
@@ -279,6 +286,7 @@ function rpLearnStep() {
 }
 $("#rpj-on").addEventListener("change", e => setRp({ "joy.enabled": e.target.checked ? "1" : "0" }));
 $("#rpj-dead").addEventListener("change", e => setRp({ "joy.deadzone": e.target.value }));
+$("#rpj-inv").addEventListener("change", e => setRp({ "joy.stick_y_invert": e.target.checked ? "1" : "0" }));
 setInterval(async () => {
   if (!$("#page-rp").classList.contains("on") || !R) return;
   const r = await api("/api/joy");

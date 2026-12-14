@@ -40,8 +40,17 @@ BOT_NAMES = ["Rocket", "Comet", "Dusty", "Blaze", "Zoom", "Orbit", "Jet", "Nova"
 BATTLE = [("scenario", "BrewersBane"), ("vehicle", "1"), ("pilot", "Pilot"), ("bots", "3"),
           ("opponents", "0,2,3,4,5,6,7"), ("minutes", "0"), ("remote", "0"),
           ("remote_names", "Guest2,Guest3,Guest4"), ("remote_vehicles", "0,2,3"),
-          ("join_host", ""), ("join_seat", "2"), ("local", "1")]
-SETTINGS = bt3.SETTINGS + [("sound", "enabled", "1"), ("sound", "volume", "80")]
+          ("join_host", ""), ("join_seat", "2"), ("local", "1"),
+          # (the racer's control mode, pressed as it is built: basic holds its
+          # nose level and ignores the stick's fore and aft; standard pitches
+          # it on the stick; veteran steers on the pedals; master)
+          ("mode", "standard")]
+SETTINGS = bt3.SETTINGS + [("sound", "enabled", "1"), ("sound", "volume", "80"),
+                           # Red Planet's own: the stick's fore and aft (A3), and
+                           # its racer's reverse and three views
+                           ("joy", "stick_y", "Firestorm Stick.Y"), ("joy", "stick_y_invert", "0"),
+                           ("joy", "reverse", ""), ("joy", "view1", ""), ("joy", "view2", ""),
+                           ("joy", "view3", "")]
 
 
 def find_home():

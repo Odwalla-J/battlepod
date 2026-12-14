@@ -2122,9 +2122,10 @@ static struct jdev {
 	DWORD lo[6], hi[6];
 	JOYINFOEX st;
 } g_jd[JMAX];
-enum { J_THROTTLE, J_STICK_X, J_AXES };
+enum { J_THROTTLE, J_STICK_X, J_STICK_Y, J_AXES };
 static const char *const J_AXIS_KEY[J_AXES][2] = {
 	{ "throttle", "Firestorm Throttle.X" }, { "stick_x", "Firestorm Stick.X" },
+	{ "stick_y", "Firestorm Stick.Y" },
 };
 static const struct { const char *key, *def; uint8_t id1, id2, id3; } J_BTN[] = {
 	{ "fire1", "Firestorm Stick.B1", 0xA5, 0, 0 },
@@ -2140,6 +2141,11 @@ static const struct { const char *key, *def; uint8_t id1, id2, id3; } J_BTN[] = 
 	{ "view_down", "Firestorm Stick.HatDown", 0x2C, 0, 0 },
 	{ "zoom_in", "", 0x3D, 0, 0 },
 	{ "zoom_out", "", 0x43, 0, 0 },
+	/* Red Planet's own (its racer's button switch, 0x02155090) */
+	{ "reverse", "", 0xA8, 0, 0 },
+	{ "view1", "", 0x53, 0, 0 },
+	{ "view2", "", 0x3F, 0, 0 },
+	{ "view3", "", 0x3E, 0, 0 },
 };
 #define J_NBTN ((int)(sizeof J_BTN / sizeof *J_BTN))
 static struct jref g_jaxis[J_AXES], g_jbtn[J_NBTN];
@@ -2579,6 +2585,12 @@ static void live_report(const uint8_t *d, int n)
 	int i;
 
 	if (n > 16) return;
+	if (getenv("BATTLEPOD_INPUTLOG")) {	/* (each report to the pod, as sent) */
+		printf("input:");
+		for (i = 0; i < n; i++) printf(" %02X", d[i]);
+		printf("%c", 10);
+		fflush(stdout);
+	}
 	f[0] = 0x01; f[1] = 0x00; f[2] = (uint8_t)n; f[3] = (uint8_t)n;
 	for (i = 0; i < n; i++) {
 		f[4 + i] = d[i];
@@ -2619,6 +2631,7 @@ static void live_analog(uint8_t id, int v)
  * highest it has seen of each axis (0x02154336, 0x0217CF68..74), as a pod's
  * pilot set it by moving the lever end to end. Done for them once each time a
  * racer becomes the viewer, and then the controls put back where they were. */
+static void live_button(uint8_t id, int down);
 static void live_rp_calibrate(void)
 {
 	static uint32_t viewer;
@@ -2634,6 +2647,21 @@ static void live_rp_calibrate(void)
 	if (stage >= 5 && (int16_t)m68k_read_memory_16(0x0217CF6Au) == -1000) stage = 0;
 	if (stage >= 5) return;
 	stage++;
+	if (stage == 5) {
+		/* The racer starts in BASIC MODE (+0x89 bits 0 and 6, button 32):
+		 * its pitch held level, the stick's fore and aft (A3) ignored.
+		 * [game] mode picks the one a pilot sat down to - basic, standard
+		 * (30: A3 pitches it), veteran (31: the pedals steer) or master
+		 * (37) - pressed once each time the racer is built. */
+		static const struct { const char *name; uint8_t id; } MODES[] = {
+			{ "basic", 0x32 }, { "standard", 0x30 }, { "veteran", 0x31 }, { "master", 0x37 },
+		};
+		char m[32];
+		size_t i;
+		ini_str("game", "mode", "standard", m, sizeof m);
+		for (i = 0; i < sizeof MODES / sizeof *MODES; i++)
+			if (!strcmp(m, MODES[i].name)) { live_button(MODES[i].id, 1); live_button(MODES[i].id, 0); }
+	}
 	lo = stage % 2 == 1;
 	for (k = 0; k < 5; k++) {
 		int val = k == 0 ? (stage == 5 ? g_live_throttle : lo ? 0 : 0x340)
@@ -2652,6 +2680,36 @@ static void live_button(uint8_t id, int down)
 	live_report(d, 2);
 }
 
+/* A racer's fourth axis, A3: the stick pushed and pulled (+0x4E of its
+ * input, 0x02154336), read in its Standard mode - the one a pilot sits down
+ * to (+0x88 bit 7, set by button 30/33) - with a dead zone of 10 and its own
+ * calibration, into its pitch (0x02155A48). Nothing sent it: the stick's
+ * fore and aft did nothing. -0x80 to 0x80, forward positive; from the keys
+ * (up and down arrows), a gamepad's right stick and [joy] stick_y, the
+ * largest of them. [joy] stick_y_invert=1 turns it round. */
+static int g_pitch_src[3];
+static void live_pitch(int src, int v)
+{
+	static int sent = -9999;
+	int i, best = 0;
+
+	if (!live_rp()) return;
+	g_pitch_src[src] = v;
+	for (i = 0; i < 3; i++)
+		if (abs(g_pitch_src[i]) > abs(best)) best = g_pitch_src[i];
+	{
+		static int inv = -1;
+		if (inv < 0) inv = ini_int("joy", "stick_y_invert", 0) != 0;
+		if (inv) best = -best;
+	}
+	if (best == sent) return;
+	sent = best;
+	{
+		uint8_t d[4] = { 0xC0, 0xA3, (uint8_t)(best >> 8), (uint8_t)best };
+		live_report(d, 4);
+	}
+}
+
 static void live_key(SDL_Keycode k, int down, int repeat)
 {
 	if (down && !repeat && !g_live_moded &&
@@ -2667,6 +2725,17 @@ static void live_key(SDL_Keycode k, int down, int repeat)
 		if (g_live_throttle < 0) g_live_throttle = 0;
 		if (g_live_throttle > 0x340) g_live_throttle = 0x340;
 		live_analog(0xA0, g_live_throttle);
+		break;
+	case SDLK_UP: case SDLK_DOWN:
+		if (!repeat) live_pitch(0, down ? (k == SDLK_UP ? 0x80 : -0x80) : 0);
+		break;
+	case SDLK_b: if (!repeat && live_rp()) live_button(0xA8, down); break;
+	case SDLK_F5: case SDLK_F6: case SDLK_F7: case SDLK_F8:	/* basic, standard, veteran, master */
+		if (!repeat && live_rp())
+			live_button(k == SDLK_F5 ? 0x32 : k == SDLK_F6 ? 0x30 : k == SDLK_F7 ? 0x31 : 0x37, down);
+		break;
+	case SDLK_1: case SDLK_2: case SDLK_3:
+		if (!repeat && live_rp()) live_button(k == SDLK_1 ? 0x53 : k == SDLK_2 ? 0x3F : 0x3E, down);
 		break;
 	case SDLK_a: if (!repeat) live_analog(0xA1, down ? 0x80 : 0); break;
 	case SDLK_d: if (!repeat) live_analog(0xA2, down ? 0x80 : 0); break;
@@ -2721,6 +2790,7 @@ static void live_pad(void)
 	ly = -DEAD(PAD_AXIS(LEFTY));			/* up is negative */
 	steer = DEAD(PAD_AXIS(LEFTX));
 	if (abs(DEAD(PAD_AXIS(RIGHTX))) > abs(steer)) steer = DEAD(PAD_AXIS(RIGHTX));
+	live_pitch(1, -DEAD(PAD_AXIS(RIGHTY)) * 0x80 / 32768);	/* (up is negative) */
 
 	v = g_live_throttle + ly * 0x20 / 32767;	/* about a second, end to end */
 	if (PAD_BTN(DPAD_UP)) v = 0x340;
@@ -2803,6 +2873,13 @@ static void live_joy(void)
 		r = c > 0 ? c * 0x80 / 1000 : 0;
 		if (l != sent_l) { sent_l = l; live_analog(0xA1, l); }
 		if (r != sent_r) { sent_r = r; live_analog(0xA2, r); }
+	}
+	x = joy_axis(&g_jaxis[J_STICK_Y]);
+	if (x >= 0) {
+		int c = 1000 - x * 2;		/* forward (low) positive */
+		c = c > g_joy_dead ? (c - g_joy_dead) * 1000 / (1000 - g_joy_dead)
+		  : c < -g_joy_dead ? (c + g_joy_dead) * 1000 / (1000 - g_joy_dead) : 0;
+		live_pitch(2, c * 0x80 / 1000);
 	}
 	for (a = 0; a < J_NBTN; a++) {
 		int h = joy_held(&g_jbtn[a]);
