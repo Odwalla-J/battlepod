@@ -2749,14 +2749,21 @@ static void live_pump(uint64_t step)
 				fresh = 1;
 				if (getenv("BATTLEPOD_FPS")) {
 					/* (BATTLEPOD_FPS: draws a second, and the pod's frames) */
-					static Uint32 since; static int draws, pods; static int last_seq;
+					static Uint32 since, prev_draw, worst, pod_at, pod_worst; static int draws, pods; static int last_seq;
+					if (prev_draw && now - prev_draw > worst) worst = now - prev_draw;
+					prev_draw = now;
 					draws++;
-					if (b.seq != last_seq) { pods++; last_seq = b.seq; }
+					if (b.seq != last_seq) {
+						if (pod_at && now - pod_at > pod_worst) pod_worst = now - pod_at;
+						pod_at = now;
+						pods++; last_seq = b.seq;
+					}
 					if (now - since >= 5000) {
-						if (since) printf("view: %.1f draws a second from %.1f pod frames\n",
-								  draws * 1000.0 / (now - since), pods * 1000.0 / (now - since));
+						if (since) printf("view: %.1f draws a second (longest gap %u ms) from %.1f pod frames (longest %u ms)\n",
+								  draws * 1000.0 / (now - since), (unsigned)worst,
+								  pods * 1000.0 / (now - since), (unsigned)pod_worst);
 						fflush(stdout);
-						since = now; draws = pods = 0;
+						since = now; draws = pods = 0; worst = pod_worst = 0;
 					}
 				}
 			}
