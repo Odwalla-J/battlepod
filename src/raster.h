@@ -73,7 +73,10 @@ static uint8_t ras_level(const struct raster *f, float v)
 /* Nothing nearer than this to the eye is drawn; a polygon crossing it is cut
  * there rather than dropped, or the ground under a Mech vanishes whenever one
  * of its corners is behind the camera. */
-#define RAS_NEAR 2.0f
+/* The near plane: what is nearer the eye is cut away. 2 m cut away a wall
+ * a racer scraped along - the view went through it, to the sky beyond,
+ * while the racer ground against it: a missing wall, an invisible bump. */
+#define RAS_NEAR 0.3f
 
 /* The palette the footage shows: a graded sky, sand, and a hard dark shadow. */
 static const uint8_t RAS_SKY_TOP[3] = { 0x2E, 0x5C, 0xA8 };
@@ -393,6 +396,8 @@ static void ras_spots(const struct raster *f, const float (*wp)[3], int n, const
 
 /* One object into an already-prepared frame. Split out of ras_draw so a scene
  * can put hundreds of them in without a merged mesh the size of a map. */
+static int g_ras_bad;		/* faces left out: a corner the model never placed */
+
 static int ras_draw_at(struct raster *f, const struct mesh *m, const struct ras_cam *cam,
 		       const struct ras_place *at, float floor, int shadow)
 {
@@ -414,6 +419,7 @@ static int ras_draw_at(struct raster *f, const struct mesh *m, const struct ras_
 				ras_view(cam, w[0], k == 0 ? floor : w[1], w[2], cpt[j]);
 				behind += cpt[j][2] < RAS_NEAR;
 			}
+			if (!ok) g_ras_bad++;
 			if (!ok || p->n < 3 || behind == p->n) continue;
 			/* Cut at the near plane, then project what is left. */
 			for (j = 0; j < p->n; j++) {

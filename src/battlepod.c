@@ -1687,7 +1687,9 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 			memcpy(bg, fr->fill, 3);
 			for (c = 0; c < fr->nhud; c++)
 				if (fr->hud[c].id == HUD_FILL) { memcpy(bg, fr->hud[c].rgb, 3); break; }
-			if (bg[0] | bg[1] | bg[2]) {
+			/* (No world in it - the descent, the pictures between: black,
+			 * as the pod has it, not the Mars sky.) */
+			if ((bg[0] | bg[1] | bg[2]) || fr->n == 0) {
 				for (c = 0; c < RAS_W * RAS_H; c++) {	/* a flash */
 					memcpy(&r->px[c * 3], bg, 3);
 					r->z[c] = 1e30f;
@@ -1716,20 +1718,37 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 					r->fog_near = fr->fog[1] - fr->fog[0] < 50.0f ? fr->fog[1] * 0.6f : fr->fog[0];
 				}
 				memcpy(r->fog_rgb, LOW, 3);
-				for (yy = 0; yy < RAS_H; yy++) {
-					uint8_t col[3];
-					float t;
-					if (yy < horizon) {
-						t = (float)yy / (horizon > 0 ? horizon : 1);
-						for (k = 0; k < 3; k++) col[k] = (uint8_t)(TOP[k] + (LOW[k] - TOP[k]) * t);
-					} else {
-						t = (float)(yy - horizon) / (RAS_H - horizon > 0 ? RAS_H - horizon : 1);
-						t = t * 3.0f < 1.0f ? t * 3.0f : 1.0f;
-						for (k = 0; k < 3; k++) col[k] = (uint8_t)(LOW[k] + (GND[k] - LOW[k]) * t);
-					}
-					for (xx = 0; xx < RAS_W; xx++) {
-						memcpy(&r->px[(yy * RAS_W + xx) * 3], col, 3);
-						r->z[yy * RAS_W + xx] = 1e30f;
+				/* Sky or ground by where each pixel looks - up or down in
+				 * the world, through the camera's own turn (rows: its
+				 * right, up and forward) - so a racer banked over sees the
+				 * horizon banked with it. Level bands, by a pitch alone,
+				 * showed sky down the side of a tilted view and under the
+				 * track's edge: floor and walls that looked missing. */
+				{
+					const float *R = fr->cam;
+					float fl = g_ras_focal > 1.0f ? g_ras_focal : (RAS_W / 2.0f) / tanf(0.95f / 2.0f);
+					float upx = R[1] / fl, upy = R[4] / fl, upz = R[7];
+					(void)horizon;
+					for (yy = 0; yy < RAS_H; yy++) {
+						float sy = (RAS_H / 2.0f - yy) / fl;
+						for (xx = 0; xx < RAS_W; xx++) {
+							float sx = (xx - RAS_W / 2.0f) / fl;
+							float e = ((xx - RAS_W / 2.0f) * upx + (RAS_H / 2.0f - yy) * upy + upz) /
+								  sqrtf(sx * sx + sy * sy + 1.0f);
+							uint8_t col[3];
+							float t;
+							if (e >= 0.0f) {
+								t = 1.0f - e / 0.6f;
+								if (t < 0.0f) t = 0.0f;
+								for (k = 0; k < 3; k++) col[k] = (uint8_t)(TOP[k] + (LOW[k] - TOP[k]) * t);
+							} else {
+								t = -e / 0.2f;
+								if (t > 1.0f) t = 1.0f;
+								for (k = 0; k < 3; k++) col[k] = (uint8_t)(LOW[k] + (GND[k] - LOW[k]) * t);
+							}
+							memcpy(&r->px[(yy * RAS_W + xx) * 3], col, 3);
+							r->z[yy * RAS_W + xx] = 1e30f;
+						}
 					}
 				}
 			}
@@ -1789,6 +1808,21 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 		}
 		if (!m) {
 			if (log) printf("  entity %u model %u: no geometry\n", fr->obj[i].entity, id);
+			if (getenv("BATTLEPOD_GEOLOG")) {
+				/* (BATTLEPOD_GEOLOG: what the list named that drew nothing -
+				 * by model, how often and how near; printed as it grows) */
+				static uint32_t gm[64], gn[64], told; static float gd[64]; static int ng;
+				int k;
+				for (k = 0; k < ng && gm[k] != id; k++) ;
+				if (k == ng && ng < 64) { gm[ng] = id; gn[ng] = 0; gd[ng] = 1e9f; ng++; }
+				if (k < 64) { gn[k]++; if (env.dist < gd[k]) gd[k] = env.dist; }
+				if (++told % 2000 == 1) {
+					printf("geolog:");
+					for (k = 0; k < ng; k++) printf(" %u x%u (nearest %.0f m)", gm[k], gn[k], gd[k]);
+					printf("\n");
+					fflush(stdout);
+				}
+			}
 			continue;
 		}
 		at.x = fr->obj[i].at[0];
@@ -1800,7 +1834,24 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 		at.stretch = fr->obj[i].stretch;
 		/* No shadow of our own: the pod sends one for each Mech, a type 4. */
 		r->flat = pass == 0;
-		n = ras_draw_at(r, m, &cam, &at, 0.0f, 0);
+		{
+			int bad0 = g_ras_bad;
+			n = ras_draw_at(r, m, &cam, &at, 0.0f, 0);
+			if (g_ras_bad != bad0 && getenv("BATTLEPOD_GEOLOG")) {
+				/* (faces of it left out: corners its model never placed) */
+				static uint32_t bm[64], bn[64], told; static int nb;
+				int k;
+				for (k = 0; k < nb && bm[k] != id; k++) ;
+				if (k == nb && nb < 64) { bm[nb] = id; bn[nb] = 0; nb++; }
+				if (k < 64) bn[k] += g_ras_bad - bad0;
+				if (++told % 500 == 1) {
+					printf("geolog faces lost:");
+					for (k = 0; k < nb; k++) printf(" %u x%u", bm[k], bn[k]);
+					printf("\n");
+					fflush(stdout);
+				}
+			}
+		}
 		r->flat = 0;
 		if (log) {
 			int v;
