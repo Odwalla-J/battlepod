@@ -228,7 +228,7 @@ class Hub:
             if len(f) == 5 and f[4] == "-1":
                 drops.append([float(v) for v in f[:4]])
         world = [pkt(0xE5, 0x60, [(0x3C, ">l", int(os.environ.get("HUB_GAME_HUNDREDTHS", "600000"))), (0x40, ">l", self.args.env),
-                                  (0x44, ">l", self.args.range),
+                                  (0x44, ">l", self.args.range_near if self.args.range_near >= 0 else self.args.range),
                                   (0x48, ">l", self.args.range)]),
                  addressed(bytes.fromhex(mapsend.reset_world()), 0)]
         spots = self.arena(scen) if self.args.arena else None
@@ -523,6 +523,9 @@ class Hub:
             x, y, z, vx, vy = struct.unpack_from(">fffff", packet, 0x10)
             m = self.mechs.setdefault(thing, Mech(thing))
             m.speed = math.hypot(vx, vy) / 360.0
+            m.z = z
+            if os.environ.get("HUB_ZLOG"):
+                print("  z %d %.1f %.1f %.1f" % (thing, x, y, z), flush=True)
             # +0x30: the way its nose points, degrees - not the way it is
             # going, which a hovercraft drifts from by 30 in a hard turn.
             m.heading = struct.unpack_from(">f", packet, 0x30)[0] % 360.0
@@ -1024,7 +1027,9 @@ class Hub:
                 self.race_end(now)
                 if now - last_pilot >= 0.1:
                     for pod in self.pods:
-                        if not pod.human and pod.addr:
+                        # (HUB_DRIVE_ALL: the CPU drives the cockpits too - for
+                        # watching a race go by from a moving view.)
+                        if (not pod.human or os.environ.get("HUB_DRIVE_ALL")) and pod.addr:
                             self.pilot(pod, now)
                     last_pilot = now
                 if self.console and now - last_view >= 0.1:
@@ -1078,6 +1083,8 @@ def main(argv):
     ap.add_argument("--port", type=int, default=5170)
     ap.add_argument("--env", type=int, default=0, help="0 day, 1 dusk, 2 night")
     ap.add_argument("--seconds", type=float, default=0)
+    ap.add_argument("--range-near", type=int, default=-1,
+                    help="the welcome's +0x44, the haze's start (default: --range); Red Planet's console: 50")
     ap.add_argument("--range", type=int, default=500,
                     help="visibility range sent in 0xE5, each half")
     ap.add_argument("--settle", type=float, default=12.0,

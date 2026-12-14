@@ -46,6 +46,12 @@ struct raster {
 	 * RAS_LIGHT. */
 	int has_sun;
 	float sun[3];
+	/* Distance haze (fog): from fog_near to fog_far a face fades to
+	 * fog_rgb - what the pod stops drawing past fog_far comes out of the
+	 * haze rather than out of nothing. */
+	int fog;
+	float fog_near, fog_far;
+	uint8_t fog_rgb[3];
 };
 
 /* A spotlight, the pod's type 5 record: a Mech's searchlight. Full within
@@ -461,6 +467,21 @@ static int ras_draw_at(struct raster *f, const struct mesh *m, const struct ras_
 						      m->mset[mi] ? m->ma[mi] : 0.35f, f, extra);
 				}
 				drawn++;
+				if (f->fog) {
+					/* By its nearest corner: a floor running under the
+					 * eye stays clear. */
+					float dmin = 1e30f, w;
+					for (j = 0; j < p->n; j++) {
+						float d = sqrtf(cpt[j][0] * cpt[j][0] + cpt[j][1] * cpt[j][1] + cpt[j][2] * cpt[j][2]);
+						if (d < dmin) dmin = d;
+					}
+					if (dmin > f->fog_near) {
+						w = (dmin - f->fog_near) / (f->fog_far - f->fog_near);
+						if (w > 1.0f) w = 1.0f;
+						for (j = 0; j < 3; j++)
+							colour[j] = (uint8_t)(colour[j] + (f->fog_rgb[j] - colour[j]) * w);
+					}
+				}
 			}
 			for (t = 1; t < ncut - 1; t++)
 				ras_triangle(f, scr[0], scr[t], scr[t + 1], colour);

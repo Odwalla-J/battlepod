@@ -960,6 +960,8 @@ static void scene_report(void)
 struct pod_frame {
 	int have_cam, seq;
 	float focal;			/* the camera record's +0x38: 240 / tan(half the field) */
+	float fog[2];			/* its words 25 and 26: the haze's start and end - the
+					 * welcome's +0x44 and +0x48 (the console's 50 and 450) */
 	int other_title;		/* the pod is Red Planet / Martian Football: [0x021B74B2] counted a racer */
 	float cam[12];			/* 3x3 rotation, then the eye, display-list axes */
 	int n;
@@ -1660,6 +1662,7 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 		r->spot = fr->spot;
 		r->nspot = fr->nspot;
 		r->has_sun = fr->other_title && fr->have_sun;
+		r->fog = 0;
 		memcpy(r->sun, fr->sun, sizeof r->sun);
 		for (c = 0; c < 3; c++) {
 			float t = light[c] / DAY_LIGHT[c];
@@ -1699,6 +1702,20 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 				static const uint8_t TOP[3] = { 0x1C, 0x10, 0x14 }, LOW[3] = { 0xC0, 0x78, 0x48 },
 						     GND[3] = { 0x7C, 0x40, 0x24 };
 				int yy, xx, k;
+				/* The pod draws nothing past about 1050 m: a thing comes
+				 * into view out of the horizon's dust, from 650 m. */
+				r->fog = 1;
+				r->fog_near = 650.0f;
+				r->fog_far = 1050.0f;
+				/* The board's own haze, when the list gives one that makes
+				 * sense: from its start to its end (the console's 50 to
+				 * 450 - a dusty Mars). A start at its end is a hard edge,
+				 * not a haze: the end's last 40% fades then. */
+				if (fr->fog[1] > 100.0f && fr->fog[1] < 5000.0f && fr->fog[0] >= 0.0f && fr->fog[0] <= fr->fog[1]) {
+					r->fog_far = fr->fog[1];
+					r->fog_near = fr->fog[1] - fr->fog[0] < 50.0f ? fr->fog[1] * 0.6f : fr->fog[0];
+				}
+				memcpy(r->fog_rgb, LOW, 3);
 				for (yy = 0; yy < RAS_H; yy++) {
 					uint8_t col[3];
 					float t;
@@ -3789,6 +3806,8 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 				g_frame_cur.cam[r] = as_float(dl_word(ti_byte_addr, at + 2 + r));
 			g_frame_cur.have_cam = 1;
 			g_frame_cur.focal = as_float(dl_word(ti_byte_addr, at + 14));
+			g_frame_cur.fog[0] = as_float(dl_word(ti_byte_addr, at + 25));
+			g_frame_cur.fog[1] = as_float(dl_word(ti_byte_addr, at + 26));
 			if (len >= 30) {
 				for (r = 0; r < 3; r++)
 					g_frame_cur.light[r] = as_float(dl_word(ti_byte_addr, at + 27 + r));

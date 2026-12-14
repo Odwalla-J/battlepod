@@ -193,6 +193,11 @@ class RP(bt3.BT3):
         # out, the places taken then (the game's score, as its HUD places
         # racers; zones passed, then distance, break a tie).
         argv += ["--pod-args", "--set-at 0213BA74 021FD602=00000013"]
+        # The console's own view (its Game_Setup: 50 450): a dusty haze
+        # from 50 m that hides all by 450, the pod drawing to about 600 -
+        # nothing appears out of thin air - and, under a 600 range, Red
+        # Planet's light (the pod's second environment table).
+        argv += ["--range-near", "50", "--range", "450"]
         env = dict(os.environ, VWE_GAME_FILES=gf, BATTLEPOD_INI=self.ini_path(), PYTHONUNBUFFERED="1",
                    HUB_OBJTYPE="12", HUB_Z_DROP="1", MAP_EXTRA="4,14,15",
                    HUB_MISSION="R1_Red_Planet_1", HUB_MISSION_THING="9",
