@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 import model  # noqa: E402
 
 CELL = 10.0
-PAD = 7.0                       # a racer's half-width, and a little
+PAD = float(os.environ.get("RPNAV_PAD", "4"))   # round a thing in the way: a racer is 2.8 m wide (its collision box); 7 shut the 22 m gaps between blocks, and racers took the wall-side lanes and wrecked
 FREE, WALL, OPEN = 0, 1, 2
 COST = {FREE: 1, OPEN: 12}        # a cell's cost: a section's floor, ground between (only where it must)
 SECTION = 60.0                  # a piece this wide both ways is a floor to ride on
