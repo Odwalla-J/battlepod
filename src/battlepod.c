@@ -1608,12 +1608,67 @@ static float g_gamma;		/* battletech.ini [view] gamma; 0, the default, for strai
 
 static const float DAY_LIGHT[3] = { 0.5f, 0.6f, 0.7f };	/* environment 0's light, +0x20 */
 
+static int g_world_fill;	/* [view] world: draw the pod's placed scenery itself (Red Planet) */
+
+/* The pod puts a piece of scenery in a frame only when it judges its part
+ * of the track in view - late, now and then, 50 to 450 m ahead: pop-in.
+ * Every piece it placed is in its thing table (0x021F99AC, 0x6B4 a slot):
+ * class 3 at +0x02, its model +0x52, its place +0x26..+0x2E, its scale
+ * +0x5E, its heading +0x62 - the list's own transform is (x, z, -y) turned
+ * by the heading (read from the two side by side). So a frame gets every
+ * class 3 piece within the haze that the pod left out, drawn as if listed;
+ * what lies behind a wall the depth buffer still hides. */
+#define WORLD_TABLE 0x021F99ACu
+#define WORLD_SLOT  0x6B4u
+static float as_float(uint32_t v);
+#define mem32(a) ((uint32_t)m68k_read_memory_32(a))
+static const struct pod_frame *world_fill(const struct pod_frame *fr, float reach)
+{
+	static struct pod_frame aug;
+	static uint8_t listed[1024];
+	int i, k;
+	float ex = fr->cam[9], ey = fr->cam[10], ez = fr->cam[11];
+
+	if (!g_world_fill || !fr->other_title || !fr->have_cam || fr->n == 0) return fr;
+	memset(listed, 0, sizeof listed);
+	for (i = 0; i < fr->n; i++)
+		if (fr->obj[i].entity < 1024) listed[fr->obj[i].entity] = 1;
+	aug = *fr;
+	for (k = 1; k < 1000 && aug.n < FRAME_OBJS; k++) {
+		uint32_t t = WORLD_TABLE + (uint32_t)k * WORLD_SLOT;
+		float x, y, z, d, h, sc, c, sn;
+		int j;
+		if (listed[k] || mem32(t + 2) != 3) continue;
+		x = as_float(mem32(t + 0x26)); y = as_float(mem32(t + 0x2A)); z = as_float(mem32(t + 0x2E));
+		d = sqrtf((x - ex) * (x - ex) + (z - ey) * (z - ey) + (-y - ez) * (-y - ez));
+		if (!(d < reach)) continue;
+		/* (not behind the eye: a section reaches 100 m from its middle) */
+		if ((x - ex) * fr->cam[6] + (z - ey) * fr->cam[7] + (-y - ez) * fr->cam[8] < -110.0f) continue;
+		h = as_float(mem32(t + 0x62)) * 0.017453293f;
+		sc = as_float(mem32(t + 0x5E));
+		c = cosf(h); sn = sinf(h);
+		j = aug.n++;
+		memset(&aug.obj[j], 0, sizeof aug.obj[j]);
+		aug.obj[j].entity = (uint32_t)k;
+		aug.obj[j].model = mem32(t + 0x52);
+		aug.obj[j].pose = -1;
+		aug.obj[j].scale = sc > 0.01f && sc < 100.0f ? sc : 1.0f;
+		aug.obj[j].rot[0] = c;   aug.obj[j].rot[1] = 0; aug.obj[j].rot[2] = -sn;
+		aug.obj[j].rot[3] = 0;   aug.obj[j].rot[4] = 1; aug.obj[j].rot[5] = 0;
+		aug.obj[j].rot[6] = sn;  aug.obj[j].rot[7] = 0; aug.obj[j].rot[8] = c;
+		aug.obj[j].at[0] = x; aug.obj[j].at[1] = z; aug.obj[j].at[2] = -y;
+	}
+	return &aug;
+}
+
 static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models, int log)
 {
 	struct ras_cam cam;
 	float fx, fy, fz, eye[3];
 	int i, pass, poly = 0, no_world = 0;
 
+	/* (the haze's end and a little: what lies past it is dust anyway) */
+	fr = world_fill(fr, (fr->fog[1] > 100.0f && fr->fog[1] < 5000.0f ? fr->fog[1] : 1050.0f) + 120.0f);
 	*models = 0;
 	r->gamma = g_gamma;
 	eye[0] = fr->cam[9]; eye[1] = fr->cam[10]; eye[2] = fr->cam[11];
@@ -2360,6 +2415,7 @@ static int live_open(const char *frames)
 		fprintf(stderr, "no gamepad support: %s\n", SDL_GetError());
 	if (ini_int("view", "smooth", 0)) SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
 	g_interp = ini_int("view", "interpolate", 1);
+	g_world_fill = ini_int("view", "world", 1);
 	{
 		char gam[32];
 		ini_str("view", "gamma", "0", gam, sizeof gam);
