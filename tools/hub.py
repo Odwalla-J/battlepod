@@ -332,7 +332,7 @@ class Hub:
         pod.outbox.append(addressed(pkt(0xED, 0x40, [
             (0x0A, "16s", self.link_name(pod)), (0x32, ">l", pod.node)]), pod.node))
         pod.started = time.time()
-        print("hub: pod %d said hello; sending %d packets" % (pod.node, len(pod.outbox)))
+        print("hub: pod %d said hello at %.1f s; sending %d packets" % (pod.node, time.time() - self.t0, len(pod.outbox)), flush=True)
 
     # -- processes -------------------------------------------------------
 
@@ -542,7 +542,14 @@ class Hub:
                 m.next_zone = nz
             if not getattr(self, "race_from", 0):
                 self.race_from = time.time()
+                print("hub: the first racer moved at %.1f s" % (self.race_from - self.t0), flush=True)
             m.x, m.y, m.z, m.seen = x, y, z, time.time()
+            # Where each racer has been going well, every second (a person's
+            # too): where it is put back after a wreck (restart_follow).
+            tp = next((q for q in self.pods if q.node == thing), None)
+            if tp and m.speed * 360.0 > 15.0 and m.seen - getattr(tp, "trail_at", 0) > 1.0:
+                tp.trail = (getattr(tp, "trail", []) + [(x, y)])[-8:]
+                tp.trail_at = m.seen
         if op == 0xEC and len(packet) >= 0x24:
             thing, = struct.unpack_from(">l", packet, 0x08)
             x, y, z, h, _fc, sp = struct.unpack_from(">ffffff", packet, 0x0C)
@@ -616,9 +623,6 @@ class Hub:
                 pod.zone += 1
             # Where it has been going well, every second: where it comes
             # back if it goes out (back_on_track).
-            if me.speed * 360.0 > 15.0 and now - getattr(pod, "trail_at", 0) > 1.0:
-                pod.trail = (getattr(pod, "trail", []) + [(me.x, me.y)])[-8:]
-                pod.trail_at = now
             # Down the route to it (rpnav.py: the track's sections), not
             # through the walls between.
             wx, wy = (self.nav.waypoint(me.x, me.y, (zx, zy), self.ahead) if self.nav else None) or (zx, zy)
@@ -892,6 +896,29 @@ class Hub:
             (0x4A, ">h", pod.vehicle), (0x4E, ">h", pod.paint),
             (0x50, ">f", facing)]), pod.node)
 
+    def welcome_for(self, pod, restart):
+        """This pod's welcome, its restart point (heading, x, y, z) at
+        +0x4C..+0x58 - where the revive (0x0214F6B2) puts its racer."""
+        b = bytearray(self.world[0])
+        struct.pack_into(">ffff", b, 0x4C, *restart)
+        return addressed(bytes(b), pod.node)
+
+    def restart_follow(self, pod, now):
+        """HUB_RESTART_FOLLOW: every few seconds a racer's restart point moves
+        to where it was going well a few seconds before (back_on_track) - a
+        wreck puts it back there, not on the start line. Only the welcome
+        sets the point (0x0210E1F4; nothing else writes 0x02193C2C), so the
+        welcome goes again."""
+        if not os.environ.get("HUB_RESTART_FOLLOW") or not pod.addr or not getattr(pod, "drop", None):
+            return
+        if now - getattr(pod, "restart_at", 0) < 4.0:
+            return
+        pod.restart_at = now
+        spot = self.back_on_track(pod)
+        if spot:
+            x, y, h = spot
+            self.send(pod, b"P", self.welcome_for(pod, (h, x, y, pod.drop_z)))
+
     def back_on_track(self, pod):
         """Where a racer out of the race comes back: where it was going well
         a few seconds before, facing on down its route - as a racer put back
@@ -1031,6 +1058,8 @@ class Hub:
                         # watching a race go by from a moving view.)
                         if (not pod.human or os.environ.get("HUB_DRIVE_ALL")) and pod.addr:
                             self.pilot(pod, now)
+                        if getattr(self, "race_from", 0) and not getattr(self, "ended_at", 0):
+                            self.restart_follow(pod, now)
                     last_pilot = now
                 if self.console and now - last_view >= 0.1:
                     self.console.draw()
