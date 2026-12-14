@@ -175,6 +175,7 @@ class Hub:
                 import rpnav
                 self.nav = rpnav.Nav(self.gf, self.args.scenario)
                 self.ahead = max(2, int(80.0 / rpnav.CELL))     # (look 80 m down the route)
+                self.nav.cell_m = rpnav.CELL
             except Exception as e:     # (the racers drive straight at the zones)
                 print("hub: no route map for the CPU racers: %s" % e, flush=True)
             for line in open(scen, "rb").read().decode("mac-roman", "replace").replace(chr(13), chr(10)).split(chr(10)):
@@ -671,8 +672,28 @@ class Hub:
             a1, a2 = (0, turn) if u > 0 else (turn, 0)
             # Off the line, ease off: it comes round faster slow than fast.
             throttle = 0x340 if abs(err) < 30 else (0x2A0 if abs(err) < 75 else 0x180)
-            if door_slow:
-                throttle = min(throttle, 0x200)
+            # A bend coming (the route 1.5 s ahead, at this speed, off the
+            # way it is heading): slow for it in time, as a driver would -
+            # the wrecks were mostly a racer too fast at a straight's end.
+            if self.nav and v > 15:
+                bend = 0.0
+                cm = getattr(self.nav, "cell_m", 10.0)
+                for m_ahead in (max(40.0, v * 0.75), max(60.0, v * 1.5)):
+                    w = self.nav.waypoint(me.x, me.y, (zx, zy), max(2, int(m_ahead / cm)))
+                    if w and math.hypot(w[0] - me.x, w[1] - me.y) > 15:
+                        h = math.degrees(math.atan2(w[0] - me.x, -(w[1] - me.y))) % 360.0
+                        bend = max(bend, abs((h - me.heading + 540.0) % 360.0 - 180.0))
+                limit = 22.0 if bend > 35 else 32.0 if bend > 18 else 99.0
+                # A step or a ramp here or a second ahead (rpnav's slow
+                # ground): over it at a pace it can take.
+                if hasattr(self.nav, "is_slow"):
+                    ah = self.nav.waypoint(me.x, me.y, (zx, zy), max(2, int(max(30.0, v) / cm)))
+                    if self.nav.is_slow(me.x, me.y) or (ah and self.nav.is_slow(*ah)):
+                        limit = min(limit, 24.0)
+                if v > limit + 3:
+                    throttle = 0
+                elif v > limit:
+                    throttle = min(throttle, 0x180)
             if door_wait:
                 throttle = 0
             # A way between walls (the route's point is by one): not flat out
@@ -684,8 +705,35 @@ class Hub:
             if now < getattr(pod, "unstick_until", 0):
                 a1, a2 = (0, 0x80) if pod.unstick_dir > 0 else (0x80, 0)
                 throttle = 0x340
-            self.send(pod, b"R", rio([0xC0, 0xA0, throttle >> 8, throttle & 0xFF]) +
-                      rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
+            out = (rio([0xC0, 0xA0, throttle >> 8, throttle & 0xFF]) +
+                   rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
+            # Trigger 1 (button A5) boosts - a racer goes three times as far
+            # with it, and wrecks itself: it costs more in wrecks than it wins, so
+            # it is off unless HUB_TRIGGER=A5. When on, only where the way is straight
+            # and clear: lined up on the route 150 m and 400 m ahead, at
+            # speed, no door near. (HUB_TRIGGER=A6 etc. tries another; =0
+            # none.)
+            trig = os.environ.get("HUB_TRIGGER", "0")
+            if trig and trig != "0":
+                btn = int(trig, 16)
+                straight = False
+                if (self.nav and abs(err) < 6 and v > 25 and not door_slow
+                        and now - getattr(pod, "trig_at", 0) > 4.0 and not getattr(pod, "trig_down", 0)):
+                    straight = True
+                    for m_ahead in (150.0, 400.0):
+                        w = self.nav.waypoint(me.x, me.y, (zx, zy), max(2, int(m_ahead / getattr(self.nav, "cell_m", 10.0))))
+                        if not w or math.hypot(w[0] - me.x, w[1] - me.y) < m_ahead * 0.85:
+                            straight = False; break
+                        h = math.degrees(math.atan2(w[0] - me.x, -(w[1] - me.y))) % 360.0
+                        if abs((h - me.heading + 540.0) % 360.0 - 180.0) > 4.0:
+                            straight = False; break
+                if getattr(pod, "trig_down", 0) and now - pod.trig_down > 0.3:
+                    out += rio([0xB0, btn]); pod.trig_down = 0
+                elif straight:
+                    out += rio([0xB1, btn]); pod.trig_down = pod.trig_at = now
+                    if self.args.debug:
+                        print("  boost: pod %d at %.0f,%.0f v %.1f" % (pod.node, me.x, me.y, v), flush=True)
+            self.send(pod, b"R", out)
             if os.environ.get("HUB_STEERLOG"):
                 print("  s%d %.2f h %.1f v %.1f err %.0f rate %.0f a1 %d a2 %d thr %X"
                       % (pod.node, now - self.t0, me.heading, me.speed * 360, err, rate, a1, a2, throttle), flush=True)

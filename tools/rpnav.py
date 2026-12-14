@@ -56,6 +56,7 @@ class Nav:
         ride = sum(d[2] for d in self.drops) / len(self.drops) if self.drops else 40.0
         self.zones = [(float(f[2]), float(f[3])) for f in rows if len(f) >= 4 and f[0] == "15"]
         pieces = []
+        steps = []      # sections whose floor is not the ground's: a step, a ramp
         for f in rows:
             if len(f) < 8 or f[0] != "3":
                 continue
@@ -68,6 +69,8 @@ class Nav:
                 continue
             b = [model.f32(v) for v in struct.unpack(">16I", d[:64])[9:16]]
             s = s or 1.0
+            if b[2] * s < -1.0 and min(b[1] - b[0], b[5] - b[4]) * s >= 45.0:
+                steps.append((x, y, h, b[0] * s, b[1] * s, b[4] * s, b[5] * s))
             pieces.append((x, y, h, b[0] * s, b[1] * s, b[4] * s, b[5] * s, (b[3] - b[2]) * s,
                            # (A piece's z is its top: a floor slab of height
                            # 0..10 is placed at 10. It stands on the ground
@@ -151,7 +154,20 @@ class Nav:
                 along_x = any(track(cx - k, cy) for k in range(1, GAP)) and any(track(cx + k, cy) for k in range(1, GAP))
                 if not (along_y or along_x):
                     self.rock[cy * self.w + cx] = 1
+        # Where the floor changes height (a section reaching below the
+        # ground, and 30 m round it): a racer there at full speed meets the
+        # lip and stops dead - the CPU racers' worst bumps. Slow ground.
+        self.slow = bytearray(self.w * self.h)
+        keep = self.grid
+        self.grid = bytearray(self.w * self.h)
+        for x, y, h, x0, x1, z0, z1 in steps:
+            self.mark(x, y, h, x0 - 30, x1 + 30, z0 - 30, z1 + 30, 1)
+        self.slow, self.grid = self.grid, keep
         self.routes = {}
+
+    def is_slow(self, x, y):
+        c = self.cell(x, y)
+        return 0 <= c[0] < self.w and 0 <= c[1] < self.h and self.slow[c[1] * self.w + c[0]] == 1
 
     def mark(self, x, y, heading, x0, x1, z0, z1, what):
         """A piece's footprint, set to what. Model x is the map's x and model
