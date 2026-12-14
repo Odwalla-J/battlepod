@@ -159,7 +159,7 @@ function renderRace() {
     const who = p.remote ? ` <span class="hint">seat ${p.node}${p.joined ? "" : ", waiting"}</span>` : p.human ? ` <span class="hint">you</span>` : "";
     return `<tr><td>${b && (b.places || pods.some(p => p.live)) ? (i + 1) + ". " : ""}<span class="dotc" style="background:${c}"></span> ${esc(p.name)}${who}</td><td>${esc(rpVehicleName(p.vehicle))}</td>
       <td class="n">${p.score || 0}</td><td class="n">${p.zones || 0}</td><td class="n">${Math.round(p.dist || 0)} m</td>
-      <td class="n">${p.live ? Math.round(p.speed) + " kph" : "loading"}</td></tr>`;
+      <td class="n">${p.live ? Math.round(p.speed) + " kph" : b && (b.finished || b.over) ? "-" : "loading"}</td></tr>`;
   }).join("") || `<tr><td colspan="6" class="hint">Race to start one.</td></tr>`;
   if (b && b.finished && pods.length && renderRace.told !== b.id) {
     renderRace.told = b.id;
@@ -211,7 +211,7 @@ if (location.hash.slice(1) === "rp") loadRp();
 // Controls page: move an axis or press a button while Learn waits.
 const RP_JOY = [
   ["throttle", "Throttle lever", "axis"], ["stick_x", "Steering (stick left and right)", "axis"],
-  ["fire1", "Trigger 1 (DROP to begin)"], ["fire2", "Trigger 2 (BOOST)"], ["fire3", "Trigger 3 (REARVU)"],
+  ["fire1", "Trigger 1 (BOOST)"], ["fire2", "Trigger 2"], ["fire3", "Trigger 3"],
   ["fire_all", "All three triggers"], ["view_up", "Look up"], ["view_down", "Look down"],
 ];
 let RJ = [], rpLearn = null;
