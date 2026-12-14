@@ -166,6 +166,8 @@ class Hub:
         self.zones = []
         self.zone_r = []
         self.doors = []         # (x, y, heading): class 14, rpnav.py
+        self.door_ids = getattr(self, "door_ids", {})      # (x, y) -> its thing (build_world)
+        self.door_state = {}    # thing -> (open 0..1, opening +1/-1, when): its owner's DC
         self.nav = None
         self.ahead = 4
         if os.environ.get("HUB_OBJTYPE") == "12":
@@ -233,8 +235,14 @@ class Hub:
             m = self.mechs[pod.node] = Mech(pod.node)
             m.x, m.y, m.heading = x, y, facing
         nmap = 0
+        self.door_ids = {}
         for o in mapsend.objects(scen):
-            world.append(addressed(bytes.fromhex(mapsend.create(11 + nmap, *o)), 0))
+            # (HUB_DOOR_OWNER=n: the doors are pod n's, which runs their
+            # timers - they open and shut; else nobody's, standing open.)
+            owner = int(os.environ.get("HUB_DOOR_OWNER", "0")) if o[0] == 14 else 0
+            if o[0] == 14:
+                self.door_ids[(round(o[2]), round(o[3]))] = 11 + nmap
+            world.append(addressed(bytes.fromhex(mapsend.create(11 + nmap, *o)), owner))
             nmap += 1
         # A pod allocates a thing - a shot, an effect - only from a free slot
         # whose owner word is its own address (0x0214C57E), and a fresh arena
@@ -486,6 +494,16 @@ class Hub:
             m = self.mechs.setdefault(thing, Mech(thing))
             if math.isfinite(score) and abs(score) < 1e7:
                 m.score = score
+        if op == 0xDC and len(packet) >= 0x14 and self.door_ids:
+            # A thing's state from its owner (0x0213E6DA): a door's at +0x10,
+            # 0 shut to 1 open. Kept, with which way it is going, for the
+            # CPU racers to time the door by.
+            thing, = struct.unpack_from(">l", packet, 0x08)
+            if thing in self.door_ids.values():
+                v, = struct.unpack_from(">f", packet, 0x10)
+                old = self.door_state.get(thing)
+                way = (1 if v > old[0] else -1 if v < old[0] else old[1]) if old else 1
+                self.door_state[thing] = (v, way, time.time())
         if op == 0xDD and len(packet) >= 0x1C:
             # Red Planet's position broadcast: the racer at +0x0C, x y z from
             # +0x10, its velocity at +0x1C. Heading is the way it is going
@@ -592,13 +610,28 @@ class Hub:
             wx, wy = (self.nav.waypoint(me.x, me.y, (zx, zy), self.ahead) if self.nav else None) or (zx, zy)
             # A door ahead (its leaves leave the middle fifty metres): line
             # up on the gap well before it, and ease off until lined up.
-            door_slow = False
+            door_slow = door_wait = False
             for d in self.doors:
                 ahead = (d[1] - me.y) * (1 if wy > me.y else -1)
                 if 0 < ahead < 300 and abs(d[0] - me.x) < 120 and (wy - me.y) * (d[1] - me.y) > 0:
                     gx = d[0] + (-3.0 if abs(d[2] - 180.0) < 1.0 else 3.0)
                     wx, wy = gx, d[1] + (20.0 if wy > me.y else -20.0)
                     door_slow = abs(me.x - gx) > 10.0 and ahead < 200
+                    # A door that opens and shuts (it has an owner): how open
+                    # it will be when this racer gets there - 0.1 a second,
+                    # back at either end. Under 0.6 (a gap under 30 m): wait
+                    # short of it.
+                    st = self.door_state.get(self.door_ids.get((round(d[0]), round(d[1]))))
+                    if st:
+                        v, way, at = st
+                        eta = ahead / max(5.0, me.speed * 360.0)
+                        u = v + way * 0.1 * (eta + now - at)
+                        while u > 1.0 or u < 0.0:
+                            u = 2.0 - u if u > 1.0 else -u
+                        if u < 0.6:
+                            door_slow = True
+                            if ahead < 90:
+                                door_wait = True
                     break
             dx, dy = wx - me.x, wy - me.y
             want = math.degrees(math.atan2(dx, -dy)) % 360.0
@@ -609,7 +642,7 @@ class Hub:
             # (Not on the grid before the start: it has not moved yet.)
             if v > 5.0:
                 pod.rolled = True
-            if v < 2.0 and getattr(pod, "rolled", False):
+            if v < 2.0 and getattr(pod, "rolled", False) and not door_wait:
                 pod.slow_since = getattr(pod, "slow_since", 0) or now
             else:
                 pod.slow_since = 0
@@ -640,6 +673,8 @@ class Hub:
             throttle = 0x340 if abs(err) < 30 else (0x2A0 if abs(err) < 75 else 0x180)
             if door_slow:
                 throttle = min(throttle, 0x200)
+            if door_wait:
+                throttle = 0
             # A way between walls (the route's point is by one): not flat out
             # - a racer that meets a wall at full speed is wrecked.
             if self.nav and getattr(self.nav, "edge", None):

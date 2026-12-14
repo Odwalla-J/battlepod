@@ -32,6 +32,7 @@ gives the pod a visibility range of R (default 500) in each half, then one
 vehicles in the console's log). --near keeps only objects within RADIUS of
 (X, Y), which keeps a run short.
 """
+import os
 import struct
 import sys
 
@@ -116,10 +117,13 @@ def create(thing, cls, shape, x, y, z, heading, scale, extras):
         # pod that owns it (the packet's +8: the console's, 0100, owned by
         # none of them) runs its timer, and a door that starts shut stays a
         # wall - the racers crashed into them. Every track's say "shut, 0 to
-        # 0 seconds": open as the race starts. So they start open.
+        # 0 seconds": they open and shut without a pause, ten seconds each
+        # way. With HUB_DOOR_OWNER (the launcher: pod 1) that pod runs them
+        # and its DC messages move them on the others; without, they stand
+        # open.
         f += [(0x26, ">f", scale), (0x2A, ">f", heading), (0x36, ">l", int(e[1])),
               (0x2E, ">f", float(e[2])), (0x32, ">f", float(e[3])),
-              (0x3A, ">l", int(e[4]) | 1), (0x3E, ">l", int(e[5]))]
+              (0x3A, ">l", int(e[4]) | (0 if os.environ.get("HUB_DOOR_OWNER") else 1)), (0x3E, ">l", int(e[5]))]
         return packet(0xE4, 0x60, f)
     elif cls == 4:
         # A light (shape -2). 0x0213DE52 hands its constructor (0x0212C802)
