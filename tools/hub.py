@@ -295,6 +295,12 @@ class Hub:
             # own vehicle (0xED leaves [0x0218AEE4] on the last thing linked).
             pod.outbox.append(addressed(pkt(0xED, 0x40, [
                 (0x0A, "16s", name), (0x32, ">l", int(os.environ["HUB_MISSION_THING"]))]), pod.node))
+        if os.environ.get("HUB_MISSION2") and os.environ.get("HUB_MISSION_THING2"):
+            # A second script on a second class 19 (the console's own setup,
+            # Game_Setup, ran R1_Red_Planet_1 on 9 and R2_Red_Planet_2 on 10).
+            pod.outbox.append(addressed(pkt(0xED, 0x40, [
+                (0x0A, "16s", os.environ["HUB_MISSION2"].encode()),
+                (0x32, ">l", int(os.environ["HUB_MISSION_THING2"]))]), pod.node))
         pod.outbox.append(addressed(pkt(0xED, 0x40, [
             (0x0A, "16s", self.link_name(pod)), (0x32, ">l", pod.node)]), pod.node))
         pod.started = time.time()

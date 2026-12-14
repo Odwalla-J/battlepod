@@ -150,14 +150,17 @@ function renderRace() {
   $("#rp-log").textContent = (R.log || []).join("\n");
   drawRace(b);
   let pods = (b && b.pods) || [];
+  // The game's order (as its HUD places racers): score, then zones, then
+  // distance - the finish's frozen places once there are some.
   if (b && b.places) pods = b.places.map(n => pods.find(p => p.node === n)).filter(Boolean);
+  else pods = [...pods].sort((x, y) => (y.score || 0) - (x.score || 0) || (y.zones || 0) - (x.zones || 0) || (y.dist || 0) - (x.dist || 0));
   $("#rp-score tbody").innerHTML = pods.map((p, i) => {
     const c = RP_COLOURS[(p.node - 1) % RP_COLOURS.length];
     const who = p.remote ? ` <span class="hint">seat ${p.node}${p.joined ? "" : ", waiting"}</span>` : p.human ? ` <span class="hint">you</span>` : "";
-    return `<tr><td>${b && b.places ? (i + 1) + ". " : ""}<span class="dotc" style="background:${c}"></span> ${esc(p.name)}${who}</td><td>${esc(rpVehicleName(p.vehicle))}</td>
+    return `<tr><td>${b && (b.places || pods.some(p => p.live)) ? (i + 1) + ". " : ""}<span class="dotc" style="background:${c}"></span> ${esc(p.name)}${who}</td><td>${esc(rpVehicleName(p.vehicle))}</td>
       <td class="n">${p.score || 0}</td><td class="n">${p.zones || 0}</td><td class="n">${Math.round(p.dist || 0)} m</td>
       <td class="n">${p.live ? Math.round(p.speed) + " kph" : "loading"}</td></tr>`;
-  }).join("") || `<tr><td colspan="5" class="hint">Race to start one.</td></tr>`;
+  }).join("") || `<tr><td colspan="6" class="hint">Race to start one.</td></tr>`;
   if (b && b.finished && pods.length && renderRace.told !== b.id) {
     renderRace.told = b.id;
     status(`Race over: ${pods[0].name} wins - ${pods.map((p, i) => `${i + 1}. ${p.name} (${p.score || 0} points)`).join(", ")}.`, false);
