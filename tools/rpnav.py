@@ -117,7 +117,13 @@ class Nav:
                 # (The last: a bar across the way at the height a racer rides
                 # - Choices' 61, 100 m wide, 10 to 20 m up; racers stopped
                 # dead on it and went round its ends.)
-                self.mark(x, y, h, x0 - PAD, x1 + PAD, z0 - PAD, z1 + PAD, WALL)
+                # (At least a cell thick: a cell is wall when its centre is
+                # in the box, and Kiwis Karma's wall between two levels, 0 m
+                # thick, padded 4, fell between the centres - and racers
+                # drove into it.)
+                px = max(PAD, (CELL - (x1 - x0)) / 2.0 + 0.5)
+                pz = max(PAD, (CELL - (z1 - z0)) / 2.0 + 0.5)
+                self.mark(x, y, h, x0 - px, x1 + px, z0 - pz, z1 + pz, WALL)
         # The doors (class 14, shape 59): two leaves across the way that
         # slide aside (0x02120EF6), open from the start (hub.py sends them
         # so). Open, read from a pod's memory: a door at 180 has its leaves
