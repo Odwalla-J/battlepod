@@ -261,6 +261,7 @@ static int g_rirq;		/* interrupt level, 0 = off */
 static int g_rirq_delay = RIRQ_DELAY;
 static int g_rirq_pending;	/* instructions left before the line goes up */
 static uint32_t g_rirq_next;	/* --realtime: the timebase before which no frame completes */
+static int g_frame_gap = 3;	/* hundredths between frames, at least (BATTLEPOD_FRAME_GAP) */
 
 static int rirq_asserted(void);
 
@@ -994,6 +995,38 @@ struct pod_frame {
 	float sun[3];
 };
 static struct pod_frame g_frame_cur, g_frame_last;
+static int g_interp;		/* [view] interpolate: draw between the pod's frames */
+
+/* A frame part of the way (t, 0..1) from a to b: b's, with the eye and each
+ * thing both have moved and turned that much from where a had it. 0 when the
+ * view jumped (a racer put back, a new scene): b alone then. */
+static int frame_blend(struct pod_frame *out, const struct pod_frame *a, const struct pod_frame *b, float t)
+{
+	int i, j, k;
+	float dx = b->cam[9] - a->cam[9], dy = b->cam[10] - a->cam[10], dz = b->cam[11] - a->cam[11];
+	if (dx * dx + dy * dy + dz * dz > 60.0f * 60.0f || a->other_title != b->other_title)
+		return 0;
+	*out = *b;
+	for (k = 0; k < 12; k++)
+		out->cam[k] = a->cam[k] + (b->cam[k] - a->cam[k]) * t;
+	for (i = 0; i < b->n; i++) {
+		uint32_t e = b->obj[i].entity;
+		/* The same thing in a: usually at the same place in the list. */
+		j = i < a->n && a->obj[i].entity == e ? i : -1;
+		for (k = 0; j < 0 && k < a->n; k++)
+			if (a->obj[k].entity == e && a->obj[k].model == b->obj[i].model) j = k;
+		if (j < 0 || a->obj[j].model != b->obj[i].model) continue;
+		dx = b->obj[i].at[0] - a->obj[j].at[0];
+		dy = b->obj[i].at[1] - a->obj[j].at[1];
+		dz = b->obj[i].at[2] - a->obj[j].at[2];
+		if (dx * dx + dy * dy + dz * dz > 60.0f * 60.0f) continue;
+		for (k = 0; k < 3; k++)
+			out->obj[i].at[k] = a->obj[j].at[k] + (b->obj[i].at[k] - a->obj[j].at[k]) * t;
+		for (k = 0; k < 9; k++)
+			out->obj[i].rot[k] = a->obj[j].rot[k] + (b->obj[i].rot[k] - a->obj[j].rot[k]) * t;
+	}
+	return 1;
+}
 static int g_frame_keep;		/* g_frame_cur placed a model: keep it as g_frame_last */
 static struct pod_frame g_frame_latest;	/* the last complete list, placed or not */
 static int g_capture;		/* walk every list, for the live view */
@@ -2258,6 +2291,7 @@ static int live_open(const char *frames)
 	if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0)
 		fprintf(stderr, "no gamepad support: %s\n", SDL_GetError());
 	if (ini_int("view", "smooth", 0)) SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+	g_interp = ini_int("view", "interpolate", 1);
 	{
 		char gam[32];
 		ini_str("view", "gamma", "0", gam, sizeof gam);
@@ -2664,7 +2698,49 @@ static void live_pump(uint64_t step)
 		int models;
 		static Uint32 strip_at;
 		int fresh = g_frame_latest.have_cam && g_frame_latest.seq != drawn_seq;
-		if (fresh) {
+		if (g_interp) {
+			/* The pod makes about twenty frames a second. Between two
+			 * of them the view is drawn at the display's pace, the eye
+			 * and everything that moved part of the way from the one to
+			 * the other - a frame behind, and smooth. */
+			static struct pod_frame a, b, mix;
+			static Uint32 ta, tb, drawn_at;
+			static int have_a;
+			Uint32 now = SDL_GetTicks();
+			if (fresh) {
+				if (b.have_cam) { a = b; ta = tb; have_a = 1; }
+				b = g_frame_latest;
+				tb = now;
+				drawn_seq = g_frame_latest.seq;
+			}
+			if (b.have_cam && (fresh || now - drawn_at >= 14)) {
+				float t = 1.0f;
+				if (have_a && tb > ta) {
+					t = (float)(now - tb) / (float)(tb - ta);
+					if (t > 1.0f) t = 1.0f;
+				}
+				if (have_a && t < 1.0f && frame_blend(&mix, &a, &b, t))
+					frame_draw(&f, &mix, &models, 0);
+				else
+					frame_draw(&f, &b, &models, 0);
+				SDL_UpdateTexture(g_vt, NULL, f.px, RAS_W * 3);
+				drawn_at = now;
+				fresh = 1;
+				if (getenv("BATTLEPOD_FPS")) {
+					/* (BATTLEPOD_FPS: draws a second, and the pod's frames) */
+					static Uint32 since; static int draws, pods; static int last_seq;
+					draws++;
+					if (b.seq != last_seq) { pods++; last_seq = b.seq; }
+					if (now - since >= 5000) {
+						if (since) printf("view: %.1f draws a second from %.1f pod frames\n",
+								  draws * 1000.0 / (now - since), pods * 1000.0 / (now - since));
+						fflush(stdout);
+						since = now; draws = pods = 0;
+					}
+				}
+			}
+		}
+		else if (fresh) {
 			frame_draw(&f, &g_frame_latest, &models, 0);
 			drawn_seq = g_frame_latest.seq;
 			SDL_UpdateTexture(g_vt, NULL, f.px, RAS_W * 3);
@@ -4135,7 +4211,7 @@ static int rirq_asserted(void)
 	if (g_rirq_pending == 1 && g_clock_rt && g_clock_val < g_rirq_next)
 		return 0;
 	if (g_rirq_pending == 1) {			/* just finished */
-		g_rirq_next = g_clock_val + 3;
+		g_rirq_next = g_clock_val + (uint32_t)g_frame_gap;
 		m68k_write_memory_32(RIRQ_CSR, (uint32_t)RIRQ_DONE << 16);
 		g_rirq_pending = -1;
 	}
@@ -4970,6 +5046,10 @@ int main(int argc, char **argv)
 			g_realtime = 1;
 		}
 #endif
+		else if (!strcmp(a, "--frame-gap") && i + 1 < argc) {
+			g_frame_gap = atoi(argv[++i]);
+			if (g_frame_gap < 1) g_frame_gap = 1;
+		}
 		else if (!strcmp(a, "--set-at") && i + 2 < argc && g_setats < TAPS) {
 			char *c;
 			g_setat_pc[g_setats] = (uint32_t)strtoul(argv[++i], NULL, 16);
