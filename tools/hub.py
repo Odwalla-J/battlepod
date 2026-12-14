@@ -218,6 +218,7 @@ class Hub:
             # The Mech belongs to its pod: +0x08 is the owner word, and a hit
             # on a Mech another pod owns is sent to that pod as 0xBA.
             pod.drop_z = float(os.environ.get("HUB_Z", "5.4")) if not os.environ.get("HUB_Z_DROP") else dz
+            pod.drop = (facing, x, y, pod.drop_z)
             pod.mech_pkt = self.vehicle_pkt(pod, x, y, facing)
             world.append(pod.mech_pkt)
             m = self.mechs[pod.node] = Mech(pod.node)
@@ -274,7 +275,18 @@ class Hub:
         return spots
 
     def start(self, pod):
-        pod.outbox = ([addressed(self.world[0], pod.node)] + self.world[1:] +
+        welcome = self.world[0]
+        if os.environ.get("HUB_OBJTYPE") == "12" and getattr(pod, "drop", None):
+            # The welcome's +0x4C..+0x58 are where a wrecked racer is put
+            # back (0x0210E1F4 files them at 0x02193C2C; the revive,
+            # 0x0214F6B2, takes them): heading, x, y, z. Left 0, a racer
+            # came back at the map's origin - inside a wall on some tracks,
+            # wrecked again at once. Its own place on the start line.
+            b = bytearray(bytes.fromhex(welcome) if isinstance(welcome, str) else welcome)
+            off = 1 if b[0] != 0xE5 else 0      # (in case of a leading kind byte)
+            struct.pack_into(">ffff", b, off + 0x4C, *pod.drop)
+            welcome = bytes(b) if not isinstance(self.world[0], str) else b.hex()
+        pod.outbox = ([addressed(welcome, pod.node)] + self.world[1:] +
                       pod.pool)
         name = os.environ.get("HUB_MISSION", "B1_BattleTech_1").encode()
         if os.environ.get("HUB_MISSION_THING"):
@@ -436,6 +448,15 @@ class Hub:
         if os.environ.get("HUB_PKTLOG"):
             with open(os.environ["HUB_PKTLOG"], "a") as f:
                 f.write("%.2f %d %s %d\n" % (time.time() - self.t0, src.node if src else 0, packet.hex(), node))
+        if op == 0xD6 and len(packet) >= 0x3C and os.environ.get("HUB_OBJTYPE") == "12":
+            # A racer's report (0x0214F3F2): the racer at +0x10, its place
+            # at +0x14, and at +0x38 its score (racer +0xDC) - the game's own
+            # points, 500 for a kill and less 500 for a wreck (0x02152040).
+            thing, = struct.unpack_from(">l", packet, 0x10)
+            score, = struct.unpack_from(">f", packet, 0x38)
+            m = self.mechs.setdefault(thing, Mech(thing))
+            if math.isfinite(score) and abs(score) < 1e7:
+                m.score = score
         if op == 0xDD and len(packet) >= 0x1C:
             # Red Planet's position broadcast: the racer at +0x0C, x y z from
             # +0x10, its velocity at +0x1C. Heading is the way it is going
@@ -663,6 +684,8 @@ class Hub:
                 "live" if live else ("wait" if not pod.addr else "----"),
                 m.x if m else 0, m.y if m else 0, m.heading if m else 0,
                 (m.speed * 360.0) if m else 0))
+        if os.environ.get("HUB_OBJTYPE") == "12":
+            rows = [r + " s%.0f" % getattr(self.mechs.get(p.node), "score", 0) for r, p in zip(rows, self.pods)]
         print("t %5.0f  relayed %6d | %s" % (now - self.t0, self.relayed, " | ".join(rows)),
               flush=True)
 
@@ -689,16 +712,33 @@ class Hub:
         # The result as it stood at the finish - what happens on the pods
         # after (their exit, a racer gone quiet) does not change it.
         self.final = {pod.node: (k + 1, getattr(m, "zones_passed", 0) if m else 0,
-                                 round(getattr(m, "dist", 0.0), 1) if m else 0) for k, (pod, m) in enumerate(order)}
+                                 round(getattr(m, "dist", 0.0), 1) if m else 0,
+                                 round(getattr(m, "score", 0.0)) if m else 0) for k, (pod, m) in enumerate(order)}
         print("hub: the race is over at %.0f s: %s" % (now - self.t0, exit_name), flush=True)
+        # The result in the cockpits ('W'): the console showed it on its own
+        # screen, and the pods' view goes empty under the exit script.
+        lines = ["RACE OVER - %s WINS" % (order[0][0].name or "POD %d" % order[0][0].node).upper()]
         for k, (pod, m) in enumerate(order):
-            print("hub: %d. %s - %d zones, %.0f m" % (k + 1, pod.name or "Pod %d" % pod.node,
-                  getattr(m, "zones_passed", 0) if m else 0, getattr(m, "dist", 0.0) if m else 0), flush=True)
+            z = getattr(m, "zones_passed", 0) if m else 0
+            lines.append("%d. %-8s %5.0f PTS %d ZONE%s %5.0f M" % (k + 1, (pod.name or "POD %d" % pod.node).upper()[:8],
+                         getattr(m, "score", 0.0) if m else 0, z, "" if z == 1 else "S",
+                         getattr(m, "dist", 0.0) if m else 0))
+        for pod in self.pods:
+            if pod.addr and pod.human:
+                self.send(pod, b"W", "\n".join(lines).encode("ascii", "replace"))
+        for k, (pod, m) in enumerate(order):
+            print("hub: %d. %s - %d zones, %.0f m, score %.0f" % (k + 1, pod.name or "Pod %d" % pod.node,
+                  getattr(m, "zones_passed", 0) if m else 0, getattr(m, "dist", 0.0) if m else 0,
+                  getattr(m, "score", 0.0) if m else 0), flush=True)
 
     def standings(self):
-        """The racers in order: zones passed, then distance covered."""
+        """The racers in order, as the game places them: its own score (D6
+        +0x38: 1000 to begin, 500 less for a wreck, 500 more for a kill, a
+        little for going) - the place its HUD shows ("2ND") follows it - then
+        zones passed, then distance covered."""
         rows = [(p, self.mechs.get(p.node)) for p in self.pods]
-        return sorted(rows, key=lambda r: (-(getattr(r[1], "zones_passed", 0) if r[1] else 0),
+        return sorted(rows, key=lambda r: (-round(getattr(r[1], "score", 0.0) if r[1] else 0.0),
+                                           -(getattr(r[1], "zones_passed", 0) if r[1] else 0),
                                            -(getattr(r[1], "dist", 0.0) if r[1] else 0)))
 
     def link_name(self, pod):
@@ -797,9 +837,10 @@ class Hub:
                          "joined": bool(pod.addr), "kills": kills, "deaths": deaths,
                          "hits_taken": self.hits.get((pod.node, pod.node), 0),
                          "zones": getattr(m, "zones_passed", 0) if m else 0,
-                         "dist": round(getattr(m, "dist", 0.0), 1) if m else 0})
+                         "dist": round(getattr(m, "dist", 0.0), 1) if m else 0,
+                         "score": round(getattr(m, "score", 0.0)) if m else 0})
             if getattr(self, "final", None) and pod.node in self.final:
-                pods[-1]["place"], pods[-1]["zones"], pods[-1]["dist"] = self.final[pod.node]
+                pods[-1]["place"], pods[-1]["zones"], pods[-1]["dist"], pods[-1]["score"] = self.final[pod.node]
         if not hasattr(self, "battle_id"):
             self.battle_id = "bt3-%x" % int(self.t0 * 1000)
             self.started_at = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.t0))
@@ -845,7 +886,8 @@ class Hub:
                     m = self.mechs.get(pod.node)
                     if (os.environ.get("HUB_OBJTYPE") == "12" and not pod.human and not pod.remote and pod.addr
                             and not pod.down and m and m.seen and now - m.seen > 8.0
-                            and now - pod.started > self.args.settle + 8.0 and not getattr(self, "ended_at", 0)):
+                            and now - pod.started > self.args.settle + 8.0 and not getattr(self, "ended_at", 0)
+                            and not os.environ.get("HUB_NORELAUNCH")):
                         self.relaunch(pod, now)
                 self.race_end(now)
                 if now - last_pilot >= 0.1:

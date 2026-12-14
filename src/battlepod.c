@@ -76,6 +76,7 @@ static unsigned g_dis_cpu = M68K_CPU_TYPE_68040;  /* disassemble with the FPU de
  * log never sees. Pointed at a loaded resource it shows which offsets the
  * firmware actually reads, and from where. */
 static uint32_t g_watch_base, g_watch_len;
+static char g_banner[512];	/* 'W' from the hub: a result over the view */
 
 /* `--watch` reports reads, and reads only, because a write to mapped memory
  * takes the fast path and returns before anything is noted. That is the wrong
@@ -2679,6 +2680,35 @@ static void live_pump(uint64_t step)
 				draw_strip(g_vr, &g_panel, g_view_h, g_view_w);
 				strip_at = SDL_GetTicks();
 			}
+			if (g_banner[0]) {
+				/* The result, centred on the view, a line a row. */
+				const char *l = g_banner;
+				int rows = 1, wide = 0, cur = 0, px, y, k;
+				for (k = 0; g_banner[k]; k++) {
+					if (g_banner[k] == '\n') { rows++; cur = 0; }
+					else if (++cur > wide) wide = cur;
+				}
+				px = g_view_w / (wide * 6 + 8);
+				if (px > 5) px = 5;
+				if (px < 1) px = 1;
+				{
+					SDL_Rect box = { (g_view_w - (wide * 6 + 8) * px) / 2, (g_view_h - (rows * 10 + 4) * px) / 2,
+							 (wide * 6 + 8) * px, (rows * 10 + 4) * px };
+					SDL_SetRenderDrawBlendMode(g_vr, SDL_BLENDMODE_BLEND);
+					SDL_SetRenderDrawColor(g_vr, 0, 0, 0, 200);
+					SDL_RenderFillRect(g_vr, &box);
+					y = box.y + 3 * px;
+					for (k = 0; k < rows; k++) {
+						const char *e = strchr(l, '\n');
+						int len = e ? (int)(e - l) : (int)strlen(l);
+						if (k == 0) SDL_SetRenderDrawColor(g_vr, 255, 170, 40, 255);
+						else SDL_SetRenderDrawColor(g_vr, 230, 230, 230, 255);
+						text(g_vr, box.x + 4 * px, y, px, l, len);
+						y += 10 * px;
+						l = e ? e + 1 : l + len;
+					}
+				}
+			}
 			SDL_RenderPresent(g_vr);
 		}
 	}
@@ -2985,6 +3015,13 @@ static void net_poll(uint32_t now)
 		}
 		else if (buf[0] == 'R' && n > 1) rx_append(buf + 1, (size_t)(n - 1));
 		else if (buf[0] == 'Q') g_net_quit = 1;
+		else if (buf[0] == 'W') {
+			/* The hub's word to the pilot - the race's result: lines
+			 * of text, drawn over the view until the cockpit closes. */
+			size_t k = (size_t)(n - 1) < sizeof g_banner - 1 ? (size_t)(n - 1) : sizeof g_banner - 1;
+			memcpy(g_banner, buf + 1, k);
+			g_banner[k] = 0;
+		}
 	}
 }
 

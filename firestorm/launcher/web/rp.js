@@ -155,12 +155,12 @@ function renderRace() {
     const c = RP_COLOURS[(p.node - 1) % RP_COLOURS.length];
     const who = p.remote ? ` <span class="hint">seat ${p.node}${p.joined ? "" : ", waiting"}</span>` : p.human ? ` <span class="hint">you</span>` : "";
     return `<tr><td>${b && b.places ? (i + 1) + ". " : ""}<span class="dotc" style="background:${c}"></span> ${esc(p.name)}${who}</td><td>${esc(rpVehicleName(p.vehicle))}</td>
-      <td class="n">${p.zones || 0}</td><td class="n">${Math.round(p.dist || 0)} m</td>
+      <td class="n">${p.score || 0}</td><td class="n">${p.zones || 0}</td><td class="n">${Math.round(p.dist || 0)} m</td>
       <td class="n">${p.live ? Math.round(p.speed) + " kph" : "loading"}</td></tr>`;
   }).join("") || `<tr><td colspan="5" class="hint">Race to start one.</td></tr>`;
   if (b && b.finished && pods.length && renderRace.told !== b.id) {
     renderRace.told = b.id;
-    status(`Race over: ${pods[0].name} wins - ${pods.map((p, i) => `${i + 1}. ${p.name} (${p.zones || 0} zones)`).join(", ")}.`, false);
+    status(`Race over: ${pods[0].name} wins - ${pods.map((p, i) => `${i + 1}. ${p.name} (${p.score || 0} points)`).join(", ")}.`, false);
   }
 }
 function drawRace(b) {
