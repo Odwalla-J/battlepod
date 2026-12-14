@@ -1,0 +1,701 @@
+/* rp4shim: a dinput8.dll for Red Planet 4.11 (rpl4opt.exe, 2012).
+ *
+ * The game imports DirectInput8Create, so a dinput8.dll beside it is loaded
+ * first: this one forwards that to Windows' own and, as it loads, points the
+ * game's serial-port imports at the functions below. They are a Tesla pod's
+ * Remote I/O board - the stick, throttle, pedals and every button - which
+ * the game reads on a COM port (L4CONTROLS=RIO, RIO:COMn for another port
+ * than COM1). The same board, and nearly the same driver, as Firestorm's
+ * MW4.exe (../firestorm/src/ddraw.c); what differs is read off rpl4opt.exe:
+ *
+ *   a message: an opcode with the top bit set, its payload in 7-bit bytes,
+ *   then a checksum - the 7-bit sum of everything before it. Payloads,
+ *   opcodes 0x80-0x8E: 0 0 0 1 2 2 2 10 1 1 2 2 1 1 1 (table 0x5048E8).
+ *
+ *   game to board:  80     check request: the board goes into its test
+ *                          mode (8C 01) and back out (8C 00); the game
+ *                          waits for each, in turn (RIO ctor 0x453C40)
+ *                   81     version request: 86 major minor
+ *                   82     poll; 83 00 after a reset by DTR
+ *                   84 id level   a lamp
+ *   board to game:  87 + 10  throttle, left pedal, right pedal, stick Y,
+ *                            stick X: 14-bit two's complement, low seven
+ *                            bits first (handler 0x453780). The game
+ *                            calibrates them as 0..800, 0..470, 0..470,
+ *                            -97..108 and -96..96.
+ *                   88 id / 89 id   a button down / up. The stick's are
+ *                            0x40 (trigger) and 0x45-0x47, the ones the
+ *                            racer's own mapper takes (VTVRIOMapper); the
+ *                            rest go to the cockpit at large.
+ *                   FC / FD  acknowledge / refuse the game's message. The
+ *                            game acknowledges ours with TransmitCommChar.
+ *
+ * rp4shim.ini beside the game: [joy] binds axes and buttons of USB
+ * controllers (named as the battlepod cockpit names them), [keys] buttons
+ * to keys; rp4shim.log says what happened. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <mmsystem.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#include <ctype.h>
+#include <stdlib.h>
+
+static char g_dir[MAX_PATH], g_ini[MAX_PATH];
+static FILE *g_log;
+static CRITICAL_SECTION g_log_lock;
+
+static void say(const char *fmt, ...)
+{
+	va_list a;
+	SYSTEMTIME t;
+
+	if (!g_log) return;
+	EnterCriticalSection(&g_log_lock);
+	GetLocalTime(&t);
+	fprintf(g_log, "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+	va_start(a, fmt);
+	vfprintf(g_log, fmt, a);
+	va_end(a);
+	fputc('\n', g_log);
+	fflush(g_log);
+	LeaveCriticalSection(&g_log_lock);
+}
+
+static int cfg_int(const char *sec, const char *key, int def)
+{
+	return (int)GetPrivateProfileIntA(sec, key, def, g_ini);
+}
+
+static void cfg_str(const char *sec, const char *key, const char *def, char *out, int n)
+{
+	GetPrivateProfileStringA(sec, key, def, out, (DWORD)n, g_ini);
+}
+
+/* ------------------------------------------------ DirectInput, forwarded */
+
+typedef HRESULT (WINAPI *DI8C_t)(HINSTANCE, DWORD, const void *, LPVOID *, void *);
+static DI8C_t o_DirectInput8Create;
+
+HRESULT WINAPI s_DirectInput8Create(HINSTANCE h, DWORD v, const void *r, LPVOID *o, void *u)
+{
+	if (!o_DirectInput8Create) {
+		char p[MAX_PATH];
+		HMODULE m;
+		GetSystemDirectoryA(p, sizeof p);
+		strcat(p, "\\dinput8.dll");
+		m = LoadLibraryA(p);
+		o_DirectInput8Create = m ? (DI8C_t)GetProcAddress(m, "DirectInput8Create") : NULL;
+		if (!o_DirectInput8Create) return E_FAIL;
+	}
+	return o_DirectInput8Create(h, v, r, o, u);
+}
+
+/* ------------------------------------------------ the board's line */
+
+#define RIO_Q 8192
+static HANDLE g_rio_h;			/* the "port" the game holds: an event of ours */
+static HANDLE g_sink_h;			/* any other COM port it opens (the plasma sign) */
+static CRITICAL_SECTION g_rio_lock;
+static uint8_t g_q[RIO_Q];
+static int g_head, g_tail;
+static LPOVERLAPPED g_wait_ov;
+static LPDWORD g_wait_mask;
+static volatile LONG g_test_at;		/* when to leave test mode (tick), 0: no */
+static volatile LONG g_running;
+
+static int q_count(void) { return (g_tail - g_head + RIO_Q) % RIO_Q; }
+
+static void rio_push(const uint8_t *b, int n)
+{
+	int i;
+
+	EnterCriticalSection(&g_rio_lock);
+	for (i = 0; i < n; i++) {
+		int nt = (g_tail + 1) % RIO_Q;
+		if (nt == g_head) break;
+		g_q[g_tail] = b[i];
+		g_tail = nt;
+	}
+	if (g_wait_ov && q_count()) {
+		if (g_wait_mask) *g_wait_mask = EV_RXCHAR;
+		g_wait_ov->Internal = 0;
+		g_wait_ov->InternalHigh = 0;
+		SetEvent(g_wait_ov->hEvent);
+		g_wait_ov = NULL;
+		g_wait_mask = NULL;
+	}
+	LeaveCriticalSection(&g_rio_lock);
+}
+
+static void rio_packet(uint8_t op, const uint8_t *d, int n)
+{
+	uint8_t b[16];
+	int i, sum = op & 0x7F;
+
+	b[0] = op;
+	for (i = 0; i < n; i++) {
+		b[1 + i] = d[i] & 0x7F;
+		sum += b[1 + i];
+	}
+	b[1 + n] = (uint8_t)(sum & 0x7F);
+	rio_push(b, n + 2);
+}
+
+static void rio_button(int id, int down)
+{
+	uint8_t d = (uint8_t)id;
+
+	rio_packet(down ? 0x88 : 0x89, &d, 1);
+	say("button %02X %s", id, down ? "down" : "up");
+}
+
+static void rio_analog(const int v[5])
+{
+	uint8_t d[10];
+	int i;
+
+	for (i = 0; i < 5; i++) {
+		int x = v[i] & 0x3FFF;
+		d[2 * i] = (uint8_t)(x & 0x7F);
+		d[2 * i + 1] = (uint8_t)(x >> 7);
+	}
+	rio_packet(0x87, d, 10);
+}
+
+static int g_lamp[128];
+
+/* What the game sent the board: one message per write. */
+static void rio_from_game(const uint8_t *b, DWORD n)
+{
+	static int logged;
+
+	if (n == 1 && b[0] >= 0xFC) return;			/* its ack of ours */
+	if (!n || b[0] < 0x80) return;
+	{
+		uint8_t ack = 0xFC;
+		rio_push(&ack, 1);
+	}
+	switch (b[0]) {
+	case 0x80:			/* check: into test mode, out again shortly */
+		{
+			uint8_t on = 1;
+			rio_packet(0x8C, &on, 1);
+			InterlockedExchange(&g_test_at, (LONG)(GetTickCount() + 300) | 1);
+			say("game: check request; board in test mode");
+		}
+		break;
+	case 0x81:
+		{
+			uint8_t v[2] = { (uint8_t)cfg_int("rio", "version_major", 3),
+					 (uint8_t)cfg_int("rio", "version_minor", 0) };
+			rio_packet(0x86, v, 2);
+			say("game: version request; answered %d.%d", v[0], v[1]);
+		}
+		break;
+	case 0x82:
+		break;
+	case 0x84:
+		if (n >= 3) {
+			int id = b[1] & 0x7F;
+			if (g_lamp[id] != b[2] + 1) say("lamp %02X = %d", id, b[2]);
+			g_lamp[id] = b[2] + 1;
+		}
+		break;
+	default:
+		if (logged++ < 500) {
+			char line[80];
+			int k = 0;
+			DWORD i;
+			for (i = 0; i < n && k < 70; i++) k += sprintf(line + k, " %02X", b[i]);
+			say("game:%s", line);
+		}
+	}
+}
+
+/* ------------------------------------------------ USB controllers (winmm) */
+
+#define JMAX 16
+struct jref { char dev[48]; int what, neg, idx; };
+static struct jdev {
+	int ok;
+	WORD vid, pid;
+	char name[64];
+	DWORD lo[6], hi[6];
+	JOYINFOEX st;
+} g_jd[JMAX];
+
+static void jref_parse(struct jref *r, const char *s)
+{
+	static const char *hats[] = { "hatup", "hatdown", "hatleft", "hatright" };
+	const char *dot;
+	int i;
+
+	memset(r, 0, sizeof *r);
+	r->idx = -1;
+	while (*s == ' ') s++;
+	if (*s == '-') { r->neg = 1; s++; }
+	if (!*s || !_stricmp(s, "none") || !(dot = strrchr(s, '.'))) return;
+	snprintf(r->dev, sizeof r->dev, "%.*s", (int)(dot - s), s);
+	dot++;
+	if (dot[0] && !dot[1] && strchr("XYZRUVxyzruv", dot[0]))
+		r->what = (int)(strchr("XYZRUV", toupper((unsigned char)dot[0])) - "XYZRUV");
+	else if ((dot[0] == 'B' || dot[0] == 'b') && atoi(dot + 1) >= 1 && atoi(dot + 1) <= 32)
+		r->what = 100 + atoi(dot + 1);
+	else {
+		for (i = 0; i < 4; i++) if (!_stricmp(dot, hats[i])) r->what = 201 + i;
+		if (!r->what) r->dev[0] = 0;
+	}
+}
+
+static int jdev_find(const char *dev)
+{
+	unsigned v, p;
+	int i, k;
+
+	if (!dev[0]) return -1;
+	if (dev[0] == '#') return (i = atoi(dev + 1)) >= 0 && i < JMAX && g_jd[i].ok ? i : -1;
+	if (sscanf(dev, "%x:%x", &v, &p) == 2 && strlen(dev) == 9) {
+		for (i = 0; i < JMAX; i++) if (g_jd[i].ok && g_jd[i].vid == v && g_jd[i].pid == p) return i;
+		return -1;
+	}
+	for (i = 0; i < JMAX; i++) {
+		char a[64], b[48];
+		if (!g_jd[i].ok) continue;
+		for (k = 0; g_jd[i].name[k] && k < 63; k++) a[k] = (char)tolower((unsigned char)g_jd[i].name[k]);
+		a[k] = 0;
+		for (k = 0; dev[k] && k < 47; k++) b[k] = (char)tolower((unsigned char)dev[k]);
+		b[k] = 0;
+		if (strstr(a, b)) return i;
+	}
+	return -1;
+}
+
+static void jdev_name(struct jdev *d, int id)
+{
+	static const char *base = "System\\CurrentControlSet\\Control\\MediaProperties\\PrivateProperties\\Joystick\\OEM\\";
+	char key[200];
+	DWORD n = sizeof d->name;
+	HKEY h;
+
+	snprintf(d->name, sizeof d->name, "controller %d", id);
+	snprintf(key, sizeof key, "%sVID_%04X&PID_%04X", base, d->vid, d->pid);
+	if (RegOpenKeyExA(HKEY_CURRENT_USER, key, 0, KEY_READ, &h) == ERROR_SUCCESS ||
+	    RegOpenKeyExA(HKEY_LOCAL_MACHINE, key, 0, KEY_READ, &h) == ERROR_SUCCESS) {
+		if (RegQueryValueExA(h, "OEMName", NULL, NULL, (BYTE *)d->name, &n) != ERROR_SUCCESS)
+			snprintf(d->name, sizeof d->name, "controller %d", id);
+		RegCloseKey(h);
+	}
+}
+
+static void joy_scan(void)
+{
+	UINT n = joyGetNumDevs(), id;
+
+	for (id = 0; id < JMAX; id++) {
+		struct jdev *d = &g_jd[id];
+		JOYCAPSA c;
+		JOYINFOEX st;
+		int was = d->ok;
+
+		memset(&st, 0, sizeof st);
+		st.dwSize = sizeof st;
+		st.dwFlags = JOY_RETURNALL;
+		d->ok = id < n && joyGetDevCapsA(id, &c, sizeof c) == JOYERR_NOERROR &&
+			joyGetPosEx(id, &st) == JOYERR_NOERROR;
+		if (!d->ok) continue;
+		if (!was || d->vid != c.wMid || d->pid != c.wPid) {
+			d->vid = c.wMid;
+			d->pid = c.wPid;
+			jdev_name(d, (int)id);
+			say("joystick %u: %04X:%04X \"%s\"", id, d->vid, d->pid, d->name);
+		}
+		d->lo[0] = c.wXmin; d->hi[0] = c.wXmax; d->lo[1] = c.wYmin; d->hi[1] = c.wYmax;
+		d->lo[2] = c.wZmin; d->hi[2] = c.wZmax; d->lo[3] = c.wRmin; d->hi[3] = c.wRmax;
+		d->lo[4] = c.wUmin; d->hi[4] = c.wUmax; d->lo[5] = c.wVmin; d->hi[5] = c.wVmax;
+	}
+}
+
+/* An axis from 0 (its low end) to 1000; -1 if it is not there. */
+static int joy_axis(const struct jref *r)
+{
+	const struct jdev *d;
+	DWORD v, lo, hi;
+	int x;
+
+	if (r->idx < 0 || r->what > 5 || !(d = &g_jd[r->idx])->ok) return -1;
+	v = (&d->st.dwXpos)[r->what];
+	lo = d->lo[r->what];
+	hi = d->hi[r->what];
+	if (hi <= lo) return -1;
+	x = v <= lo ? 0 : v >= hi ? 1000 : (int)((v - lo) * 1000.0 / (hi - lo));
+	return r->neg ? 1000 - x : x;
+}
+
+static int joy_held(const struct jref *r)
+{
+	const struct jdev *d;
+	DWORD pov;
+
+	if (r->idx < 0 || !(d = &g_jd[r->idx])->ok) return 0;
+	if (r->what > 100 && r->what <= 132) return (d->st.dwButtons >> (r->what - 101)) & 1;
+	pov = d->st.dwPOV;
+	if (r->what < 201 || pov > 35900) return 0;
+	switch (r->what) {
+	case 201: return pov >= 31500 || pov <= 4500;
+	case 202: return pov >= 13500 && pov <= 22500;
+	case 203: return pov >= 22500 && pov <= 31500;
+	default:  return pov >= 4500 && pov <= 13500;
+	}
+}
+
+/* ------------------------------------------------ the controls */
+
+/* The five axes, in the board's order, and their ranges as the game
+ * calibrates them. */
+enum { A_THROTTLE, A_PEDAL_L, A_PEDAL_R, A_STICK_Y, A_STICK_X, A_N };
+static const char *const A_KEY[A_N] = { "throttle", "pedal_left", "pedal_right", "stick_y", "stick_x" };
+static const char *const A_DEF[A_N] = { "Firestorm Throttle.X", "", "", "Firestorm Stick.Y", "Firestorm Stick.X" };
+static const int A_LO[A_N] = { 0, 0, 0, -97, -96 };
+static const int A_HI[A_N] = { 800, 470, 470, 108, 96 };
+static struct jref g_jaxis[A_N];
+static int g_inv[A_N];			/* [invert] throttle=1 and so on */
+
+/* Buttons: a board id each, bound to a key and/or a controller button.
+ * [keys] id = key name, [joy] b<id> = CONTROLLER.Bn - ids in hex. */
+#define NBTN 128
+static struct jref g_jbtn[NBTN];
+static int g_kbtn[NBTN];		/* a virtual key, 0: none */
+static int g_held[NBTN];
+
+static const struct { const char *name; int vk; } KEYNAMES[] = {
+	{ "Space", VK_SPACE }, { "Enter", VK_RETURN }, { "Tab", VK_TAB }, { "Shift", VK_SHIFT },
+	{ "Ctrl", VK_CONTROL }, { "Alt", VK_MENU }, { "Up", VK_UP }, { "Down", VK_DOWN },
+	{ "Left", VK_LEFT }, { "Right", VK_RIGHT }, { "PageUp", VK_PRIOR }, { "PageDown", VK_NEXT },
+	{ "Home", VK_HOME }, { "End", VK_END }, { "Insert", VK_INSERT }, { "Delete", VK_DELETE },
+	{ "Backspace", VK_BACK }, { "Comma", VK_OEM_COMMA }, { "Period", VK_OEM_PERIOD },
+	{ "Slash", VK_OEM_2 }, { "Semicolon", VK_OEM_1 }, { "Minus", VK_OEM_MINUS }, { "Equals", VK_OEM_PLUS },
+};
+
+static int vk_named(const char *s)
+{
+	size_t i;
+
+	while (*s == ' ') s++;
+	if (!*s) return 0;
+	if (!s[1] && isalnum((unsigned char)s[0])) return toupper((unsigned char)s[0]);
+	if ((s[0] == 'F' || s[0] == 'f') && atoi(s + 1) >= 1 && atoi(s + 1) <= 24) return VK_F1 + atoi(s + 1) - 1;
+	for (i = 0; i < sizeof KEYNAMES / sizeof *KEYNAMES; i++)
+		if (!_stricmp(s, KEYNAMES[i].name)) return KEYNAMES[i].vk;
+	return 0;
+}
+
+/* Defaults: the stick's trigger and thumb buttons on Space and 1-3. */
+static const struct { int id; const char *key, *joy; } BTN_DEF[] = {
+	{ 0x40, "Space", "Firestorm Stick.B1" },
+	{ 0x45, "1", "Firestorm Stick.B2" },
+	{ 0x46, "2", "Firestorm Stick.B3" },
+	{ 0x47, "3", "Firestorm Stick.B4" },
+};
+
+static void controls_load(void)
+{
+	char buf[96], k[16];
+	int a, i;
+
+	for (a = 0; a < A_N; a++) {
+		cfg_str("joy", A_KEY[a], A_DEF[a], buf, sizeof buf);
+		jref_parse(&g_jaxis[a], buf);
+		g_inv[a] = cfg_int("invert", A_KEY[a], 0);
+	}
+	for (i = 0; i < NBTN; i++) {
+		const char *dk = "", *dj = "";
+		size_t d;
+		for (d = 0; d < sizeof BTN_DEF / sizeof *BTN_DEF; d++)
+			if (BTN_DEF[d].id == i) { dk = BTN_DEF[d].key; dj = BTN_DEF[d].joy; }
+		sprintf(k, "%02X", i);
+		cfg_str("keys", k, dk, buf, sizeof buf);
+		g_kbtn[i] = vk_named(buf);
+		sprintf(k, "b%02X", i);
+		cfg_str("joy", k, dj, buf, sizeof buf);
+		jref_parse(&g_jbtn[i], buf);
+	}
+}
+
+static int key(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
+
+static int focused(void)
+{
+	DWORD pid = 0;
+	GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+	return pid == GetCurrentProcessId();
+}
+
+static DWORD WINAPI rio_main(LPVOID p)
+{
+	DWORD scanned = 0, last = GetTickCount();
+	int dead = cfg_int("joy", "deadzone", 4) * 10;
+	int kthrottle = 0;			/* the keys' throttle, 0..1000 */
+	int i, a;
+
+	controls_load();
+	for (;;) {
+		int v[A_N], f = focused();
+		DWORD now = GetTickCount();
+		LONG t = g_test_at;
+
+		Sleep(25);
+		if (!g_running) continue;
+		if (t && (LONG)(now - (DWORD)t) >= 0) {
+			uint8_t off = 0;
+			InterlockedExchange(&g_test_at, 0);
+			rio_packet(0x8C, &off, 1);
+			say("board out of test mode");
+		}
+		if (!scanned || now - scanned > 2000) {
+			joy_scan();
+			for (a = 0; a < A_N; a++) g_jaxis[a].idx = jdev_find(g_jaxis[a].dev);
+			for (i = 0; i < NBTN; i++) g_jbtn[i].idx = jdev_find(g_jbtn[i].dev);
+			scanned = now;
+		}
+		for (i = 0; i < JMAX; i++) {
+			if (!g_jd[i].ok) continue;
+			g_jd[i].st.dwSize = sizeof g_jd[i].st;
+			g_jd[i].st.dwFlags = JOY_RETURNALL;
+			if (joyGetPosEx((UINT)i, &g_jd[i].st) != JOYERR_NOERROR) g_jd[i].ok = 0;
+		}
+
+		/* The keys: W/S open and close the throttle (X shuts it), A/D the
+		 * stick left and right, the arrows up and down, Q/E the pedals. */
+		if (f) {
+			int step = (int)(now - last) * 1000 / 1500;	/* end to end in 1.5 s */
+			if (key('W')) kthrottle += step;
+			if (key('S')) kthrottle -= step;
+			if (key('X')) kthrottle = 0;
+			if (kthrottle < 0) kthrottle = 0;
+			if (kthrottle > 1000) kthrottle = 1000;
+		}
+		last = now;
+		for (a = 0; a < A_N; a++) {
+			int x = joy_axis(&g_jaxis[a]), u;	/* 0..1000, -1: none */
+			if (a == A_THROTTLE) {
+				u = x >= 0 ? (x <= dead ? 0 : (x - dead) * 1000 / (1000 - dead)) : 0;
+				if (kthrottle > u) u = kthrottle;
+			} else if (a == A_PEDAL_L || a == A_PEDAL_R) {
+				u = x >= 0 ? x : 0;
+				if (f && key(a == A_PEDAL_L ? 'Q' : 'E')) u = 1000;
+			} else {
+				int c = x >= 0 ? x * 2 - 1000 : 0;	/* -1000..1000 */
+				if (c > -dead && c < dead) c = 0;
+				if (f && a == A_STICK_X) { if (key('A')) c = -1000; if (key('D')) c = 1000; }
+				if (f && a == A_STICK_Y) { if (key(VK_UP)) c = -1000; if (key(VK_DOWN)) c = 1000; }
+				u = (c + 1000) / 2;
+			}
+			if (g_inv[a]) u = 1000 - u;
+			v[a] = A_LO[a] + u * (A_HI[a] - A_LO[a]) / 1000;
+		}
+		rio_analog(v);
+		for (i = 0; i < NBTN; i++) {
+			int h = (f && g_kbtn[i] && key(g_kbtn[i])) || joy_held(&g_jbtn[i]);
+			if (h != g_held[i]) { g_held[i] = h; rio_button(i, h); }
+		}
+	}
+	return 0;
+}
+
+/* ------------------------------------------------ the game's serial calls */
+
+#define OURS(h) ((h) && ((h) == g_rio_h || (h) == g_sink_h))
+#define SINK(h) ((h) && (h) == g_sink_h)
+
+typedef HANDLE (WINAPI *CFA_t)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+typedef BOOL (WINAPI *RF_t)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+typedef BOOL (WINAPI *WF_t)(HANDLE, LPCVOID, DWORD, LPDWORD, LPOVERLAPPED);
+typedef BOOL (WINAPI *GOR_t)(HANDLE, LPOVERLAPPED, LPDWORD, BOOL);
+typedef BOOL (WINAPI *WCE_t)(HANDLE, LPDWORD, LPOVERLAPPED);
+typedef BOOL (WINAPI *HDW_t)(HANDLE, DWORD);
+typedef BOOL (WINAPI *HDCB_t)(HANDLE, LPDCB);
+typedef BOOL (WINAPI *HCT_t)(HANDLE, LPCOMMTIMEOUTS);
+typedef BOOL (WINAPI *TCC_t)(HANDLE, char);
+typedef BOOL (WINAPI *CH_t)(HANDLE);
+static CFA_t o_CreateFileA; static RF_t o_ReadFile; static WF_t o_WriteFile;
+static GOR_t o_GetOverlappedResult; static WCE_t o_WaitCommEvent;
+static HDW_t o_SetCommMask, o_PurgeComm, o_EscapeCommFunction;
+static HDCB_t o_SetCommState; static HCT_t o_SetCommTimeouts; static TCC_t o_TransmitCommChar;
+static CH_t o_CloseHandle;
+
+static int com_port(const char *f)
+{
+	const char *p = f;
+	if (!f) return 0;
+	if (!strncmp(p, "\\\\.\\", 4)) p += 4;
+	return (p[0] == 'C' || p[0] == 'c') && (p[1] == 'O' || p[1] == 'o') &&
+	       (p[2] == 'M' || p[2] == 'm') && isdigit((unsigned char)p[3]) ? atoi(p + 3) : 0;
+}
+
+static HANDLE WINAPI i_CreateFileA(LPCSTR f, DWORD acc, DWORD sh, LPSECURITY_ATTRIBUTES sa,
+				   DWORD cd, DWORD fl, HANDLE t)
+{
+	int port = com_port(f);
+
+	if (!port || !cfg_int("rio", "enabled", 1)) return o_CreateFileA(f, acc, sh, sa, cd, fl, t);
+	if (port == cfg_int("rio", "port", 1)) {
+		if (!g_rio_h) {
+			g_rio_h = CreateEventA(NULL, TRUE, FALSE, NULL);
+			CreateThread(NULL, 0, rio_main, NULL, 0, NULL);
+		}
+		InterlockedExchange(&g_running, 1);
+		say("the game opened %s: the board answers", f);
+		return g_rio_h;
+	}
+	if (!g_sink_h) g_sink_h = CreateEventA(NULL, TRUE, FALSE, NULL);
+	say("the game opened %s: a port with nothing on it (the plasma sign?)", f);
+	return g_sink_h;
+}
+
+static BOOL WINAPI i_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
+{
+	DWORD k = 0;
+
+	if (!OURS(h)) return o_ReadFile(h, buf, n, got, ov);
+	if (!SINK(h)) {
+		EnterCriticalSection(&g_rio_lock);
+		while (k < n && q_count()) {
+			((uint8_t *)buf)[k++] = g_q[g_head];
+			g_head = (g_head + 1) % RIO_Q;
+		}
+		LeaveCriticalSection(&g_rio_lock);
+	}
+	if (got) *got = k;
+	if (ov) { ov->Internal = 0; ov->InternalHigh = k; SetEvent(ov->hEvent); }
+	return TRUE;
+}
+
+static BOOL WINAPI i_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAPPED ov)
+{
+	if (!OURS(h)) return o_WriteFile(h, buf, n, put, ov);
+	if (!SINK(h)) rio_from_game(buf, n);
+	if (put) *put = n;
+	if (ov) { ov->Internal = 0; ov->InternalHigh = n; SetEvent(ov->hEvent); }
+	return TRUE;
+}
+
+static BOOL WINAPI i_GetOverlappedResult(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL wait)
+{
+	if (!OURS(h)) return o_GetOverlappedResult(h, ov, n, wait);
+	if (n) *n = ov ? (DWORD)ov->InternalHigh : 0;
+	return TRUE;
+}
+
+static BOOL WINAPI i_WaitCommEvent(HANDLE h, LPDWORD mask, LPOVERLAPPED ov)
+{
+	if (!OURS(h)) return o_WaitCommEvent(h, mask, ov);
+	if (SINK(h)) {
+		if (ov) { SetLastError(ERROR_IO_PENDING); return FALSE; }	/* nothing, ever */
+		if (mask) *mask = 0;
+		return TRUE;
+	}
+	EnterCriticalSection(&g_rio_lock);
+	if (ov) ResetEvent(ov->hEvent);
+	if (q_count() || !ov) {
+		if (mask) *mask = EV_RXCHAR;
+		if (ov) { ov->Internal = 0; ov->InternalHigh = 0; SetEvent(ov->hEvent); }
+		LeaveCriticalSection(&g_rio_lock);
+		return TRUE;
+	}
+	g_wait_ov = ov;
+	g_wait_mask = mask;
+	LeaveCriticalSection(&g_rio_lock);
+	SetLastError(ERROR_IO_PENDING);
+	return FALSE;
+}
+
+/* A pending WaitCommEvent completes (mask 0) when the mask changes; the
+ * game's reader relies on it to stop. */
+static BOOL WINAPI i_SetCommMask(HANDLE h, DWORD m)
+{
+	if (!OURS(h)) return o_SetCommMask(h, m);
+	if (h == g_rio_h) {
+		EnterCriticalSection(&g_rio_lock);
+		if (g_wait_ov) {
+			if (g_wait_mask) *g_wait_mask = 0;
+			g_wait_ov->Internal = 0;
+			g_wait_ov->InternalHigh = 0;
+			SetEvent(g_wait_ov->hEvent);
+			g_wait_ov = NULL;
+			g_wait_mask = NULL;
+		}
+		LeaveCriticalSection(&g_rio_lock);
+	}
+	return TRUE;
+}
+
+static BOOL WINAPI i_PurgeComm(HANDLE h, DWORD f) { return OURS(h) ? TRUE : o_PurgeComm(h, f); }
+static BOOL WINAPI i_EscapeCommFunction(HANDLE h, DWORD f)
+{
+	if (!OURS(h)) return o_EscapeCommFunction(h, f);
+	if (h == g_rio_h && f == CLRDTR) say("the game reset the board (DTR)");
+	return TRUE;
+}
+static BOOL WINAPI i_SetCommState(HANDLE h, LPDCB d) { return OURS(h) ? TRUE : o_SetCommState(h, d); }
+static BOOL WINAPI i_SetCommTimeouts(HANDLE h, LPCOMMTIMEOUTS t) { return OURS(h) ? TRUE : o_SetCommTimeouts(h, t); }
+static BOOL WINAPI i_TransmitCommChar(HANDLE h, char c) { return OURS(h) ? TRUE : o_TransmitCommChar(h, c); }
+static BOOL WINAPI i_CloseHandle(HANDLE h)
+{
+	if (!OURS(h)) return o_CloseHandle(h);
+	if (h == g_rio_h) { InterlockedExchange(&g_running, 0); say("the game closed the board's port"); }
+	return TRUE;
+}
+
+/* Point one import of the game's executable at our function. */
+static void iat_hook(const char *dll, const char *fn, void *hook, void **orig)
+{
+	BYTE *base = (BYTE *)GetModuleHandleA(NULL);
+	IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
+	IMAGE_DATA_DIRECTORY *dd = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	IMAGE_IMPORT_DESCRIPTOR *d = (IMAGE_IMPORT_DESCRIPTOR *)(base + dd->VirtualAddress);
+
+	for (; d->Name; d++) {
+		IMAGE_THUNK_DATA *names, *slots;
+		if (_stricmp((char *)(base + d->Name), dll)) continue;
+		names = (IMAGE_THUNK_DATA *)(base + (d->OriginalFirstThunk ? d->OriginalFirstThunk : d->FirstThunk));
+		slots = (IMAGE_THUNK_DATA *)(base + d->FirstThunk);
+		for (; names->u1.AddressOfData; names++, slots++) {
+			IMAGE_IMPORT_BY_NAME *ibn;
+			DWORD old;
+			if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+			ibn = (IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData);
+			if (strcmp((char *)ibn->Name, fn)) continue;
+			*orig = (void *)slots->u1.Function;
+			VirtualProtect(&slots->u1.Function, sizeof(void *), PAGE_READWRITE, &old);
+			slots->u1.Function = (ULONG_PTR)hook;
+			VirtualProtect(&slots->u1.Function, sizeof(void *), old, &old);
+			return;
+		}
+	}
+	say("no import %s!%s to hook", dll, fn);
+}
+
+BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
+{
+	if (why == DLL_PROCESS_ATTACH) {
+		char *s, logp[MAX_PATH];
+		DisableThreadLibraryCalls(h);
+		InitializeCriticalSection(&g_log_lock);
+		InitializeCriticalSection(&g_rio_lock);
+		GetModuleFileNameA(h, g_dir, sizeof g_dir);
+		if ((s = strrchr(g_dir, '\\'))) *s = 0;
+		snprintf(g_ini, sizeof g_ini, "%s\\rp4shim.ini", g_dir);
+		snprintf(logp, sizeof logp, "%s\\rp4shim.log", g_dir);
+		g_log = fopen(logp, "w");
+		say("rp4shim: loaded into %s", GetCommandLineA());
+#define HOOK(f) iat_hook("KERNEL32.dll", #f, (void *)i_##f, (void **)&o_##f)
+		HOOK(CreateFileA); HOOK(ReadFile); HOOK(WriteFile); HOOK(GetOverlappedResult);
+		HOOK(WaitCommEvent); HOOK(SetCommMask); HOOK(PurgeComm); HOOK(EscapeCommFunction);
+		HOOK(SetCommState); HOOK(SetCommTimeouts); HOOK(TransmitCommChar); HOOK(CloseHandle);
+#undef HOOK
+	}
+	return TRUE;
+}
