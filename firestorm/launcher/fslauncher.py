@@ -43,6 +43,7 @@ sys.path.insert(0, HERE)        # its own modules (mfdtest.py), in a packaged co
 import career  # noqa: E402
 import bt3  # noqa: E402
 import rp  # noqa: E402
+import rp4  # noqa: E402
 import gpu  # noqa: E402
 import podagent  # noqa: E402
 import mechbay  # noqa: E402
@@ -821,6 +822,7 @@ class Launcher:
                                      seat=self._match_seat)       # (the maps: the edition's own folder)
         self.bt3 = bt3.BT3(os.path.dirname(os.path.dirname(game)))
         self.rp = rp.RP(os.path.dirname(os.path.dirname(game)))
+        self.rp4 = rp4.RP4()            # Red Planet 4.11 (rp4\game), the 2012 Tesla release
         self.mfd_boards = []
         self.mfd_new = []               # CH340 ports with no MFD firmware answering: boards to flash
         self.mfd_tester = None
@@ -2873,6 +2875,7 @@ class Launcher:
         return {"level": level, "checks": checks, "running": running, "role": role,
                 "bt3": self.bt3.available, "bt3_running": bool(self.bt3.available and self.bt3.running()),
                 "rp": self.rp.available, "rp_running": bool(self.rp.available and self.rp.running()),
+                "rp4": self.rp4.available, "rp4_running": bool(self.rp4.available and self.rp4.running()),
                 "edition": self.edition, "editions": EDITIONS, "ultimate": self.edition_available("ultimate")}
 
 
@@ -3184,6 +3187,8 @@ def make_handler(app):
                 return self.send(200, v)
             if path == "/api/rp":
                 return self.send(200, app.rp.view())
+            if path == "/api/rp4":
+                return self.send(200, app.rp4.view())
             if path == "/api/career":
                 q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 since = (q.get("since") or [""])[0]
@@ -3321,6 +3326,18 @@ def make_handler(app):
                         app.bt3_leave()
                         app.bridge_stop()
                         return self.send(200, {"ok": True, "message": "The battle is over: the pods show Ready."})
+                    return self.send(404, {"error": "not found"})
+                elif self.path.startswith("/api/rp4/"):
+                    # Red Planet 4.11 (rp4.py): one racer, the 2012 release itself.
+                    b = app.rp4
+                    if self.path == "/api/rp4/save":
+                        b.save(body)
+                        return self.send(200, {"ok": True})
+                    if self.path == "/api/rp4/start":
+                        return self.send(200, {"ok": True, "message": b.start(body)})
+                    if self.path == "/api/rp4/stop":
+                        b.stop()
+                        return self.send(200, {"ok": True, "message": "The race is over."})
                     return self.send(404, {"error": "not found"})
                 elif self.path.startswith("/api/rp/"):
                     # Red Planet (rp.py): this PC's cockpit and CPU racers, or a

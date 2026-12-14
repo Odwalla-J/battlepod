@@ -27,7 +27,7 @@ function touch() { dirty = true; status("Unsaved changes", true); drawMap(); }
 const forConsole = () => !V || V.role !== "pod";
 const MENUS = {
   home: [["home", "Home"]],
-  play: [["launch", "Firestorm &amp; Ultimate"], ["match", "Match", forConsole], ["bt3", "BattleTech 3.0"], ["rp", "Red Planet"], ["pods", "Pods", forConsole]],
+  play: [["launch", "Firestorm &amp; Ultimate"], ["match", "Match", forConsole], ["bt3", "BattleTech 3.0"], ["rp", "Red Planet"], ["rp4", "Red Planet 4"], ["pods", "Pods", forConsole]],
   game: [["graphics", "Graphics"], ["performance", "Performance"], ["controls", "Controls"],
          ["bt3display", "3.0 display"], ["bt3controls", "3.0 controls"]],
   cab: [["pc", "This PC"], ["displays", "Screens"], ["cabcontrols", "Cockpit controls"], ["mfds", "MFD boards"],
@@ -36,7 +36,7 @@ const MENUS = {
 };
 // Pages that keep their own settings (saved as they change, or with their own
 // buttons): the footer's Save and Revert are not for them.
-const OWN_SAVE = new Set(["home", "launch", "match", "bt3", "rp", "pods", "bt3display", "bt3controls", "pilots", "leaderboards", "bayserver"]);
+const OWN_SAVE = new Set(["home", "launch", "match", "bt3", "rp", "rp4", "pods", "bt3display", "bt3controls", "pilots", "leaderboards", "bayserver"]);
 const menuOf = page => Object.keys(MENUS).find(m => MENUS[m].some(t => t[0] === page));
 function renderTabs(page) {
   const menu = menuOf(page), tabs = MENUS[menu].filter(t => !t[2] || t[2]());
@@ -117,6 +117,11 @@ function renderHome() {
   $("#home-bt3").textContent = H.bt3_running ? "Battle on: watch it" : "Set up a battle";
   $("#tile-bt3-state").textContent = !H.bt3 ? "Not found: point the launcher at the 13.1.8 release under Play, BattleTech 3.0."
     : H.bt3_running ? "A battle is running." : "";
+  $("#tile-rp4").classList.toggle("off", !H.rp4);
+  $("#tile-rp4").classList.toggle("live", !!H.rp4_running);
+  $("#home-rp4").disabled = !H.rp4;
+  $("#home-rp4").textContent = H.rp4_running ? "Race on" : "Set up a race";
+  $("#tile-rp4-state").textContent = !H.rp4 ? "Not found: no rp4 game folder beside the launcher." : H.rp4_running ? "A race is running." : "";
   $("#tile-rp").classList.toggle("off", !H.rp);
   $("#tile-rp").classList.toggle("live", !!H.rp_running);
   $("#home-rp").disabled = !H.rp;
@@ -152,6 +157,7 @@ $("#home-ult-stop").addEventListener("click", async () => {
 });
 $("#home-bt3").addEventListener("click", () => { location.hash = "bt3"; });
 $("#home-rp").addEventListener("click", () => { location.hash = "rp"; });
+$("#home-rp4").addEventListener("click", () => { location.hash = "rp4"; });
 setInterval(() => { if (!document.hidden && $("#page-home").classList.contains("on")) loadHealth(); }, 10000);
 
 // ------------------------------------------------------------ simple fields

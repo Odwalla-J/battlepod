@@ -6,6 +6,18 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Red Planet 4.11 on the launcher**: a Red Planet 4 tab and home tile for
+  VWE's 2012 Tesla pod release (rpl4opt.exe in rp4\game beside the
+  launcher). Pick a racer, colour, badge, track, day or night and a length;
+  Race writes an egg file (the pods' own mission format) and runs the game
+  with it, in a window or full screen. The controls card edits and learns
+  the rp4 shim's bindings (rp4shim.ini). `launcher/rp4.py`, `web/rp4.js`.
+- **rp4 shim** (`rp4/`): a dinput8.dll that answers the pod's Remote I/O
+  board for rpl4opt.exe from the keyboard and USB controllers - the only
+  controls its racer takes.
+
 ### Fixed
 
 - **The scene pass does its normals with less repetition (Direct3D 11)**:

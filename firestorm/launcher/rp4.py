@@ -1,0 +1,206 @@
+"""Red Planet 4.11 - VWE's 2012 Tesla pod release (rpl4opt.exe) - on this PC.
+
+The game lives in ..\\rp4\\game beside the launcher: the release's RP411
+folder, the two runtime DLLs it needs (d3dx9_41, OpenAL) and battlepod's
+rp4 shim (dinput8.dll), which answers the pod's RIO board - the only
+controls its racer takes - from the keyboard and USB controllers.
+
+A race is one racer on one track, from an egg file (the pods' own mission
+format, -egg): this writes launcher.egg from the page's choices and runs
+the game with it. The controls are the shim's rp4shim.ini; the race's
+choices are rp4launch.ini, both beside the game.
+"""
+import configparser
+import os
+import subprocess
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+# The release's maps (resource type 0x0E in RPL4.RES) and its racers (type 6).
+# Names as the arcade's operators knew them, where known.
+MAPS = [("wise", "Wise"), ("yip", "Yip"), ("pain", "Pain"), ("blade", "Blade"),
+        ("lyzlane", "Lyz Lane"), ("otto", "Otto Bahn"), ("frstrm", "Firestorm"),
+        ("burnt", "Burnt"), ("brewers", "Brewers Bane"), ("headoff", "Head Office"),
+        ("headmf", "Head Office MF")]
+VEHICLES = ["lepton", "proton", "quark", "bug", "speck", "chigger", "flea", "skeeter", "roach",
+            "wasp", "mule", "broccoli", "vole", "burro", "grunt", "barge", "bttlbrg", "gator",
+            "bull", "tarntula", "spitter", "roadblk", "ripper", "mantis", "puck", "dragon"]
+COLOURS = ["Aqua", "Black", "Blue", "Green", "Pink", "Purple", "Red", "White"]
+BADGES = ["None", "Celtic", "Desert", "Giraffe", "Hawaii", "Korean", "Lightning",
+          "Razzle Dazzle", "Rising Sun", "Tiger Stripe"]
+
+RACE = [("map", "wise"), ("vehicle", "speck"), ("pilot", "Pilot"), ("color", "Blue"),
+        ("badge", "Celtic"), ("time", "day"), ("minutes", "0"), ("windowed", "1")]
+# The shim's bindings the page shows ([joy] in rp4shim.ini), and what each is.
+BINDINGS = [("throttle", "Throttle lever", "axis"), ("stick_x", "Steering (stick left and right)", "axis"),
+            ("stick_y", "Stick forward and back", "axis"), ("pedal_left", "Left pedal", "axis"),
+            ("pedal_right", "Right pedal", "axis"), ("b40", "Trigger (button 40)", "button"),
+            ("b45", "Thumb button 45", "button"), ("b46", "Thumb button 46", "button"),
+            ("b47", "Thumb button 47", "button")]
+
+
+def find_home():
+    g = os.path.normpath(os.path.join(HERE, "..", "rp4", "game"))
+    return g if os.path.isfile(os.path.join(g, "rpl4opt.exe")) else None
+
+
+def _ini(path):
+    c = configparser.RawConfigParser(strict=False, interpolation=None)
+    c.optionxform = str
+    try:
+        c.read(path, encoding="latin-1")
+    except configparser.Error:
+        pass
+    return c
+
+
+def _write(c, path):
+    with open(path, "w", encoding="latin-1", newline="\r\n") as f:
+        c.write(f)
+
+
+def _tail(path, n=40):
+    try:
+        with open(path, "r", encoding="latin-1", errors="replace") as f:
+            lines = [l.rstrip() for l in f if "MakeEntityRenderables" not in l]
+        return lines[-n:]
+    except OSError:
+        return []
+
+
+class RP4:
+    def __init__(self):
+        self.home = find_home()
+        self.available = self.home is not None
+        self.proc = None
+        self.started = None
+        self.lock = threading.Lock()
+
+    # ---- files
+    def path(self, name):
+        return os.path.join(self.home, name)
+
+    def settings(self):
+        c = _ini(self.path("rp4launch.ini"))
+        s = {"race." + k: (c.get("race", k) if c.has_option("race", k) else d) for k, d in RACE}
+        j = _ini(self.path("rp4shim.ini"))
+        for k, _, _ in BINDINGS:
+            s["joy." + k] = j.get("joy", k) if j.has_option("joy", k) else ""
+        s["joy.deadzone"] = j.get("joy", "deadzone") if j.has_option("joy", "deadzone") else "4"
+        for k in ("throttle", "stick_x", "stick_y", "pedal_left", "pedal_right"):
+            s["invert." + k] = j.get("invert", k) if j.has_option("invert", k) else "0"
+        return s
+
+    def save(self, body):
+        race = _ini(self.path("rp4launch.ini"))
+        if not race.has_section("race"):
+            race.add_section("race")
+        shim = _ini(self.path("rp4shim.ini"))
+        changed_shim = False
+        known_race = dict(RACE)
+        for k, v in (body or {}).items():
+            v = ("%s" % v).strip() if v is not None else ""
+            sec, _, key = k.partition(".")
+            if sec == "race" and key in known_race:
+                if key == "pilot":
+                    v = "".join(ch for ch in v if " " <= ch <= "~")[:12]
+                if key == "map" and v not in dict(MAPS):
+                    continue
+                if key == "vehicle" and v not in VEHICLES:
+                    continue
+                race.set("race", key, v)
+            elif sec in ("joy", "invert") and (key in {b[0] for b in BINDINGS} or key == "deadzone"):
+                if not shim.has_section(sec):
+                    shim.add_section(sec)
+                shim.set(sec, key, v)
+                changed_shim = True
+        _write(race, self.path("rp4launch.ini"))
+        if changed_shim:
+            _write(shim, self.path("rp4shim.ini"))
+
+    # ---- the race
+    def egg(self, s):
+        """The release's TEST.EGG, with this race's choices."""
+        try:
+            with open(self.path("TEST.EGG"), "r", encoding="latin-1") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            raise ValueError("TEST.EGG is missing from %s" % self.home)
+        out, section = [], ""
+        minutes = float(s["race.minutes"] or 0)
+        for l in lines:
+            t = l.strip()
+            if t.startswith("["):
+                section = t
+            if section == "[mission]":
+                if t.startswith("map="):
+                    l = "map=" + s["race.map"]
+                elif t.startswith("time="):
+                    l = "time=" + ("night" if s["race.time"] == "night" else "day")
+                elif t.startswith("//length=") or t.startswith("length="):
+                    l = ("length=%d" % int(minutes * 60)) if minutes > 0 else "//length=600"
+            elif section.startswith("[200."):
+                if t.startswith("name="):
+                    l = "name=" + (s["race.pilot"] or "Pilot")
+                elif t.startswith("vehicle="):
+                    l = "vehicle=" + s["race.vehicle"]
+                elif t.startswith("color=") or t.startswith("//color="):
+                    c = t.split("=", 1)[1]
+                    l = ("color=" if c == s["race.color"] else "//color=") + c
+                elif t.startswith("badge=") or t.startswith("//badge="):
+                    c = t.split("=", 1)[1]
+                    l = ("badge=" if c == s["race.badge"] else "//badge=") + c
+            out.append(l)
+        return "\r\n".join(out) + "\r\n"
+
+    def running(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def start(self, body=None):
+        if not self.available:
+            raise ValueError("Red Planet 4 is not here: no rp4\\game folder beside the launcher")
+        for f in ("dinput8.dll", "d3dx9_41.dll", "OpenAL32.dll"):
+            if not os.path.isfile(self.path(f)):
+                raise ValueError("%s is missing from %s" % (f, self.home))
+        if body:
+            self.save(body)
+        self.stop()
+        s = self.settings()
+        with open(self.path("launcher.egg"), "w", encoding="latin-1", newline="") as f:
+            f.write(self.egg(s))
+        # The racer takes only the pod's board, which the shim answers.
+        with open(self.path("environ.ini"), "w", encoding="latin-1", newline="") as f:
+            f.write("L4CONTROLS=RIO\r\nDPLARG=1\r\nL4DPLCFG=RPDPL.INI\r\nTARGETFPS=%s\r\n"
+                    % (s.get("race.fps") or "20"))
+        argv = [self.path("rpl4opt.exe"), "-egg", "launcher.egg"]
+        if s["race.windowed"] != "0":
+            argv.append("-windowed")
+        self.proc = subprocess.Popen(argv, cwd=self.home)
+        self.started = time.time()
+        name = dict(MAPS).get(s["race.map"], s["race.map"])
+        return "Racing the %s on %s: the game's window opens in a few seconds, the track about twenty seconds later." % (
+            s["race.vehicle"], name)
+
+    def stop(self):
+        if self.running():
+            try:
+                self.proc.terminate()
+                self.proc.wait(10)
+            except Exception:
+                pass
+        self.proc = None
+        # a game started some other way (Play RP4.cmd) too
+        subprocess.run(["taskkill", "/F", "/IM", "rpl4opt.exe"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def view(self):
+        if not self.available:
+            return {"available": False}
+        return {"available": True, "home": self.home, "running": self.running(),
+                "settings": self.settings(), "maps": [{"id": m, "name": n} for m, n in MAPS],
+                "vehicles": VEHICLES, "colours": COLOURS, "badges": BADGES,
+                "bindings": [{"key": k, "label": l, "kind": t} for k, l, t in BINDINGS],
+                "shim": os.path.isfile(self.path("dinput8.dll")),
+                "log": _tail(self.path("rpl4.log")), "shim_log": _tail(self.path("rp4shim.log"), 20)}

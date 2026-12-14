@@ -67,6 +67,12 @@
             <div class="tile-state" id="tile-rp-state"></div>
             <div class="tile-btns"><button class="big" id="home-rp">Set up a race</button></div>
           </div>
+          <div class="game-tile" id="tile-rp4">
+            <div class="tile-name">Red Planet 4</div>
+            <div class="tile-desc">VWE's 2012 Tesla pod release of Red Planet, the game itself on this PC: pick a racer, a colour and a track, and race.</div>
+            <div class="tile-state" id="tile-rp4-state"></div>
+            <div class="tile-btns"><button class="big" id="home-rp4">Set up a race</button></div>
+          </div>
         </div>
         <div class="home-msg" id="home-msg"></div>
 
@@ -614,6 +620,55 @@
       </div>
     </section>
 
+    <!-- Red Planet 4 -->
+    <section class="page" id="page-rp4">
+      <h1>Red Planet 4</h1>
+      <p class="lead">Red Planet 4.11 - VWE's last pod release (2012), made for the Tesla pods - running here as it ran in them. The pod's control board is answered by the rp4 shim, from your keyboard and USB controllers.</p>
+      <div class="banner" id="rp4-error" hidden></div>
+      <div class="bt3-setup">
+        <div class="card">
+          <h3>Your racer</h3>
+          <div class="row"><label>Pilot</label><input id="rp4-pilot" maxlength="12" placeholder="Callsign"></div>
+          <div class="row"><label>Racer</label><select id="rp4-vehicle"></select></div>
+          <div class="row"><label>Colour</label><select id="rp4-color"></select><label>Badge</label><select id="rp4-badge"></select></div>
+        </div>
+        <div class="card">
+          <h3>The race</h3>
+          <div class="row"><label>Track</label><select id="rp4-map"></select></div>
+          <div class="row"><label>Time</label><select id="rp4-time"><option value="day">Day</option><option value="night">Night</option></select></div>
+          <div class="row"><label>Length</label><select id="rp4-minutes"><option value="0">The track's own</option><option value="2">2 minutes</option><option value="3">3 minutes</option><option value="5">5 minutes</option><option value="10">10 minutes</option></select></div>
+          <div class="row"><label>Window</label><label class="check"><input type="checkbox" id="rp4-windowed"> In a window (off: full screen)</label></div>
+          <div class="launchers bt3-go">
+            <button class="big" id="rp4-start">Race</button>
+            <button class="big ghost" id="rp4-stop">Stop</button>
+          </div>
+          <p class="hint" id="rp4-state"></p>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="card">
+          <h3>Controls: keyboard</h3>
+          <table class="tbl keys3"><tbody>
+            <tr><td><span class="key">W</span> <span class="key">S</span></td><td>Throttle open and close (held); <span class="key">X</span> shuts it</td></tr>
+            <tr><td><span class="key">A</span> <span class="key">D</span></td><td>Stick left and right</td></tr>
+            <tr><td><span class="key">&uarr;</span> <span class="key">&darr;</span></td><td>Stick forward and back</td></tr>
+            <tr><td><span class="key">Q</span> <span class="key">E</span></td><td>Left and right pedal</td></tr>
+            <tr><td><span class="key">Space</span></td><td>The stick's trigger</td></tr>
+            <tr><td><span class="key">1</span> <span class="key">2</span> <span class="key">3</span></td><td>The stick's thumb buttons</td></tr>
+          </tbody></table>
+          <p class="hint">The game window must have focus. Keys and USB controllers work side by side.</p>
+        </div>
+        <div class="card">
+          <h3>Controls: USB controllers</h3>
+          <div class="row"><label>Dead zone</label><select id="rp4j-dead"><option value="0">None</option><option value="2">2%</option><option value="4">4%</option><option value="8">8%</option><option value="12">12%</option></select></div>
+          <table class="tbl" id="rp4j-table"><thead><tr><th>Control</th><th>Bound to</th><th>Now</th><th></th></tr></thead><tbody></tbody></table>
+          <p class="hint" id="rp4j-devs"></p>
+          <p class="hint">Learn, then move the axis or press the button. Saved to rp4shim.ini beside the game; read when a race starts.</p>
+        </div>
+      </div>
+      <div class="card"><h3>Log</h3><pre id="rp4-log"></pre></div>
+    </section>
+
     <!-- Red Planet -->
     <section class="page" id="page-rp">
       <h1>Red Planet</h1>
@@ -829,6 +884,7 @@
 <script src="app.js"></script>
 <script src="bt3.js"></script>
 <script src="rp.js"></script>
+<script src="rp4.js"></script>
 <script src="pods.js"></script>
 <script src="plasma.js"></script>
 <script src="match.js"></script>
