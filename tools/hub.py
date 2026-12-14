@@ -200,6 +200,16 @@ class Hub:
             print("hub: routes to %d zones planned in %.1f s" % (len(self.zones), time.time() - t), flush=True)
         for i, pod in enumerate(self.pods):
             pod.zone = i
+            # A racer sets off the way its start line faces: its first zone
+            # the one most nearly ahead (heading 0 is -y, 90 +x). Sent the
+            # other way, a racer met the track's end wall behind the line.
+            drop = getattr(pod, "drop", None)
+            if self.zones and drop:
+                facing, x, y = drop[0], drop[1], drop[2]
+                def off(z):
+                    h = math.degrees(math.atan2(z[0] - x, -(z[1] - y))) % 360.0
+                    return abs((h - facing + 540.0) % 360.0 - 180.0)
+                pod.zone = min(range(len(self.zones)), key=lambda k: off(self.zones[k]))
         self.bounds = console_view.world_bounds(self.map_objects)
         self.console = None
         self.t0 = time.time()
@@ -686,6 +696,13 @@ class Hub:
                 limit = 22.0 if bend > 35 else 32.0 if bend > 18 else 99.0
                 # A step or a ramp here or a second ahead (rpnav's slow
                 # ground): over it at a pace it can take.
+                # In a narrow way (by a wall or a block, where it is now):
+                # a scrape there at speed is a wreck.
+                c0 = self.nav.cell(me.x, me.y)
+                if 0 <= c0[0] < self.nav.w and 0 <= c0[1] < self.nav.h:
+                    i0 = c0[1] * self.nav.w + c0[0]
+                    if getattr(self.nav, "side", None) and self.nav.side[i0] or self.nav.edge[i0] >= 3:
+                        limit = min(limit, 22.0)
                 if hasattr(self.nav, "is_slow"):
                     ah = self.nav.waypoint(me.x, me.y, (zx, zy), max(2, int(max(30.0, v) / cm)))
                     if self.nav.is_slow(me.x, me.y) or (ah and self.nav.is_slow(*ah)):

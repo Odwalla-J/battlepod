@@ -37,7 +37,10 @@ SECTION = 60.0                  # a piece this wide both ways is a floor to ride
 TALL = 20.0                     # a smaller piece this tall is in the way
 LOW = 8.0                       # ... or this tall, on the ground (a racer hits a 10 m block)
 GAP = int(120.0 / CELL) + 1        # track within this many cells both sides: a gap, not rock
-BACKDROP = 500.0                # wider than this is scenery round the track, not floor
+BACKDROP = 500.0
+ABOVE = bool(os.environ.get("RPNAV_ABOVE"))
+SIDE = float(os.environ.get("RPNAV_SIDE", "20"))     # metres by a section's edge to keep off: its wall is in its box
+RIDE = (8.0, 25.0)              # the heights a racer rides through: anything there is in its way                # wider than this is scenery round the track, not floor
 
 
 def lines(path):
@@ -69,13 +72,30 @@ class Nav:
                 continue
             b = [model.f32(v) for v in struct.unpack(">16I", d[:64])[9:16]]
             s = s or 1.0
-            if b[2] * s < -1.0 and min(b[1] - b[0], b[5] - b[4]) * s >= 45.0:
+            # (A shallow step, to 15 m: a deeper one - a ramp a racer must
+            # take at speed to climb - is not slow ground: racers held to
+            # 24 m/s stuck at its foot.)
+            if -15.0 <= b[2] * s < -1.0 and min(b[1] - b[0], b[5] - b[4]) * s >= 45.0:
                 steps.append((x, y, h, b[0] * s, b[1] * s, b[4] * s, b[5] * s))
+            # (A bar across the way at a racer's height is slow ground too:
+            # the way round it is narrow.)
+            if min(b[1] - b[0], b[5] - b[4]) * s < 20.0 and max(b[1] - b[0], b[5] - b[4]) * s >= 40.0 and                     z - b[3] * s < 18.0 and z - b[2] * s > 12.0 and (b[3] - b[2]) * s <= 15.0:
+                steps.append((x, y, h, b[0] * s, b[1] * s, b[4] * s, b[5] * s))
+            # (A piece's z is its top: a floor slab of height 0..10 is placed
+            # at 10. Its height range above the ground is z less its box's.)
+            lo, hi = z - b[3] * s, z - b[2] * s
+            if ABOVE and lo > -2.0 and max(b[1] - b[0], b[5] - b[4]) * s < SECTION:
+                # (RPNAV_ABOVE: heights negative up, as the sections' walls
+                # are, 0..60 placed at 0 standing -60..0 - a small piece
+                # reaching no higher than the ground is under it: no wall.)
+                continue
             pieces.append((x, y, h, b[0] * s, b[1] * s, b[4] * s, b[5] * s, (b[3] - b[2]) * s,
-                           # (A piece's z is its top: a floor slab of height
-                           # 0..10 is placed at 10. It stands on the ground
-                           # when z less its height reaches down to it.)
-                           max((b[3] - b[2]) * s, (b[3] - b[2]) * s * TALL / LOW if z - b[3] * s < 4.0 else 0.0)))
+                           max((b[3] - b[2]) * s, (b[3] - b[2]) * s * TALL / LOW if lo < 4.0 else 0.0), lo, hi))
+        def block(x0, x1, z0, z1, real):
+            """A block in a lane, not a floor: under 100 m both ways and
+            15 to 40 m tall (Otto Bahn's 60 x 50 x 25 in mid-corridor). A
+            section racers ride through is 140 wide, or long."""
+            return max(x1 - x0, z1 - z0) < 100.0 and 15.0 <= real <= 40.0 and min(x1 - x0, z1 - z0) >= 20.0
         xs = [p[0] for p in pieces] + [d[0] for d in self.drops] + [z[0] for z in self.zones]
         ys = [p[1] for p in pieces] + [d[1] for d in self.drops] + [z[1] for z in self.zones]
         if not xs:
@@ -84,14 +104,19 @@ class Nav:
         self.w = int((max(xs) + 200 - self.x0) / CELL) + 1
         self.h = int((max(ys) + 200 - self.y0) / CELL) + 1
         self.grid = bytearray([OPEN]) * (self.w * self.h)
-        for x, y, h, x0, x1, z0, z1, real, tall in pieces:
+        for x, y, h, x0, x1, z0, z1, real, tall, lo, hi in pieces:
             # (Or a half-length one: a ramp at a track's end is 140 x 50.)
-            if x1 - x0 <= BACKDROP and z1 - z0 <= BACKDROP and min(x1 - x0, z1 - z0) >= 45.0 and                     max(x1 - x0, z1 - z0) >= SECTION:
+            if x1 - x0 <= BACKDROP and z1 - z0 <= BACKDROP and min(x1 - x0, z1 - z0) >= 45.0 and max(x1 - x0, z1 - z0) >= SECTION and not block(x0, x1, z0, z1, real):
                 self.mark(x, y, h, x0, x1, z0, z1, FREE)
-        for x, y, h, x0, x1, z0, z1, real, tall in pieces:
+        for x, y, h, x0, x1, z0, z1, real, tall, lo, hi in pieces:
             # (Long thin ones too: a wall strip down a section's side, 20
             # high - not the low rails down a lane, which racers ride by.)
-            if not (x1 - x0 >= SECTION and z1 - z0 >= SECTION) and tall >= TALL and                     (max(x1 - x0, z1 - z0) < SECTION or (min(x1 - x0, z1 - z0) < 20.0 and real >= 15.0)):
+            if block(x0, x1, z0, z1, real) or (not (x1 - x0 >= SECTION and z1 - z0 >= SECTION) and (
+                    (tall >= TALL and (max(x1 - x0, z1 - z0) < SECTION or (min(x1 - x0, z1 - z0) < 20.0 and real >= 15.0)))
+                    or (min(x1 - x0, z1 - z0) < 20.0 and lo < 18.0 and hi > 12.0 and real <= 15.0))):
+                # (The last: a bar across the way at the height a racer rides
+                # - Choices' 61, 100 m wide, 10 to 20 m up; racers stopped
+                # dead on it and went round its ends.)
                 self.mark(x, y, h, x0 - PAD, x1 + PAD, z0 - PAD, z1 + PAD, WALL)
         # The doors (class 14, shape 59): two leaves across the way that
         # slide aside (0x02120EF6), open from the start (hub.py sends them
@@ -143,6 +168,20 @@ class Nav:
         # six cells, along x or along y) is a gap in the track - a jump, a
         # short piece the grid does not know. Ground beyond the track's
         # sides is rock, not a short cut: five times dearer.
+        # The outer 10 m of a section, by its wall (the ground beyond it):
+        # a racer there scrapes the wall - the wrecks at x 60 of a 70 m
+        # half-width. Dear, not shut: a narrow way may need it.
+        self.side = bytearray(self.w * self.h)
+        r = max(1, int(SIDE / CELL))
+        for cy in range(self.h):
+            for cx in range(self.w):
+                if self.grid[cy * self.w + cx] != FREE:
+                    continue
+                for dx in range(-r, r + 1):
+                    for dy in range(-r, r + 1):
+                        nx, ny = cx + dx, cy + dy
+                        if 0 <= nx < self.w and 0 <= ny < self.h and self.grid[ny * self.w + nx] == OPEN:
+                            self.side[cy * self.w + cx] = 1
         self.rock = bytearray(self.w * self.h)
         def track(cx, cy):
             return 0 <= cx < self.w and 0 <= cy < self.h and self.grid[cy * self.w + cx] == FREE
@@ -241,7 +280,7 @@ class Nav:
                     if not self.free(n) or (dx and dy and not (self.free((c[0] + dx, c[1])) and self.free((c[0], c[1] + dy)))):
                         continue
                     i = n[1] * self.w + n[0]
-                    nd = d + (COST[self.grid[i]] * (5 if self.rock[i] else 1) + 2 * self.edge[i]) * (1.41 if dx and dy else 1.0)
+                    nd = d + (COST[self.grid[i]] * (5 if self.rock[i] else 1) + 2 * self.edge[i] + 20 * self.side[i]) * (1.41 if dx and dy else 1.0)
                     if nd < dist.get(n, 1 << 30):
                         dist[n] = nd
                         heapq.heappush(q, (nd, n))
@@ -265,6 +304,8 @@ class Nav:
         pts = [self.centre((c[0] + dx, c[1] + dy)) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
                if 0 <= c[0] + dx < self.w and 0 <= c[1] + dy < self.h
                and self.grid[(c[1] + dy) * self.w + c[0] + dx] == FREE]
+        inner = [q for q in pts if not self.side[self.cell(*q)[1] * self.w + self.cell(*q)[0]]]
+        pts = inner or pts      # (off the wall's side when there is room)
         if pts and smooth:
             return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
         return self.centre(c)
