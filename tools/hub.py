@@ -909,7 +909,10 @@ class Hub:
         wreck puts it back there, not on the start line. Only the welcome
         sets the point (0x0210E1F4; nothing else writes 0x02193C2C), so the
         welcome goes again."""
-        if not os.environ.get("HUB_RESTART_FOLLOW") or not pod.addr or not getattr(pod, "drop", None):
+        # (People's racers: "all" for the CPU's too - which then wreck at
+        # the same place again and again.)
+        mode = os.environ.get("HUB_RESTART_FOLLOW", "")
+        if not mode or not pod.addr or not getattr(pod, "drop", None) or (not pod.human and mode != "all"):
             return
         if now - getattr(pod, "restart_at", 0) < 4.0:
             return

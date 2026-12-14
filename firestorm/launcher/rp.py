@@ -203,7 +203,11 @@ class RP(bt3.BT3):
                    HUB_MISSION="R1_Red_Planet_1", HUB_MISSION_THING="9",
                    # (the doors are pod 1's: it runs their timers, and they open and
                    # shut for every racer as the tracks have them)
-                   HUB_DOOR_OWNER="1")
+                   HUB_DOOR_OWNER="1",
+                   # (a person's wrecked racer comes back where it was going
+                   # well a few seconds before, not on the start line: the
+                   # welcome's restart point, sent again as the race goes)
+                   HUB_RESTART_FOLLOW="1")
         for k in ("HUB_STEERTEST", "HUB_PKTLOG", "HUB_GAME_HUNDREDTHS", "HUB_EXIT_MISSION", "HUB_TEARDOWN"):
             env.pop(k, None)
         minutes = float(s["game.minutes"] or 0)
