@@ -164,6 +164,7 @@ class Hub:
         self.map_objects = [(o[2], o[3], o[0]) for o in mapsend.objects(scen)]
         # Red Planet: its scoring zones (class 15 lines), the CPU racers' goals.
         self.zones = []
+        self.zone_r = []
         self.nav = None
         if os.environ.get("HUB_OBJTYPE") == "12":
             try:
@@ -175,6 +176,10 @@ class Hub:
                 f = line.split()
                 if len(f) >= 4 and f[0] == "15":
                     self.zones.append((float(f[2]), float(f[3])))
+                    try:     # (its radius, the line's last number: 500 on every track)
+                        self.zone_r.append(float(f[-1]) if float(f[-1]) > 0 else 300.0)
+                    except ValueError:
+                        self.zone_r.append(300.0)
         for i, pod in enumerate(self.pods):
             pod.zone = i
         self.bounds = console_view.world_bounds(self.map_objects)
@@ -194,7 +199,7 @@ class Hub:
             f = line.split()
             if len(f) == 5 and f[4] == "-1":
                 drops.append([float(v) for v in f[:4]])
-        world = [pkt(0xE5, 0x60, [(0x3C, ">l", 600000), (0x40, ">l", self.args.env),
+        world = [pkt(0xE5, 0x60, [(0x3C, ">l", int(os.environ.get("HUB_GAME_HUNDREDTHS", "600000"))), (0x40, ">l", self.args.env),
                                   (0x44, ">l", self.args.range),
                                   (0x48, ">l", self.args.range)]),
                  addressed(bytes.fromhex(mapsend.reset_world()), 0)]
@@ -434,6 +439,19 @@ class Hub:
             # +0x30: the way its nose points, degrees - not the way it is
             # going, which a hovercraft drifts from by 30 in a hard turn.
             m.heading = struct.unpack_from(">f", packet, 0x30)[0] % 360.0
+            if self.zones and m.seen:
+                # The race as the hub scores it: each racer's next scoring
+                # zone in turn, passed within 150, and the distance it has
+                # covered - for the places when the time runs out.
+                m.dist = getattr(m, "dist", 0.0) + min(50.0, math.hypot(x - m.x, y - m.y))
+                nz = getattr(m, "next_zone", (thing - 1) % len(self.zones))
+                zx, zy = self.zones[nz % len(self.zones)]
+                if math.hypot(x - zx, y - zy) < self.zone_r[nz % len(self.zones)]:
+                    m.zones_passed = getattr(m, "zones_passed", 0) + 1
+                    nz += 1
+                m.next_zone = nz
+            if not getattr(self, "race_from", 0):
+                self.race_from = time.time()
             m.x, m.y, m.z, m.seen = x, y, z, time.time()
         if op == 0xEC and len(packet) >= 0x24:
             thing, = struct.unpack_from(">l", packet, 0x08)
@@ -504,7 +522,7 @@ class Hub:
             # A race: through the scoring zones in turn.
             zx, zy = self.zones[pod.zone % len(self.zones)]
             dist = math.hypot(zx - me.x, zy - me.y)
-            if dist < 150:
+            if dist < self.zone_r[pod.zone % len(self.zones)] * 0.6:
                 pod.zone += 1
             # Down the route to it (rpnav.py: the track's sections), not
             # through the walls between.
@@ -598,6 +616,41 @@ class Hub:
         print("t %5.0f  relayed %6d | %s" % (now - self.t0, self.relayed, " | ".join(rows)),
               flush=True)
 
+    def race_end(self, now):
+        """A race's end, as the console made it: the game time the welcome
+        gave (+0x3C, hundredths) run out on the pods' clocks, the Director
+        is sent its exit script (HUB_EXIT_MISSION, rp1Exit) - the winner's
+        camera and the leader's name - and the race is over."""
+        exit_name = os.environ.get("HUB_EXIT_MISSION")
+        thing = os.environ.get("HUB_MISSION_THING")
+        if not exit_name or not thing or getattr(self, "ended_at", 0):
+            return
+        if not getattr(self, "race_from", 0):
+            return
+        length = int(os.environ.get("HUB_GAME_HUNDREDTHS", "600000")) / 100.0
+        if now - self.race_from < length:
+            return
+        self.ended_at = now
+        for pod in self.pods:
+            if pod.addr:
+                self.send(pod, b"P", addressed(pkt(0xED, 0x40, [
+                    (0x0A, "16s", exit_name.encode()), (0x32, ">l", int(thing))]), pod.node))
+        order = self.standings()
+        # The result as it stood at the finish - what happens on the pods
+        # after (their exit, a racer gone quiet) does not change it.
+        self.final = {pod.node: (k + 1, getattr(m, "zones_passed", 0) if m else 0,
+                                 round(getattr(m, "dist", 0.0), 1) if m else 0) for k, (pod, m) in enumerate(order)}
+        print("hub: the race is over at %.0f s: %s" % (now - self.t0, exit_name), flush=True)
+        for k, (pod, m) in enumerate(order):
+            print("hub: %d. %s - %d zones, %.0f m" % (k + 1, pod.name or "Pod %d" % pod.node,
+                  getattr(m, "zones_passed", 0) if m else 0, getattr(m, "dist", 0.0) if m else 0), flush=True)
+
+    def standings(self):
+        """The racers in order: zones passed, then distance covered."""
+        rows = [(p, self.mechs.get(p.node)) for p in self.pods]
+        return sorted(rows, key=lambda r: (-(getattr(r[1], "zones_passed", 0) if r[1] else 0),
+                                           -(getattr(r[1], "dist", 0.0) if r[1] else 0)))
+
     def link_name(self, pod):
         """The name a PLAYER_LINK carries at +0x0A. A racer's pod prints it on
         its status line, so Red Planet's is the pilot's; 3.0's stays as it
@@ -653,7 +706,11 @@ class Hub:
                          "heading": m.heading if m else None, "speed": (m.speed * 360.0) if m else 0,
                          "live": bool(m and now - m.seen < 3.0), "down": pod.down,
                          "joined": bool(pod.addr), "kills": kills, "deaths": deaths,
-                         "hits_taken": self.hits.get((pod.node, pod.node), 0)})
+                         "hits_taken": self.hits.get((pod.node, pod.node), 0),
+                         "zones": getattr(m, "zones_passed", 0) if m else 0,
+                         "dist": round(getattr(m, "dist", 0.0), 1) if m else 0})
+            if getattr(self, "final", None) and pod.node in self.final:
+                pods[-1]["place"], pods[-1]["zones"], pods[-1]["dist"] = self.final[pod.node]
         if not hasattr(self, "battle_id"):
             self.battle_id = "bt3-%x" % int(self.t0 * 1000)
             self.started_at = time.strftime("%Y-%m-%d %H:%M", time.localtime(self.t0))
@@ -661,6 +718,15 @@ class Hub:
                  "t": round(now - self.t0, 1), "over": over,
                  "bounds": self.bounds, "pods": pods,
                  "events": [{"t": round(t, 1), "thing": thing, "by": shooter} for t, thing, shooter in credited]}
+        if self.zones:
+            # Red Planet: the places as they stand, the time left, and
+            # whether the time has run out (the finish).
+            state["places"] = (sorted(self.final, key=lambda n: self.final[n][0]) if getattr(self, "final", None)
+                               else [p.node for p, _ in self.standings()])
+            length = int(os.environ.get("HUB_GAME_HUNDREDTHS", "0")) / 100.0
+            if length and getattr(self, "race_from", 0) and os.environ.get("HUB_EXIT_MISSION"):
+                state["left"] = round(max(0.0, length - (now - self.race_from)), 1)
+            state["finished"] = bool(getattr(self, "ended_at", 0))
         if not getattr(self, "_map_sent", False):
             state["map"] = [[round(x, 1), round(y, 1), c] for x, y, c in self.map_objects]
         tmp = self.args.state + ".tmp"
@@ -679,7 +745,8 @@ class Hub:
         last_view = 0.0
         last_pilot = last_status = last_state = 0.0
         try:
-            while self.args.seconds <= 0 or time.time() - self.t0 < self.args.seconds:
+            while ((self.args.seconds <= 0 or time.time() - self.t0 < self.args.seconds)
+                   and not (getattr(self, "ended_at", 0) and time.time() - self.ended_at > 12.0)):
                 self.receive()
                 self.flush()
                 now = time.time()
@@ -689,8 +756,9 @@ class Hub:
                     m = self.mechs.get(pod.node)
                     if (os.environ.get("HUB_OBJTYPE") == "12" and not pod.human and not pod.remote and pod.addr
                             and not pod.down and m and m.seen and now - m.seen > 8.0
-                            and now - pod.started > self.args.settle + 8.0):
+                            and now - pod.started > self.args.settle + 8.0 and not getattr(self, "ended_at", 0)):
                         self.relaunch(pod, now)
+                self.race_end(now)
                 if now - last_pilot >= 0.1:
                     for pod in self.pods:
                         if not pod.human and pod.addr:

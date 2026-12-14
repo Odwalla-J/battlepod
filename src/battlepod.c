@@ -957,6 +957,7 @@ static void scene_report(void)
 #define MECH_POSE 94			/* record word of slot 1's transform */
 struct pod_frame {
 	int have_cam, seq;
+	float focal;			/* the camera record's +0x38: 240 / tan(half the field) */
 	int other_title;		/* the pod is Red Planet / Martian Football: [0x021B74B2] counted a racer */
 	float cam[12];			/* 3x3 rotation, then the eye, display-list axes */
 	int n;
@@ -1578,6 +1579,7 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 	eye[0] = fr->cam[9]; eye[1] = fr->cam[10]; eye[2] = fr->cam[11];
 	fx = fr->cam[6]; fy = fr->cam[7]; fz = fr->cam[8];
 	memset(&cam, 0, sizeof cam);
+	g_ras_focal = fr->focal > 100.0f && fr->focal < 2000.0f ? fr->focal : 0.0f;
 	memcpy(cam.centre, eye, sizeof eye);
 	cam.turn = atan2f(-fx, fz);
 	cam.pitch = atan2f(fy, sqrtf(fx * fx + fz * fz));
@@ -3667,6 +3669,7 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 			for (r = 0; r < 12; r++)
 				g_frame_cur.cam[r] = as_float(dl_word(ti_byte_addr, at + 2 + r));
 			g_frame_cur.have_cam = 1;
+			g_frame_cur.focal = as_float(dl_word(ti_byte_addr, at + 14));
 			if (len >= 30) {
 				for (r = 0; r < 3; r++)
 					g_frame_cur.light[r] = as_float(dl_word(ti_byte_addr, at + 27 + r));

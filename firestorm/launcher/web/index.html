@@ -644,8 +644,8 @@
         <div class="opview">
           <canvas id="rp-map" width="620" height="620"></canvas>
           <div>
-            <table class="tbl" id="rp-score"><thead><tr><th>Pilot</th><th>Racer</th><th class="n">Speed</th></tr></thead><tbody></tbody></table>
-            <p class="hint">The track from above, north up, every racer where its pod says it is.</p>
+            <table class="tbl" id="rp-score"><thead><tr><th>Place</th><th>Racer</th><th class="n">Zones</th><th class="n">Distance</th><th class="n">Speed</th></tr></thead><tbody></tbody></table>
+            <p class="hint">The track from above, north up, every racer where its pod says it is. Places go by scoring zones passed, then distance covered; set a time limit for a race with a finish.</p>
           </div>
         </div>
       </div>
@@ -665,6 +665,27 @@
           <h3>The release</h3>
           <div id="rp-checks"></div>
           <div class="row"><label>Game Files</label><input id="rp-files" class="wide" placeholder="...\Red Planet 13.1.8\Console Files\Game Files"><button class="btn" id="rp-files-save">Use this folder</button></div>
+        </div>
+      </div>
+      <div class="grid2">
+        <div class="card">
+          <h3>Controls: keyboard</h3>
+          <table class="tbl keys3"><tbody>
+            <tr><td><span class="key">W</span> <span class="key">S</span></td><td>Throttle up and down, in eighths; <span class="key">X</span> closes it</td></tr>
+            <tr><td><span class="key">A</span> <span class="key">D</span></td><td>Steer left and right</td></tr>
+            <tr><td><span class="key">Space</span> <span class="key">F</span> <span class="key">G</span></td><td>Triggers 1, 2 and 3 - DROP, BOOST and REARVU to begin with; <span class="key">Enter</span> all three</td></tr>
+            <tr><td><span class="key">F1</span> <span class="key">F2</span> <span class="key">F3</span></td><td>The radar's Sector, Map and Contacts pages</td></tr>
+            <tr><td><span class="key">PgUp</span> <span class="key">PgDn</span></td><td>The radar's range</td></tr>
+            <tr><td><span class="key">Esc</span></td><td>Leave: closes the cockpit and ends the race</td></tr>
+          </tbody></table>
+          <p class="hint">The cockpit window must have focus. The racer learns each control's travel as the race starts: move the lever and stick end to end once if they feel wrong.</p>
+        </div>
+        <div class="card">
+          <h3>Controls: USB controllers</h3>
+          <div class="row"><label class="check"><input type="checkbox" id="rpj-on"> Use USB controllers</label><label>Dead zone</label><select id="rpj-dead"><option value="0">None</option><option value="2">2%</option><option value="4">4%</option><option value="8">8%</option><option value="12">12%</option></select></div>
+          <table class="tbl" id="rpj-table"><thead><tr><th>Control</th><th>Bound to</th><th>Now</th><th></th></tr></thead><tbody></tbody></table>
+          <p class="hint" id="rpj-devs"></p>
+          <p class="hint">Learn, then move the axis or press the button. Saved to redplanet.ini; Red Planet's own, apart from 3.0's.</p>
         </div>
       </div>
       <div class="card"><h3>Log</h3><pre id="rp-log"></pre></div>

@@ -199,13 +199,18 @@ static void ras_view(const struct ras_cam *cam, float x, float y, float z, float
 	o[0] = nx; o[1] = ny; o[2] = nz + cam->dist;
 }
 
+/* The focal length in pixels, when a frame names one: the pod's own camera
+ * record carries it (+0x38, 240 / tan of half the field - 30 degrees, both
+ * titles). 0 keeps the 54-degree look the offline pictures were made with. */
+static float g_ras_focal;
+
 /* Perspective. Y is up in the model and down on the screen. */
 static int ras_project(const float *p, float *o)
 {
 	float f;
 
 	if (p[2] <= 0.01f) return 0;
-	f = (RAS_W / 2.0f) / tanf(0.95f / 2.0f);
+	f = g_ras_focal > 1.0f ? g_ras_focal : (RAS_W / 2.0f) / tanf(0.95f / 2.0f);
 	o[0] = RAS_W / 2.0f + p[0] * f / p[2];
 	o[1] = RAS_H / 2.0f - p[1] * f / p[2];
 	o[2] = p[2];

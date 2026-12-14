@@ -137,13 +137,13 @@ class RP(bt3.BT3):
         for sec, key, d in SETTINGS:
             if d != "" and ini.get(sec, key) is None:
                 ini.set(sec, key, d)
-        # The controls are 3.0's (its controls page): the same pod, the same
-        # panel, the same stick - the cockpit swaps the turn for a racer.
+        # The controls are Red Planet's own (its page's Controls card); a
+        # binding it has never had is taken from 3.0's, the same pod and stick.
         b = bt3.find_home()
         if b:
             bini = bt3.Ini(os.path.join(b[3], "battletech.ini"))
             for sec, key, d in bt3.SETTINGS:
-                if sec == "joy" and bini.get(sec, key) is not None:
+                if sec == "joy" and ini.get(sec, key) is None and bini.get(sec, key) is not None:
                     ini.set(sec, key, bini.get(sec, key))
         ini.save()
         gf = self.game_files()
@@ -185,13 +185,21 @@ class RP(bt3.BT3):
             argv += ["--remote", str(remote), "--listen", "0.0.0.0"]
         if pods is not None:
             argv.append("--end-remote")
+        # The race as a centre ran it: the scoring zones in the world (class
+        # 15), the Director (thing 9, made class 19 as the 0xED handler
+        # reads it) running R1_Red_Planet_1, and - with a time limit - the
+        # game time in the welcome and the Director's rp1Exit when it runs
+        # out, the places taken then (zones passed, then distance).
+        argv += ["--pod-args", "--set-at 0213BA74 021FD602=00000013"]
+        env = dict(os.environ, VWE_GAME_FILES=gf, BATTLEPOD_INI=self.ini_path(), PYTHONUNBUFFERED="1",
+                   HUB_OBJTYPE="12", HUB_Z_DROP="1", MAP_EXTRA="14,15",
+                   HUB_MISSION="R1_Red_Planet_1", HUB_MISSION_THING="9")
+        for k in ("HUB_STEERTEST", "HUB_PKTLOG", "HUB_GAME_HUNDREDTHS", "HUB_EXIT_MISSION", "HUB_TEARDOWN"):
+            env.pop(k, None)
         minutes = float(s["game.minutes"] or 0)
         if minutes > 0:
-            argv += ["--seconds", str(int(minutes * 60) + 30)]
-        env = dict(os.environ, VWE_GAME_FILES=gf, BATTLEPOD_INI=self.ini_path(), PYTHONUNBUFFERED="1",
-                   HUB_OBJTYPE="12", HUB_Z_DROP="1")
-        for k in ("HUB_MISSION", "HUB_MISSION_THING", "HUB_STEERTEST", "HUB_PKTLOG"):
-            env.pop(k, None)
+            env.update(HUB_GAME_HUNDREDTHS=str(int(minutes * 6000)), HUB_EXIT_MISSION="rp1Exit")
+            argv += ["--seconds", str(int(minutes * 60) + 75)]     # the loading, and the finish after
         log = open(os.path.join(self.logs(), "hub.log"), "w")
         self.proc = subprocess.Popen(argv, cwd=self.home[0], env=env, stdout=log, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, creationflags=0x08000000 | 0x00000200)

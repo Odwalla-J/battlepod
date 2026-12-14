@@ -51,6 +51,7 @@ function renderRp() {
   $("#rp-volume-n").textContent = ($("#rp-volume").value) + "%";
   renderRpOpponents();
   renderRpRoster();
+  renderRpJoy();
   renderRace();
 }
 function renderRpOpponents() {
@@ -143,16 +144,24 @@ function renderRace() {
   $("#rp-start").disabled = !!run || !R.files_ok || !R.built;
   $("#rp-stop").disabled = !run;
   $("#rp-start").textContent = run ? "Racing" : "Race";
-  $("#rp-clock").textContent = b ? `${b.scenario} - ${Math.floor(b.t / 60)}:${String(Math.floor(b.t % 60)).padStart(2, "0")}${b.over ? " - over" : run ? "" : " - stopped"}` : "No race yet";
+  const mmss = t => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+  $("#rp-clock").textContent = !b ? "No race yet" : b.finished ? `${b.scenario} - finished`
+    : b.left != null ? `${b.scenario} - ${mmss(b.left)} left` : `${b.scenario} - ${mmss(b.t)}${b.over ? " - over" : run ? "" : " - stopped"}`;
   $("#rp-log").textContent = (R.log || []).join("\n");
   drawRace(b);
-  const pods = (b && b.pods) || [];
-  $("#rp-score tbody").innerHTML = pods.map(p => {
+  let pods = (b && b.pods) || [];
+  if (b && b.places) pods = b.places.map(n => pods.find(p => p.node === n)).filter(Boolean);
+  $("#rp-score tbody").innerHTML = pods.map((p, i) => {
     const c = RP_COLOURS[(p.node - 1) % RP_COLOURS.length];
     const who = p.remote ? ` <span class="hint">seat ${p.node}${p.joined ? "" : ", waiting"}</span>` : p.human ? ` <span class="hint">you</span>` : "";
-    return `<tr><td><span class="dotc" style="background:${c}"></span> ${esc(p.name)}${who}</td><td>${esc(rpVehicleName(p.vehicle))}</td>
+    return `<tr><td>${b && b.places ? (i + 1) + ". " : ""}<span class="dotc" style="background:${c}"></span> ${esc(p.name)}${who}</td><td>${esc(rpVehicleName(p.vehicle))}</td>
+      <td class="n">${p.zones || 0}</td><td class="n">${Math.round(p.dist || 0)} m</td>
       <td class="n">${p.live ? Math.round(p.speed) + " kph" : "loading"}</td></tr>`;
-  }).join("") || `<tr><td colspan="3" class="hint">Race to start one.</td></tr>`;
+  }).join("") || `<tr><td colspan="5" class="hint">Race to start one.</td></tr>`;
+  if (b && b.finished && pods.length && renderRace.told !== b.id) {
+    renderRace.told = b.id;
+    status(`Race over: ${pods[0].name} wins - ${pods.map((p, i) => `${i + 1}. ${p.name} (${p.zones || 0} zones)`).join(", ")}.`, false);
+  }
 }
 function drawRace(b) {
   const cv = $("#rp-map"), g = cv.getContext("2d"), W = cv.width, H = cv.height;
@@ -193,3 +202,86 @@ setInterval(() => { if (R && !R.running) pollRace(); }, 4000);
 
 window.addEventListener("hashchange", () => { if (location.hash.slice(1) === "rp") loadRp(); });
 if (location.hash.slice(1) === "rp") loadRp();
+
+// ------------------------------------------------------------ USB controllers
+// Red Planet's own bindings ([joy] in redplanet.ini), learned as on 3.0's
+// Controls page: move an axis or press a button while Learn waits.
+const RP_JOY = [
+  ["throttle", "Throttle lever", "axis"], ["stick_x", "Steering (stick left and right)", "axis"],
+  ["fire1", "Trigger 1 (DROP to begin)"], ["fire2", "Trigger 2 (BOOST)"], ["fire3", "Trigger 3 (REARVU)"],
+  ["fire_all", "All three triggers"], ["view_up", "Look up"], ["view_down", "Look down"],
+];
+let RJ = [], rpLearn = null;
+function rpJoyNow(ref) {
+  if (!ref || ref === "none") return "";
+  const neg = ref.startsWith("-"), r = neg ? ref.slice(1) : ref, dot = r.lastIndexOf(".");
+  const dev = r.slice(0, dot).toLowerCase(), what = r.slice(dot + 1);
+  const d = RJ.find(d => d.ids.toLowerCase() === dev || d.name.toLowerCase().includes(dev) || ("#" + d.n) === dev);
+  if (!d) return `<span class="hint">not plugged in</span>`;
+  if (/^[XYZRUV]$/i.test(what)) {
+    const v = d.axes[what.toUpperCase()];
+    if (v == null) return `<span class="hint">no such axis</span>`;
+    return `<div class="bar mini"><i style="width:${(neg ? 1000 - v : v) / 10}%"></i></div>`;
+  }
+  const m = /^B(\d+)$/i.exec(what);
+  if (m) return d.buttons.includes(+m[1]) ? `<span class="pill ok">held</span>` : "";
+  const hat = { hatup: [31500, 4500], hatdown: [13500, 22500], hatleft: [22500, 31500], hatright: [4500, 13500] }[what.toLowerCase()];
+  if (hat && d.hat != null) {
+    const [a, b] = hat, h = d.hat, on = a > b ? (h >= a || h <= b) : (h >= a && h <= b);
+    return on ? `<span class="pill ok">held</span>` : "";
+  }
+  return "";
+}
+function renderRpJoy() {
+  if (!RS) return;
+  $("#rpj-on").checked = RS["joy.enabled"] !== "0";
+  $("#rpj-dead").value = RS["joy.deadzone"] || "4";
+  $("#rpj-table tbody").innerHTML = RP_JOY.map(([k, label, kind]) => {
+    const v = RS["joy." + k] || "", learning = rpLearn && rpLearn.key === k, shown = v && v !== "none";
+    return `<tr><td>${esc(label)}</td><td class="mono">${shown ? esc(v) : `<span class="hint">-</span>`}</td><td data-rpnow="${k}">${rpJoyNow(v)}</td>
+      <td><button class="btn ghost" data-rplearn="${k}">${learning ? (kind === "axis" ? "Move it..." : "Press it...") : "Learn"}</button>
+      <button class="btn ghost" data-rpclear="${k}" ${shown ? "" : "disabled"}>Clear</button></td></tr>`;
+  }).join("");
+  $$("button[data-rplearn]").forEach(el => el.addEventListener("click", () => {
+    const k = el.dataset.rplearn, kind = (RP_JOY.find(j => j[0] === k) || [])[2];
+    rpLearn = { key: k, axis: kind === "axis", base: JSON.parse(JSON.stringify(RJ)), until: Date.now() + 8000 };
+    renderRpJoy();
+  }));
+  $$("button[data-rpclear]").forEach(el => el.addEventListener("click", () => { setRp({ ["joy." + el.dataset.rpclear]: "none" }); renderRpJoy(); }));
+  $("#rpj-devs").innerHTML = RJ.length ? "Plugged in: " + RJ.map(d => `<b>${esc(d.name)}</b> (${d.ids})`).join("; ") : "No USB controllers plugged in.";
+}
+function rpLearnStep() {
+  if (!rpLearn) return;
+  if (Date.now() > rpLearn.until) { rpLearn = null; status("Nothing moved: not learned.", true); renderRpJoy(); return; }
+  const name = d => d.name.startsWith("controller ") ? d.ids : d.name;
+  for (const d of RJ) {
+    const was = rpLearn.base.find(b => b.n === d.n);
+    if (!was) continue;
+    if (rpLearn.axis) {
+      for (const [a, v] of Object.entries(d.axes)) {
+        if (Math.abs(v - (was.axes[a] ?? v)) > 350) {
+          const ref = (v < was.axes[a] && rpLearn.key === "throttle" ? "-" : "") + `${name(d)}.${a}`;
+          setRp({ ["joy." + rpLearn.key]: ref }); rpLearn = null; renderRpJoy(); return;
+        }
+      }
+    } else {
+      const b = d.buttons.find(b => !was.buttons.includes(b));
+      if (b) { setRp({ ["joy." + rpLearn.key]: `${name(d)}.B${b}` }); rpLearn = null; renderRpJoy(); return; }
+      if (d.hat != null && was.hat == null) {
+        const h = d.hat, dir = h >= 31500 || h <= 4500 ? "HatUp" : h <= 13500 ? "HatRight" : h <= 22500 ? "HatDown" : "HatLeft";
+        setRp({ ["joy." + rpLearn.key]: `${name(d)}.${dir}` }); rpLearn = null; renderRpJoy(); return;
+      }
+    }
+  }
+}
+$("#rpj-on").addEventListener("change", e => setRp({ "joy.enabled": e.target.checked ? "1" : "0" }));
+$("#rpj-dead").addEventListener("change", e => setRp({ "joy.deadzone": e.target.value }));
+setInterval(async () => {
+  if (!$("#page-rp").classList.contains("on") || !R) return;
+  const r = await api("/api/joy");
+  const n = RJ.length;
+  RJ = r.joysticks || [];
+  rpLearnStep();
+  if (rpLearn || n !== RJ.length || !$("#rpj-table tbody").children.length) return renderRpJoy();
+  $$("[data-rpnow]").forEach(el => { el.innerHTML = rpJoyNow(RS["joy." + el.dataset.rpnow] || ""); });
+}, 150);

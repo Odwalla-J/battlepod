@@ -51,8 +51,12 @@ def objects(path):
             continue
         if cls not in (GROUND, TERRAIN_A, TERRAIN_B) + tuple(int(c) for c in __import__('os').environ.get('MAP_EXTRA', '').split(',') if c):
             continue
+        try:
+            extras = [float(v) for v in f[7:]]
+        except ValueError:
+            continue        # (a damaged line - one track has one)
         yield (cls, int(f[1]), float(f[2]), float(f[3]), float(f[4]),
-               float(f[5]), float(f[6]), [int(float(v)) for v in f[7:]])
+               float(f[5]), float(f[6]), extras)
 
 
 def packet(op, length, fields):
@@ -82,14 +86,35 @@ def reset_world():
 
 
 def create(thing, cls, shape, x, y, z, heading, scale, extras):
-    f = [(0x0A, ">l", extras[-1] if extras else 0),
+    extras = list(extras)
+    f = [(0x0A, ">l", int(extras[-1]) if extras else 0),
          (0x0E, ">l", cls), (0x12, ">l", thing),
          (0x16, ">f", x), (0x1A, ">f", y), (0x1E, ">f", z),
          (0x22, ">l", shape)]
     if cls == GROUND:
-        f += [(0x26, ">l", extras[0] if len(extras) > 1 else 0),
+        f += [(0x26, ">l", int(extras[0]) if len(extras) > 1 else 0),
               (0x2A, ">f", scale), (0x2E, ">f", heading)]
-    elif cls == TERRAIN_A or cls in (14, 15):
+    elif cls == 15:
+        # Red Planet's scoring zone: built as a class 3 is (0x0213DC68 calls
+        # its constructor), then +0x2E..+0x3A filed - from the line's
+        # "flags, 0, 0, zone, radius": the zone number and its radius last.
+        f[0] = (0x0A, ">l", int(extras[0]) if extras else 0)
+        e = [int(v) for v in (extras[1:] + [0, 0, 0, 0])[:4]]
+        f += [(0x26, ">f", scale), (0x2A, ">f", heading),
+              (0x2E, ">l", e[0]), (0x32, ">l", e[1]), (0x36, ">l", e[2]), (0x3A, ">l", e[3])]
+    elif cls == 14:
+        # Red Planet's other structures (shape 59, a 140 x 60 x 100 block):
+        # 0x0213DA82 hands its constructor (0x02120326) the flags, +0x36,
+        # the shape, scale, heading, place, two values at +0x2E/+0x32 the
+        # lines give as decimals, and +0x3A/+0x3E. A line "flags, a, b.b,
+        # c.c, d, e" fills them in that order.
+        e = (extras + [0] * 6)[:6]
+        f[0] = (0x0A, ">l", int(e[0]))
+        f += [(0x26, ">f", scale), (0x2A, ">f", heading), (0x36, ">l", int(e[1])),
+              (0x2E, ">f", float(e[2])), (0x32, ">f", float(e[3])),
+              (0x3A, ">l", int(e[4])), (0x3E, ">l", int(e[5]))]
+        return packet(0xE4, 0x60, f)
+    elif cls == TERRAIN_A:
         f += [(0x26, ">f", scale), (0x2A, ">f", heading)]
     else:
         f += [(0x2A, ">f", heading)]
