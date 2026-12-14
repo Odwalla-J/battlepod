@@ -987,6 +987,10 @@ struct pod_frame {
 	 * direction, position, then the ranges and the cone's cosines. */
 	int nspot;
 	struct ras_spot spot[FRAME_SPOTS];
+	/* Kind 1, the sun: toward it, from its record's direction. Red
+	 * Planet's tracks each place theirs; 3.0 keeps RAS_LIGHT. */
+	int have_sun;
+	float sun[3];
 };
 static struct pod_frame g_frame_cur, g_frame_last;
 static int g_frame_keep;		/* g_frame_cur placed a model: keep it as g_frame_last */
@@ -1621,6 +1625,8 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 		r->world_light = 1;
 		r->spot = fr->spot;
 		r->nspot = fr->nspot;
+		r->has_sun = fr->other_title && fr->have_sun;
+		memcpy(r->sun, fr->sun, sizeof r->sun);
 		for (c = 0; c < 3; c++) {
 			float t = light[c] / DAY_LIGHT[c];
 			if (t > 1.2f) t = 1.2f;
@@ -3745,7 +3751,21 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 			/* In the display list's axes, as the camera is; the
 			 * position's height comes negated, under the ground the
 			 * Mech stands on otherwise. */
-			if (type == 5 && len >= 18 && dl_word(ti_byte_addr, at + 4) == 3 &&
+			/* Kind 4 is a lamp: the same record, its cone all round
+			 * (both angles 180), lighting whatever is in range. Red
+			 * Planet's tracks have them at the start and the ends. */
+			if (type == 5 && len >= 18 && dl_word(ti_byte_addr, at + 4) == 1 &&
+			    !g_frame_cur.have_sun) {
+				float d[3], m;
+				for (k = 0; k < 3; k++) d[k] = -as_float(dl_word(ti_byte_addr, at + 8 + k));
+				m = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+				if (m > 0.5f && m < 2.0f && d[1] > 0.05f) {
+					for (k = 0; k < 3; k++) g_frame_cur.sun[k] = d[k] / m;
+					g_frame_cur.have_sun = 1;
+				}
+			}
+			if (type == 5 && len >= 18 && (dl_word(ti_byte_addr, at + 4) == 3 ||
+			    dl_word(ti_byte_addr, at + 4) == 4) &&
 			    g_frame_cur.nspot < FRAME_SPOTS) {
 				struct ras_spot *s = &g_frame_cur.spot[g_frame_cur.nspot++];
 				for (k = 0; k < 3; k++)
@@ -3760,6 +3780,7 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 				s->r_in = as_float(dl_word(ti_byte_addr, at + 15));
 				s->cos_out = as_float(dl_word(ti_byte_addr, at + 16));
 				s->cos_in = as_float(dl_word(ti_byte_addr, at + 17));
+				if (dl_word(ti_byte_addr, at + 4) == 4) { s->cos_out = -2.0f; s->cos_in = -1.5f; }
 				if (!(s->r_out > s->r_in && s->cos_in > s->cos_out)) g_frame_cur.nspot--;
 			}
 			if ((type == 3 || (type == 4 && len >= 24)) && len >= 18 &&

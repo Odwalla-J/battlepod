@@ -165,6 +165,7 @@ class Hub:
         # Red Planet: its scoring zones (class 15 lines), the CPU racers' goals.
         self.zones = []
         self.zone_r = []
+        self.doors = []         # (x, y, heading): class 14, rpnav.py
         self.nav = None
         if os.environ.get("HUB_OBJTYPE") == "12":
             try:
@@ -180,6 +181,11 @@ class Hub:
                         self.zone_r.append(float(f[-1]) if float(f[-1]) > 0 else 300.0)
                     except ValueError:
                         self.zone_r.append(300.0)
+                elif len(f) >= 7 and f[0] == "14":
+                    try:
+                        self.doors.append((float(f[2]), float(f[3]), float(f[5])))
+                    except ValueError:
+                        pass
         for i, pod in enumerate(self.pods):
             pod.zone = i
         self.bounds = console_view.world_bounds(self.map_objects)
@@ -211,12 +217,8 @@ class Hub:
                 facing, x, y, dz = drops[(pod.node - 1) % len(drops)]
             # The Mech belongs to its pod: +0x08 is the owner word, and a hit
             # on a Mech another pod owns is sent to that pod as 0xBA.
-            pod.mech_pkt = addressed(pkt(0xE4, 0x60, [
-                (0x0E, ">l", int(os.environ.get("HUB_OBJTYPE", "1"))), (0x12, ">l", pod.node),
-                (0x16, ">f", x), (0x1A, ">f", y), (0x1E, ">f", float(os.environ.get("HUB_Z", "5.4")) if not os.environ.get("HUB_Z_DROP") else dz),
-                (0x22, "8s", pod.name.encode("ascii", "replace")[:8]),
-                (0x4A, ">h", pod.vehicle), (0x4E, ">h", pod.paint),
-                (0x50, ">f", facing)]), pod.node)
+            pod.drop_z = float(os.environ.get("HUB_Z", "5.4")) if not os.environ.get("HUB_Z_DROP") else dz
+            pod.mech_pkt = self.vehicle_pkt(pod, x, y, facing)
             world.append(pod.mech_pkt)
             m = self.mechs[pod.node] = Mech(pod.node)
             m.x, m.y, m.heading = x, y, facing
@@ -414,7 +416,13 @@ class Hub:
             # to be put back. Every pod also sends one D4 as its race begins,
             # so it is the second within a few seconds that means out.
             t = time.time()
-            if t - getattr(src, "d4_at", 0) < 12.0:
+            # (HUB_RESPAWN_ON_TRACK: a racer that has been going - it has a
+            # trail - is not starting, so its D4 is a crash, and it goes back
+            # where it was going well. Off by default: a racer wedged in a
+            # wall, built again, hung its pod. The pod's own reset puts it
+            # at the origin, and it drives on from there.)
+            on_track = os.environ.get("HUB_RESPAWN_ON_TRACK") and len(getattr(src, "trail", [])) >= 2
+            if t - getattr(src, "d4_at", 0) < 12.0 or on_track:
                 print("hub: pod %d's racer is out at %.0f s" % (src.node, t - self.t0), flush=True)
                 self.kills.append((t - self.t0, src.node, 0))
                 src.down = True
@@ -524,16 +532,34 @@ class Hub:
             dist = math.hypot(zx - me.x, zy - me.y)
             if dist < self.zone_r[pod.zone % len(self.zones)] * 0.6:
                 pod.zone += 1
+            # Where it has been going well, every second: where it comes
+            # back if it goes out (back_on_track).
+            if me.speed * 360.0 > 15.0 and now - getattr(pod, "trail_at", 0) > 1.0:
+                pod.trail = (getattr(pod, "trail", []) + [(me.x, me.y)])[-8:]
+                pod.trail_at = now
             # Down the route to it (rpnav.py: the track's sections), not
             # through the walls between.
             wx, wy = (self.nav.waypoint(me.x, me.y, (zx, zy), 4) if self.nav else None) or (zx, zy)
+            # A door ahead (its leaves leave the middle fifty metres): line
+            # up on the gap well before it, and ease off until lined up.
+            door_slow = False
+            for d in self.doors:
+                ahead = (d[1] - me.y) * (1 if wy > me.y else -1)
+                if 0 < ahead < 300 and abs(d[0] - me.x) < 120 and (wy - me.y) * (d[1] - me.y) > 0:
+                    gx = d[0] + (-3.0 if abs(d[2] - 180.0) < 1.0 else 3.0)
+                    wx, wy = gx, d[1] + (20.0 if wy > me.y else -20.0)
+                    door_slow = abs(me.x - gx) > 10.0 and ahead < 200
+                    break
             dx, dy = wx - me.x, wy - me.y
             want = math.degrees(math.atan2(dx, -dy)) % 360.0
             err = (want - me.heading + 540.0) % 360.0 - 180.0
             v = me.speed * 360.0
             # Stuck on a wall: nearly stopped with the throttle open for two
             # seconds. Hard over for a second and a half, then on again.
-            if v < 2.0:
+            # (Not on the grid before the start: it has not moved yet.)
+            if v > 5.0:
+                pod.rolled = True
+            if v < 2.0 and getattr(pod, "rolled", False):
                 pod.slow_since = getattr(pod, "slow_since", 0) or now
             else:
                 pod.slow_since = 0
@@ -541,22 +567,46 @@ class Hub:
                 # Hard over, the other way from last time, for longer.
                 pod.unstick_until, pod.slow_since = now + 2.5, 0
                 pod.unstick_dir = -getattr(pod, "unstick_dir", -1)
-            # A1 turns right (the heading grows), A2 left; 0x80 is a spin.
+            # A2 turns the heading up, A1 down (as the Mechs below; seen
+            # in a step log: A2 held, the heading grew 50 a second); 0x80
+            # is a spin.
             # With the goal nearly behind, keep turning the way it was.
             if abs(err) > 150 and getattr(pod, "turn_dir", 0):
                 err = abs(err) * pod.turn_dir
             pod.turn_dir = 1 if err > 0 else -1
-            turn = min(0x80, int(abs(err) * 3))
-            a1, a2 = (turn, 0) if err > 0 else (0, turn)
-            throttle = 0x340 if abs(err) < 45 else 0x300     # (a racer turns as it goes)
+            # How fast it is turning now: a racer near standing spins at
+            # a hundred degrees a second on full lock and one at speed
+            # turns at five, so the lock is the error less the turn
+            # already under way - steered, not thrown, onto the line.
+            last = getattr(pod, "last_turn", None)
+            rate = 0.0
+            if last and 0.02 < now - last[1] < 1.0:
+                rate = ((me.heading - last[0] + 540.0) % 360.0 - 180.0) / (now - last[1])
+            pod.last_turn = (me.heading, now)
+            u = 1.4 * err - 0.5 * rate
+            turn = min(0x80, int(abs(u)))
+            a1, a2 = (0, turn) if u > 0 else (turn, 0)
+            # Off the line, ease off: it comes round faster slow than fast.
+            throttle = 0x340 if abs(err) < 30 else (0x2A0 if abs(err) < 75 else 0x180)
+            if door_slow:
+                throttle = min(throttle, 0x200)
+            # A way between walls (the route's point is by one): not flat out
+            # - a racer that meets a wall at full speed is wrecked.
+            if self.nav and getattr(self.nav, "edge", None):
+                c = self.nav.cell(wx, wy)
+                if 0 <= c[0] < self.nav.w and 0 <= c[1] < self.nav.h and self.nav.edge[c[1] * self.nav.w + c[0]] >= 3:
+                    throttle = min(throttle, 0x2A0)
             if now < getattr(pod, "unstick_until", 0):
-                a1, a2 = (0x80, 0) if pod.unstick_dir > 0 else (0, 0x80)
+                a1, a2 = (0, 0x80) if pod.unstick_dir > 0 else (0x80, 0)
                 throttle = 0x340
             self.send(pod, b"R", rio([0xC0, 0xA0, throttle >> 8, throttle & 0xFF]) +
                       rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
+            if os.environ.get("HUB_STEERLOG"):
+                print("  s%d %.2f h %.1f v %.1f err %.0f rate %.0f a1 %d a2 %d thr %X"
+                      % (pod.node, now - self.t0, me.heading, me.speed * 360, err, rate, a1, a2, throttle), flush=True)
             if self.args.debug and int(now * 10) % 20 == 0:
-                print("  racer %d: at %.0f,%.0f h %.0f v %.1f -> zone %d (%.0f,%.0f) err %.0f"
-                      % (pod.node, me.x, me.y, me.heading, me.speed * 360, pod.zone, zx, zy, err), flush=True)
+                print("  racer %d: at %.0f,%.0f h %.0f v %.1f -> zone %d (%.0f,%.0f) wp %.0f,%.0f err %.0f"
+                      % (pod.node, me.x, me.y, me.heading, me.speed * 360, pod.zone, zx, zy, wx, wy, err), flush=True)
             return
         down = {p.node for p in self.pods if p.down}
         foes = [m for t, m in self.mechs.items()
@@ -659,6 +709,41 @@ class Hub:
             return pod.name.upper().encode("ascii", "replace")[:15]
         return os.environ.get("HUB_MISSION", "B1_BattleTech_1").encode()
 
+    def vehicle_pkt(self, pod, x, y, facing):
+        """Its MECH_CLASS: an 0xE4 of its class at a place, facing a way.
+        The Mech belongs to its pod: +0x08 is the owner word, and a hit on a
+        Mech another pod owns is sent to that pod as 0xBA."""
+        return addressed(pkt(0xE4, 0x60, [
+            (0x0E, ">l", int(os.environ.get("HUB_OBJTYPE", "1"))), (0x12, ">l", pod.node),
+            (0x16, ">f", x), (0x1A, ">f", y), (0x1E, ">f", pod.drop_z),
+            (0x22, "8s", pod.name.encode("ascii", "replace")[:8]),
+            (0x4A, ">h", pod.vehicle), (0x4E, ">h", pod.paint),
+            (0x50, ">f", facing)]), pod.node)
+
+    def back_on_track(self, pod):
+        """Where a racer out of the race comes back: where it was going well
+        a few seconds before, facing on down its route - as a racer put back
+        after a crash, not sent home. None: the start line."""
+        trail = getattr(pod, "trail", [])
+        if not self.zones or not self.nav or len(trail) < 2:
+            return None
+        # (A few seconds back, and in the clear - every cell round it track,
+        # none by a wall: a racer built over a block hangs its pod.)
+        for x, y in reversed(trail[:-2]):
+            c = self.nav.cell(x, y)
+            n = self.nav
+            if any(not (0 <= c[0] + dx < n.w and 0 <= c[1] + dy < n.h)
+                   or n.grid[(c[1] + dy) * n.w + c[0] + dx] != 0
+                   for dx in (-1, 0, 1) for dy in (-1, 0, 1)):
+                continue
+            x, y = n.centre(c)
+            goal = self.zones[pod.zone % len(self.zones)]
+            w = self.nav.waypoint(x, y, goal, 4)
+            if not w:
+                continue
+            return x, y, math.degrees(math.atan2(w[0] - x, -(w[1] - y))) % 360.0
+        return None
+
     def respawn(self, pod, now):
         """A destroyed Mech drops in again where it began, as a centre's
         did: its MECH_CLASS to every pod, PLAYER_LINK to its own."""
@@ -675,12 +760,16 @@ class Hub:
             # built again over itself stays wrecked, its pod silent.
             if os.environ.get("HUB_TEARDOWN"):
                 self.send(pod, b"P", addressed(pkt(0xE8, 0x40, [(0x08, ">l", pod.node)]), pod.node))
+        spot = self.back_on_track(pod) if racer and os.environ.get("HUB_RESPAWN_ON_TRACK") else None
+        again = self.vehicle_pkt(pod, *spot) if spot else pod.mech_pkt
+        pod.trail = []
         for other in self.pods:
             if other.addr and (other is pod or not racer):
-                self.send(other, b"P", pod.mech_pkt)
+                self.send(other, b"P", again)
         self.send(pod, b"P", addressed(pkt(0xED, 0x40, [
             (0x0A, "16s", self.link_name(pod)), (0x32, ">l", pod.node)]), pod.node))
-        print("hub: pod %d drops in again at %.0f s" % (pod.node, now - self.t0), flush=True)
+        print("hub: pod %d drops in again at %.0f s%s" % (pod.node, now - self.t0,
+              " at %.0f,%.0f" % spot[:2] if spot else ""), flush=True)
 
     def write_state(self, now, over=False):
         """The battle, for whoever draws it (--state): written whole and

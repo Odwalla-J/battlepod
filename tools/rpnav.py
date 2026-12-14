@@ -32,9 +32,10 @@ import model  # noqa: E402
 CELL = 20.0
 PAD = 10.0                      # a racer's half-width, and a little
 FREE, WALL, OPEN = 0, 1, 2
-COST = {FREE: 1, OPEN: 4}         # a cell's cost: a section's floor, ground between
+COST = {FREE: 1, OPEN: 12}        # a cell's cost: a section's floor, ground between (only where it must)
 SECTION = 60.0                  # a piece this wide both ways is a floor to ride on
 TALL = 20.0                     # a smaller piece this tall is in the way
+LOW = 8.0                       # ... or this tall, on the ground (a racer hits a 10 m block)
 BACKDROP = 500.0                # wider than this is scenery round the track, not floor
 
 
@@ -66,7 +67,11 @@ class Nav:
                 continue
             b = [model.f32(v) for v in struct.unpack(">16I", d[:64])[9:16]]
             s = s or 1.0
-            pieces.append((x, y, h, b[0] * s, b[1] * s, b[4] * s, b[5] * s, (b[3] - b[2]) * s))
+            pieces.append((x, y, h, b[0] * s, b[1] * s, b[4] * s, b[5] * s, (b[3] - b[2]) * s,
+                           # (A piece's z is its top: a floor slab of height
+                           # 0..10 is placed at 10. It stands on the ground
+                           # when z less its height reaches down to it.)
+                           max((b[3] - b[2]) * s, (b[3] - b[2]) * s * TALL / LOW if z - b[3] * s < 4.0 else 0.0)))
         xs = [p[0] for p in pieces] + [d[0] for d in self.drops] + [z[0] for z in self.zones]
         ys = [p[1] for p in pieces] + [d[1] for d in self.drops] + [z[1] for z in self.zones]
         if not xs:
@@ -75,16 +80,68 @@ class Nav:
         self.w = int((max(xs) + 200 - self.x0) / CELL) + 1
         self.h = int((max(ys) + 200 - self.y0) / CELL) + 1
         self.grid = bytearray([OPEN]) * (self.w * self.h)
-        for x, y, h, x0, x1, z0, z1, tall in pieces:
-            if SECTION <= x1 - x0 <= BACKDROP and SECTION <= z1 - z0 <= BACKDROP:
+        for x, y, h, x0, x1, z0, z1, real, tall in pieces:
+            # (Or a half-length one: a ramp at a track's end is 140 x 50.)
+            if x1 - x0 <= BACKDROP and z1 - z0 <= BACKDROP and min(x1 - x0, z1 - z0) >= 45.0 and                     max(x1 - x0, z1 - z0) >= SECTION:
                 self.mark(x, y, h, x0, x1, z0, z1, FREE)
-        for x, y, h, x0, x1, z0, z1, tall in pieces:
-            if not (x1 - x0 >= SECTION and z1 - z0 >= SECTION) and tall >= TALL and max(x1 - x0, z1 - z0) < SECTION:
+        for x, y, h, x0, x1, z0, z1, real, tall in pieces:
+            # (Long thin ones too: a wall strip down a section's side, 20
+            # high - not the low rails down a lane, which racers ride by.)
+            if not (x1 - x0 >= SECTION and z1 - z0 >= SECTION) and tall >= TALL and                     (max(x1 - x0, z1 - z0) < SECTION or (min(x1 - x0, z1 - z0) < 20.0 and real >= 15.0)):
                 self.mark(x, y, h, x0 - PAD, x1 + PAD, z0 - PAD, z1 + PAD, WALL)
+        # The doors (class 14, shape 59): two leaves across the way that
+        # slide aside (0x02120EF6), open from the start (hub.py sends them
+        # so). Open, read from a pod's memory: a door at 180 has its leaves
+        # at x +22.5..+90 and -80..-29 of its centre, over y -15..0; one at 0
+        # the mirror, -90..-22.5 and +29..+80 over y 0..+15. The way through
+        # is the middle fifty metres; the leaves are wall.
+        for f in rows:
+            if len(f) >= 7 and f[0] == "14":
+                try:
+                    x, y, h = float(f[2]), float(f[3]), float(f[5])
+                except ValueError:
+                    continue
+                # (Out past the corridor's walls too: the grid takes the
+                # ground between sections for open, and would go round.)
+                if abs(h - 180.0) < 1.0:
+                    leaves, by0, by1 = ((22.5, 250.0), (-250.0, -29.0)), y - 15, y
+                else:
+                    leaves, by0, by1 = ((-250.0, -22.5), (29.0, 250.0)), y, y + 15
+                for lx0, lx1 in leaves:
+                    self.wall_box(x + lx0 - 4, x + lx1 + 4, by0 - 4, by1 + 4)
         for x, y, _ in self.drops:     # (a start line is always open)
             c = self.cell(x, y)
             if 0 <= c[0] < self.w and 0 <= c[1] < self.h:
                 self.grid[c[1] * self.w + c[0]] = FREE
+        # A cell by a wall or the section's edge costs more: a route keeps
+        # to the middle of its lane, as a racer at speed must.
+        self.edge = bytearray(self.w * self.h)
+        for cy in range(self.h):
+            for cx in range(self.w):
+                if self.grid[cy * self.w + cx] != FREE:
+                    continue
+                # (3: by it; 1: a cell further in)
+                for r, v in ((2, 1), (1, 3)):
+                    for dx in range(-r, r + 1):
+                        for dy in range(-r, r + 1):
+                            nx, ny = cx + dx, cy + dy
+                            if not (0 <= nx < self.w and 0 <= ny < self.h) or self.grid[ny * self.w + nx] != FREE:
+                                self.edge[cy * self.w + cx] = v
+        # Ground between sections with track on both sides of it (within
+        # six cells, along x or along y) is a gap in the track - a jump, a
+        # short piece the grid does not know. Ground beyond the track's
+        # sides is rock, not a short cut: five times dearer.
+        self.rock = bytearray(self.w * self.h)
+        def track(cx, cy):
+            return 0 <= cx < self.w and 0 <= cy < self.h and self.grid[cy * self.w + cx] == FREE
+        for cy in range(self.h):
+            for cx in range(self.w):
+                if self.grid[cy * self.w + cx] != OPEN:
+                    continue
+                along_y = any(track(cx, cy - k) for k in range(1, 7)) and any(track(cx, cy + k) for k in range(1, 7))
+                along_x = any(track(cx - k, cy) for k in range(1, 7)) and any(track(cx + k, cy) for k in range(1, 7))
+                if not (along_y or along_x):
+                    self.rock[cy * self.w + cx] = 1
         self.routes = {}
 
     def mark(self, x, y, heading, x0, x1, z0, z1, what):
@@ -109,6 +166,17 @@ class Nav:
             for cx in range(max(0, cx0), min(self.w, cx1 + 1)):
                 if inside(self.x0 + (cx + 0.5) * CELL, self.y0 + (cy + 0.5) * CELL):
                     self.grid[cy * self.w + cx] = what
+
+    def wall_box(self, x0, x1, y0, y1):
+        """An upright box in the map's own axes, made wall: each cell whose
+        centre is in it, or the box's own cells when it is thinner than one."""
+        cx0, cy0 = self.cell(x0, y0)
+        cx1, cy1 = self.cell(x1, y1)
+        for cy in range(max(0, cy0), min(self.h, cy1 + 1)):
+            for cx in range(max(0, cx0), min(self.w, cx1 + 1)):
+                px, py = self.centre((cx, cy))
+                if (x0 <= px <= x1 or cx0 == cx1) and (y0 <= py <= y1 or cy0 == cy1 or y1 - y0 < CELL * 2):
+                    self.grid[cy * self.w + cx] = WALL
 
     def cell(self, x, y):
         return int((x - self.x0) // CELL), int((y - self.y0) // CELL)
@@ -147,14 +215,15 @@ class Nav:
                     n = (c[0] + dx, c[1] + dy)
                     if not self.free(n) or (dx and dy and not (self.free((c[0] + dx, c[1])) and self.free((c[0], c[1] + dy)))):
                         continue
-                    nd = d + COST[self.grid[n[1] * self.w + n[0]]] * (1.41 if dx and dy else 1.0)
+                    i = n[1] * self.w + n[0]
+                    nd = d + (COST[self.grid[i]] * (5 if self.rock[i] else 1) + 2 * self.edge[i]) * (1.41 if dx and dy else 1.0)
                     if nd < dist.get(n, 1 << 30):
                         dist[n] = nd
                         heapq.heappush(q, (nd, n))
         self.routes[goal] = dist
         return dist
 
-    def waypoint(self, x, y, goal, ahead=5):
+    def waypoint(self, x, y, goal, ahead=5, smooth=True):
         """Where to steer for, on the way to goal: a few cells down the
         route from (x, y). None when the goal cannot be reached from here."""
         dist = self.distances(goal)
@@ -167,12 +236,18 @@ class Nav:
             if dist.get(best, 1 << 30) >= dist[c]:
                 break
             c = best
+        # The middle of the free cells round it: off a lane's edge.
+        pts = [self.centre((c[0] + dx, c[1] + dy)) for dx in (-1, 0, 1) for dy in (-1, 0, 1)
+               if 0 <= c[0] + dx < self.w and 0 <= c[1] + dy < self.h
+               and self.grid[(c[1] + dy) * self.w + c[0] + dx] == FREE]
+        if pts and smooth:
+            return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
         return self.centre(c)
 
     def route(self, x, y, goal, n=400):
         pts = [(x, y)]
         for _ in range(n):
-            w = self.waypoint(pts[-1][0], pts[-1][1], goal, 1)
+            w = self.waypoint(pts[-1][0], pts[-1][1], goal, 1, smooth=False)
             if w is None or w == pts[-1]:
                 break
             pts.append(w)

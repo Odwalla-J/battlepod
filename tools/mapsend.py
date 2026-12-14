@@ -110,9 +110,31 @@ def create(thing, cls, shape, x, y, z, heading, scale, extras):
         # c.c, d, e" fills them in that order.
         e = (extras + [0] * 6)[:6]
         f[0] = (0x0A, ">l", int(e[0]))
+        # It is a door (the constructor's two thin slabs across the way):
+        # +0x2E/+0x32 the seconds it waits, least and most, +0x3A its flags
+        # (bit 0: it starts open), +0x3E its place in its chain. Only the
+        # pod that owns it (the packet's +8: the console's, 0100, owned by
+        # none of them) runs its timer, and a door that starts shut stays a
+        # wall - the racers crashed into them. Every track's say "shut, 0 to
+        # 0 seconds": open as the race starts. So they start open.
         f += [(0x26, ">f", scale), (0x2A, ">f", heading), (0x36, ">l", int(e[1])),
               (0x2E, ">f", float(e[2])), (0x32, ">f", float(e[3])),
-              (0x3A, ">l", int(e[4])), (0x3E, ">l", int(e[5]))]
+              (0x3A, ">l", int(e[4]) | 1), (0x3E, ">l", int(e[5]))]
+        return packet(0xE4, 0x60, f)
+    elif cls == 4:
+        # A light (shape -2). 0x0213DE52 hands its constructor (0x0212C802)
+        # +0x22 type, +0x26 mask, +0x2A..+0x32 colour, +0x36 heading, +0x3A
+        # pitch, the place, +0x3E/+0x42 two ranges and +0x46/+0x4A two cone
+        # angles - the order 0x02115EDC builds the default lights in (type 0
+        # ambient, 1 sun; the tracks add 3 spot and 4 point). A line gives
+        # "flags, type, mask, r, g, b, -, pitch, range, range, cone, cone".
+        e = (extras + [0] * 12)[:12]
+        f = f[:-1] + [(0x22, ">l", int(e[1])), (0x26, ">l", int(e[2])),
+                      (0x2A, ">f", e[3]), (0x2E, ">f", e[4]), (0x32, ">f", e[5]),
+                      (0x36, ">f", heading + e[6]), (0x3A, ">f", e[7]),
+                      (0x3E, ">f", e[8]), (0x42, ">f", e[9]),
+                      (0x46, ">f", e[10]), (0x4A, ">f", e[11])]
+        f[0] = (0x0A, ">l", int(e[0]))
         return packet(0xE4, 0x60, f)
     elif cls == TERRAIN_A:
         f += [(0x26, ">f", scale), (0x2A, ">f", heading)]

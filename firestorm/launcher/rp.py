@@ -192,7 +192,7 @@ class RP(bt3.BT3):
         # out, the places taken then (zones passed, then distance).
         argv += ["--pod-args", "--set-at 0213BA74 021FD602=00000013"]
         env = dict(os.environ, VWE_GAME_FILES=gf, BATTLEPOD_INI=self.ini_path(), PYTHONUNBUFFERED="1",
-                   HUB_OBJTYPE="12", HUB_Z_DROP="1", MAP_EXTRA="14,15",
+                   HUB_OBJTYPE="12", HUB_Z_DROP="1", MAP_EXTRA="4,14,15",
                    HUB_MISSION="R1_Red_Planet_1", HUB_MISSION_THING="9")
         for k in ("HUB_STEERTEST", "HUB_PKTLOG", "HUB_GAME_HUNDREDTHS", "HUB_EXIT_MISSION", "HUB_TEARDOWN"):
             env.pop(k, None)

@@ -42,6 +42,10 @@ struct raster {
 	int world_light;
 	const struct ras_spot *spot;
 	int nspot;
+	/* The sun, toward it, when the pod's list gave one (has_sun) - else
+	 * RAS_LIGHT. */
+	int has_sun;
+	float sun[3];
 };
 
 /* A spotlight, the pod's type 5 record: a Mech's searchlight. Full within
@@ -166,7 +170,8 @@ static void ras_shade_lit(uint8_t *out, float r, float g, float b, const float *
 	int i;
 
 	if (kind != 0) {
-		float d = nrm[0] * RAS_LIGHT[0] + nrm[1] * RAS_LIGHT[1] + nrm[2] * RAS_LIGHT[2];
+		const float *L = f && f->has_sun ? f->sun : RAS_LIGHT;
+		float d = nrm[0] * L[0] + nrm[1] * L[1] + nrm[2] * L[2];
 		if (d < 0) d = 0;
 		if (amb <= 0.0f || amb > 1.0f) amb = 0.35f;
 		/* Buildings say 0.1, which leaves their shaded sides black - a
