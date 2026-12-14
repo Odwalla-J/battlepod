@@ -59,6 +59,18 @@ RANKS = [
     ("General", "GEN", 90000),
 ]
 BT3_GAME = "BattleTech 3.0"     # bt3.py's battles: their "game"
+RP_GAME = "Red Planet"          # rp.py's races
+
+
+def of_game(m, game):
+    """Whether a match is one of a leaderboard's game: "bt3", "rp", or
+    anything else for Firestorm's (its own lines name no other game)."""
+    g = m.get("game")
+    if game == "bt3":
+        return g == BT3_GAME
+    if game == "rp":
+        return g == RP_GAME
+    return g not in (BT3_GAME, RP_GAME)
 MATCH_XP = 250
 WIN_XP = 500
 VETERAN = 4             # the rank (Sergeant) from which a pilot counts as a veteran
@@ -251,7 +263,7 @@ class Careers:
             c["career_matches"] += 1
             if since and m["time"][:10] < since:
                 continue
-            if game and (m.get("game") == BT3_GAME) != (game == "bt3"):
+            if game and not of_game(m, game):
                 continue
             c["matches"] += 1
             c["wins"] += 1 if won else 0
@@ -284,7 +296,7 @@ class Careers:
         return res
 
     def recent(self, n=25, game=None):
-        ms = [m for m in self.matches() if not game or (m.get("game") == BT3_GAME) == (game == "bt3")]
+        ms = [m for m in self.matches() if not game or of_game(m, game)]
         return sorted(ms, key=lambda m: m["time"], reverse=True)[:n]
 
     def ranks_ini(self, roster):

@@ -1208,22 +1208,24 @@ class Launcher:
                 "ranks": career.rank_table(), "since": since or "", "game": game or ""}
 
     def bt3_report(self):
-        """A finished 3.0 battle into the careers, once (career.add ignores it again)."""
-        try:
-            lines = self.bt3.career_entries() if self.bt3.available else []
-        except (OSError, ValueError):
-            lines = []
-        if not lines or getattr(self, "_bt3_reported", None) == lines[0]["match"]:
-            return
-        try:
-            for e in lines:
-                if self.role() == "pod":
-                    self.remote("/pod/career", e)
-                else:
-                    self.careers.add(e, self.my_pod(), self.pilots.roster())
-            self._bt3_reported = lines[0]["match"]
-        except ValueError:
-            pass
+        """A finished 3.0 battle or Red Planet race into the careers, once
+        each (career.add ignores it again)."""
+        for key, game in (("bt3", self.bt3), ("rp", getattr(self, "rp", None))):
+            try:
+                lines = game.career_entries() if game and game.available else []
+            except (OSError, ValueError):
+                lines = []
+            if not lines or getattr(self, "_reported_" + key, None) == lines[0]["match"]:
+                continue
+            try:
+                for e in lines:
+                    if self.role() == "pod":
+                        self.remote("/pod/career", e)
+                    else:
+                        self.careers.add(e, self.my_pod(), self.pilots.roster())
+                setattr(self, "_reported_" + key, lines[0]["match"])
+            except ValueError:
+                pass
 
     def pod_records(self):
         """Where this pod's MW4 writes its match records (c:\\mw4files, as the shim has it)."""
@@ -3188,7 +3190,7 @@ def make_handler(app):
                 game = (q.get("game") or [""])[0]
                 try:
                     return self.send(200, app.career_view(since if re.match(r"^\d{4}-\d\d-\d\d$", since) else None,
-                                                          game if game in ("fs", "bt3") else None))
+                                                          game if game in ("fs", "bt3", "rp") else None))
                 except ValueError as e:
                     return self.send(200, {"error": str(e)})
             # The game's own fonts and pictures, from the game folder - never
@@ -3409,7 +3411,7 @@ def make_pod_handler(app):
                 q = urllib.parse.parse_qs(query)
                 since, game = (q.get("since") or [""])[0], (q.get("game") or [""])[0]
                 return self.send(200, app.career_view(since if re.match(r"^\d{4}-\d\d-\d\d$", since) else None,
-                                                      game if game in ("fs", "bt3") else None))
+                                                      game if game in ("fs", "bt3", "rp") else None))
             if path == "/pod/ranks":
                 return self.send(200, {"ini": app.careers.ranks_ini(p.roster())})
             if path != "/pod/roster":
