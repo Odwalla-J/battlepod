@@ -167,10 +167,12 @@ class Hub:
         self.zone_r = []
         self.doors = []         # (x, y, heading): class 14, rpnav.py
         self.nav = None
+        self.ahead = 4
         if os.environ.get("HUB_OBJTYPE") == "12":
             try:
                 import rpnav
                 self.nav = rpnav.Nav(self.gf, self.args.scenario)
+                self.ahead = max(2, int(80.0 / rpnav.CELL))     # (look 80 m down the route)
             except Exception as e:     # (the racers drive straight at the zones)
                 print("hub: no route map for the CPU racers: %s" % e, flush=True)
             for line in open(scen, "rb").read().decode("mac-roman", "replace").replace(chr(13), chr(10)).split(chr(10)):
@@ -186,6 +188,13 @@ class Hub:
                         self.doors.append((float(f[2]), float(f[3]), float(f[5])))
                     except ValueError:
                         pass
+        if self.nav:
+            # Every zone's routes now, while the pods boot - a second or two
+            # each, which mid-race would stall the relay.
+            t = time.time()
+            for z in self.zones:
+                self.nav.distances(z)
+            print("hub: routes to %d zones planned in %.1f s" % (len(self.zones), time.time() - t), flush=True)
         for i, pod in enumerate(self.pods):
             pod.zone = i
         self.bounds = console_view.world_bounds(self.map_objects)
@@ -353,7 +362,9 @@ class Hub:
         for pod in self.pods:
             # A person elsewhere leaves when they choose - unless the
             # battle is the centre's (--end-remote): then their cockpits end too.
-            if not pod.remote or self.args.end_remote:
+            # A timed race that has finished ends theirs too: there is no
+            # more race to stay for.
+            if not pod.remote or self.args.end_remote or getattr(self, "ended_at", 0):
                 self.send(pod, b"Q", b"")
         for pod in self.pods:
             if pod.proc:
@@ -427,6 +438,18 @@ class Hub:
             if by and by != src.node and time.time() - at < 15:
                 self.kills.append((time.time() - self.t0, src.node, by))
             src.down = True
+        if (op == 0xD4 and os.environ.get("HUB_OBJTYPE") == "12" and len(packet) >= 0x14
+                and getattr(self, "race_from", 0) and time.time() - self.race_from > 3.0
+                and not getattr(self, "ended_at", 0)):
+            # A racer wrecked (0x0214F610): it at +0x08, who did it at +0x0C
+            # (0 for a wall). Counted for the standings and the careers.
+            victim, killer = struct.unpack_from(">ll", packet, 0x08)
+            vp = next((q for q in self.pods if q.node == victim), None)
+            kp = next((q for q in self.pods if q.node == killer), None)
+            if vp:
+                vp.wrecks = getattr(vp, "wrecks", 0) + 1
+            if kp and kp is not vp:
+                kp.wrecked = getattr(kp, "wrecked", 0) + 1
         if (op == 0xD4 and os.environ.get("HUB_OBJTYPE") == "12" and src and not src.down
                 and time.time() - src.started > self.args.settle):
             # A racer out of the race - off the track, wrecked - is parked at
@@ -566,7 +589,7 @@ class Hub:
                 pod.trail_at = now
             # Down the route to it (rpnav.py: the track's sections), not
             # through the walls between.
-            wx, wy = (self.nav.waypoint(me.x, me.y, (zx, zy), 4) if self.nav else None) or (zx, zy)
+            wx, wy = (self.nav.waypoint(me.x, me.y, (zx, zy), self.ahead) if self.nav else None) or (zx, zy)
             # A door ahead (its leaves leave the middle fifty metres): line
             # up on the gap well before it, and ease off until lined up.
             door_slow = False
@@ -784,7 +807,7 @@ class Hub:
                 continue
             x, y = n.centre(c)
             goal = self.zones[pod.zone % len(self.zones)]
-            w = self.nav.waypoint(x, y, goal, 4)
+            w = self.nav.waypoint(x, y, goal, self.ahead)
             if not w:
                 continue
             return x, y, math.degrees(math.atan2(w[0] - x, -(w[1] - y))) % 360.0
@@ -835,6 +858,9 @@ class Hub:
             m = self.mechs.get(pod.node)
             kills = sum(1 for _, thing, shooter in credited if shooter == pod.node)
             deaths = sum(1 for _, thing, shooter in self.kills if thing == pod.node and shooter == 0)
+            if os.environ.get("HUB_OBJTYPE") == "12":
+                # A racer's: racers it wrecked, and its own wrecks (D4).
+                kills, deaths = getattr(pod, "wrecked", 0), getattr(pod, "wrecks", 0)
             pods.append({"node": pod.node, "human": pod.human, "remote": pod.remote, "name": pod.name,
                          "vehicle": pod.vehicle,
                          "x": m.x if m else None, "y": m.y if m else None,

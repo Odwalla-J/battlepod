@@ -25,6 +25,7 @@ stops the pod's boot.
 import os
 import re
 import subprocess
+import time
 import sys
 
 import bt3
@@ -189,7 +190,8 @@ class RP(bt3.BT3):
         # 15), the Director (thing 9, made class 19 as the 0xED handler
         # reads it) running R1_Red_Planet_1, and - with a time limit - the
         # game time in the welcome and the Director's rp1Exit when it runs
-        # out, the places taken then (zones passed, then distance).
+        # out, the places taken then (the game's score, as its HUD places
+        # racers; zones passed, then distance, break a tie).
         argv += ["--pod-args", "--set-at 0213BA74 021FD602=00000013"]
         env = dict(os.environ, VWE_GAME_FILES=gf, BATTLEPOD_INI=self.ini_path(), PYTHONUNBUFFERED="1",
                    HUB_OBJTYPE="12", HUB_Z_DROP="1", MAP_EXTRA="4,14,15",
@@ -238,7 +240,10 @@ class RP(bt3.BT3):
             self.joined.kill()
         os.makedirs(self.logs(), exist_ok=True)
         argv = [os.path.join(self.home[1], "cockpit.exe"), os.path.join(gf, "Full_Load_3_0")] + hub.POD_ARGS + [
-            "--net", "%s:%d" % (host, HUB_PORT), "--net-node", str(seat), "--live-pod"]
+            "--net", "%s:%d" % (host, HUB_PORT), "--net-node", str(seat), "--live-pod",
+            # (thing 9 a Director, as the race's own pods have it: the
+            # script the race runs is sent to it)
+            "--set-at", "0213BA74", "021FD602=00000013"]
         env = dict(os.environ, BATTLEPOD_INI=self.ini_path())
         log = open(os.path.join(self.logs(), "join.log"), "w")
         self.joined = subprocess.Popen(argv, cwd=self.home[0], env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -247,9 +252,31 @@ class RP(bt3.BT3):
         return "Joining the race on %s in seat %d: the cockpit opens, and the racer appears once that PC's race has started." % (host, seat)
 
     def career_entries(self):
-        # A race is placed by the pods' own standings, which the centre does
-        # not read yet: no career lines rather than wrong ones.
-        return []
+        """A finished race (a time limit run out: the places frozen at the
+        finish) as a career line for each person in it. Score is the game's
+        own (its HUD's: 1000 to begin, less 500 a wreck, 500 a racer
+        wrecked); place is the race's. A race stopped early has none."""
+        b = self.battle()
+        if not b or not b.get("finished") or not b.get("id") or not b.get("places"):
+            return []
+        pods = b.get("pods") or []
+        gf = self.game_files()
+        names = {v["id"]: v["name"] for v in self.vehicles(gf)} if self.is_game_files(gf) else {}
+        track = re.sub(r"([a-z'])([A-Z])", r" ", b.get("scenario") or "")
+        out = []
+        for me in pods:
+            if not me.get("human") or (me.get("remote") and not me.get("joined")):
+                continue
+            out.append({"match": b["id"], "time": b.get("started") or time.strftime("%Y-%m-%d %H:%M"),
+                        "mission": track, "shown": track + " - Red Planet", "game": GAME,
+                        "name": me["name"], "mech": names.get(me["vehicle"], "Racer %s" % me["vehicle"]),
+                        "score": int(me.get("score") or 0), "kills": int(me.get("kills") or 0),
+                        "deaths": int(me.get("deaths") or 0),
+                        "place": me.get("place") or len(pods), "of": len(pods),
+                        "players": [{"name": p["name"], "mech": names.get(p["vehicle"], ""),
+                                     "score": int(p.get("score") or 0), "kills": int(p.get("kills") or 0),
+                                     "deaths": int(p.get("deaths") or 0)} for p in pods]})
+        return out
 
     def view(self):
         v = super().view()

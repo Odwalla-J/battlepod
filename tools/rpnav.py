@@ -29,13 +29,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import model  # noqa: E402
 
-CELL = 20.0
-PAD = 10.0                      # a racer's half-width, and a little
+CELL = 10.0
+PAD = 7.0                       # a racer's half-width, and a little
 FREE, WALL, OPEN = 0, 1, 2
 COST = {FREE: 1, OPEN: 12}        # a cell's cost: a section's floor, ground between (only where it must)
 SECTION = 60.0                  # a piece this wide both ways is a floor to ride on
 TALL = 20.0                     # a smaller piece this tall is in the way
 LOW = 8.0                       # ... or this tall, on the ground (a racer hits a 10 m block)
+GAP = int(120.0 / CELL) + 1        # track within this many cells both sides: a gap, not rock
 BACKDROP = 500.0                # wider than this is scenery round the track, not floor
 
 
@@ -109,8 +110,16 @@ class Nav:
                     leaves, by0, by1 = ((-250.0, -22.5), (29.0, 250.0)), y, y + 15
                 for lx0, lx1 in leaves:
                     self.wall_box(x + lx0 - 4, x + lx1 + 4, by0 - 4, by1 + 4)
-        for x, y, _ in self.drops:     # (a start line is always open)
+        # A start line is always open, and what the racers stand on there
+        # (a raised pad - they drop in at its height) is no wall: 30 m round
+        # each place on it.
+        r = int(30.0 / CELL)
+        for x, y, _ in self.drops:
             c = self.cell(x, y)
+            for dy in range(-r, r + 1):
+                for dx in range(-r, r + 1):
+                    if 0 <= c[0] + dx < self.w and 0 <= c[1] + dy < self.h and                             self.grid[(c[1] + dy) * self.w + c[0] + dx] == WALL:
+                        self.grid[(c[1] + dy) * self.w + c[0] + dx] = FREE
             if 0 <= c[0] < self.w and 0 <= c[1] < self.h:
                 self.grid[c[1] * self.w + c[0]] = FREE
         # A cell by a wall or the section's edge costs more: a route keeps
@@ -121,7 +130,7 @@ class Nav:
                 if self.grid[cy * self.w + cx] != FREE:
                     continue
                 # (3: by it; 1: a cell further in)
-                for r, v in ((2, 1), (1, 3)):
+                for r, v in ((round(40 / CELL), 1), (round(20 / CELL), 3)):
                     for dx in range(-r, r + 1):
                         for dy in range(-r, r + 1):
                             nx, ny = cx + dx, cy + dy
@@ -138,8 +147,8 @@ class Nav:
             for cx in range(self.w):
                 if self.grid[cy * self.w + cx] != OPEN:
                     continue
-                along_y = any(track(cx, cy - k) for k in range(1, 7)) and any(track(cx, cy + k) for k in range(1, 7))
-                along_x = any(track(cx - k, cy) for k in range(1, 7)) and any(track(cx + k, cy) for k in range(1, 7))
+                along_y = any(track(cx, cy - k) for k in range(1, GAP)) and any(track(cx, cy + k) for k in range(1, GAP))
+                along_x = any(track(cx - k, cy) for k in range(1, GAP)) and any(track(cx + k, cy) for k in range(1, GAP))
                 if not (along_y or along_x):
                     self.rock[cy * self.w + cx] = 1
         self.routes = {}
@@ -187,7 +196,7 @@ class Nav:
     def free(self, c):
         return 0 <= c[0] < self.w and 0 <= c[1] < self.h and self.grid[c[1] * self.w + c[0]] != WALL
 
-    def nearest_free(self, c, reach=12):
+    def nearest_free(self, c, reach=int(240 / CELL)):
         if self.free(c):
             return c
         for r in range(1, reach):
@@ -227,7 +236,7 @@ class Nav:
         """Where to steer for, on the way to goal: a few cells down the
         route from (x, y). None when the goal cannot be reached from here."""
         dist = self.distances(goal)
-        c = self.nearest_free(self.cell(x, y), 4)
+        c = self.nearest_free(self.cell(x, y), int(80 / CELL))
         if c is None or c not in dist:
             return None
         for _ in range(ahead):
@@ -244,7 +253,7 @@ class Nav:
             return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
         return self.centre(c)
 
-    def route(self, x, y, goal, n=400):
+    def route(self, x, y, goal, n=int(8000 / CELL)):
         pts = [(x, y)]
         for _ in range(n):
             w = self.waypoint(pts[-1][0], pts[-1][1], goal, 1, smooth=False)
