@@ -232,6 +232,28 @@ class RP(bt3.BT3):
                 str(n) for n in range(2, 2 + remote))
         return msg
 
+    def stop(self):
+        """Stop the race - its cockpit first, so the hub finishes it as it
+        stands (places, the careers) and closes the pods itself; then
+        whatever is left, forced, as 3.0's stop does."""
+        hub_running = self.proc is not None and self.proc.poll() is None
+        if hub_running:
+            ps = ("Get-CimInstance Win32_Process -Filter \"Name='cockpit.exe'\" | Where-Object { "
+                  "$_.CommandLine -match '--net 127[.]' } | Select-Object -ExpandProperty ProcessId")
+            try:
+                out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                                     timeout=15, creationflags=0x08000000).stdout.split()
+            except (OSError, subprocess.TimeoutExpired):
+                out = []
+            if out:
+                subprocess.run(["taskkill", "/F"] + sum([["/PID", q] for q in out], []),
+                               capture_output=True, creationflags=0x08000000)
+                try:
+                    self.proc.wait(20)
+                except subprocess.TimeoutExpired:
+                    pass
+        super().stop()
+
     def join(self, body):
         if not self.available:
             raise ValueError("Red Planet is not with this launcher")
