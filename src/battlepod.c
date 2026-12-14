@@ -1634,6 +1634,54 @@ static const struct pod_frame *world_fill(const struct pod_frame *fr, float reac
 	for (i = 0; i < fr->n; i++)
 		if (fr->obj[i].entity < 1024) listed[fr->obj[i].entity] = 1;
 	aug = *fr;
+	/* The racers too (class 12, slots 1 to 15): the pod drops one from
+	 * the list as near as 11 m - a racer vanished in front of you. Each
+	 * one's last listed record (its model, its variables, its turn), put
+	 * where the table has it now (+0x26..+0x2E, as a piece's) and turned
+	 * by how its way has turned since: the table's way of keeping its
+	 * heading is not a float, so the way is read from its moves. Not one
+	 * never listed - your own, which is not in your view. */
+	{
+		static __typeof__(aug.obj[0]) last[16];
+		static int have[16], seen[16];
+		static float ref[16][2], yaw[16], yaw_at[16];
+		for (k = 1; k < 16; k++) {
+			uint32_t t = WORLD_TABLE + (uint32_t)k * WORLD_SLOT;
+			float x, y, z, dx, dz, c, sn, dl;
+			int j, r;
+			if (mem32(t + 2) != 12) { have[k] = seen[k] = 0; continue; }
+			x = as_float(mem32(t + 0x26)); y = as_float(mem32(t + 0x2A)); z = as_float(mem32(t + 0x2E));
+			dx = x - ref[k][0]; dz = -y - ref[k][1];
+			if (!seen[k] || dx * dx + dz * dz > 400.0f) {	/* (a jump: a restart) */
+				ref[k][0] = x; ref[k][1] = -y; seen[k] = 1;
+			} else if (dx * dx + dz * dz > 1.0f) {
+				yaw[k] = atan2f(dx, dz); ref[k][0] = x; ref[k][1] = -y;
+			}
+			if (listed[k]) {
+				for (i = 0; i < fr->n; i++)
+					if (fr->obj[i].entity == (uint32_t)k) { last[k] = fr->obj[i]; have[k] = 1; yaw_at[k] = yaw[k]; }
+				continue;
+			}
+			if (!have[k] || aug.n >= FRAME_OBJS) continue;
+			if (!(sqrtf((x - ex) * (x - ex) + (z - ey) * (z - ey) + (-y - ez) * (-y - ez)) < reach)) continue;
+			if ((x - ex) * (x - ex) + (-y - ez) * (-y - ez) < 36.0f) continue;
+			j = aug.n++;
+			if (getenv("BATTLEPOD_FILLLOG")) {	/* (which racers it put back, how far) */
+				static unsigned told;
+				if (++told % 60 == 1)
+					printf("fill: racer %d at %.0f m (%u so far)\n", k,
+					       sqrtf((x - ex) * (x - ex) + (z - ey) * (z - ey) + (-y - ez) * (-y - ez)), told);
+			}
+			aug.obj[j] = last[k];
+			aug.obj[j].at[0] = x; aug.obj[j].at[1] = z; aug.obj[j].at[2] = -y;
+			dl = yaw[k] - yaw_at[k]; c = cosf(dl); sn = sinf(dl);
+			for (r = 0; r < 3; r++) {
+				float vx = aug.obj[j].rot[r * 3], vz = aug.obj[j].rot[r * 3 + 2];
+				aug.obj[j].rot[r * 3] = vx * c + vz * sn;
+				aug.obj[j].rot[r * 3 + 2] = vz * c - vx * sn;
+			}
+		}
+	}
 	for (k = 1; k < 1000 && aug.n < FRAME_OBJS; k++) {
 		uint32_t t = WORLD_TABLE + (uint32_t)k * WORLD_SLOT;
 		float x, y, z, d, h, sc, c, sn;
