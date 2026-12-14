@@ -5402,7 +5402,9 @@ int main(int argc, char **argv)
 	}
 
 #ifdef BATTLEPOD_SDL
-	if (g_live) { live_hold(step); live_close(); }
+	/* (Told to quit by the hub - the race over - the cockpit closes; the
+	 * hold is for a run that ran out on its own, to look at.) */
+	if (g_live) { if (!g_net_quit) live_hold(step); live_close(); }
 #endif
 	if (g_rec) rec_close();
 	printf("\nstopped after %llu instructions: %s\n", (unsigned long long)step, stop);
