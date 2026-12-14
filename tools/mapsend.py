@@ -88,10 +88,7 @@ def reset_world():
 
 def create(thing, cls, shape, x, y, z, heading, scale, extras):
     extras = list(extras)
-    # (MAP_GLOBAL: flag 0x4000 on a class 3 piece - its creation, 0x0213DD54,
-    # then leaves it out of the map's grid (0x0215B496). Research.)
-    glob = 0x4000 if (cls == TERRAIN_A and os.environ.get("MAP_GLOBAL")) else 0
-    f = [(0x0A, ">l", (int(extras[-1]) if extras else 0) | glob),
+    f = [(0x0A, ">l", int(extras[-1]) if extras else 0),
          (0x0E, ">l", cls), (0x12, ">l", thing),
          (0x16, ">f", x), (0x1A, ">f", y), (0x1E, ">f", z),
          (0x22, ">l", shape)]

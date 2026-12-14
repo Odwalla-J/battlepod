@@ -1209,13 +1209,6 @@ def main(argv):
     # Red Planet's own view unless told: the console's 50 to 450 (its
     # Game_Setup) - the haze that hides what the pod stops drawing, lists
     # that fit, Mars light. 3.0 keeps 500.
-    # Red Planet's scenery outside the map's region tree (mapsend MAP_GLOBAL:
-    # flag 0x4000): drawn by distance, inside the haze, rather than when its
-    # region is judged in view - the pieces that popped in 50 to 400 m ahead
-    # (a block, a bar, pillars on Racers Run) no longer do. Collisions are
-    # the same: a racer driven at a wall stops where it stopped before.
-    if os.environ.get("HUB_OBJTYPE") == "12" and "MAP_GLOBAL" not in os.environ:
-        os.environ["MAP_GLOBAL"] = "1"
     if args.range is None:
         args.range = 450 if os.environ.get("HUB_OBJTYPE") == "12" else 500
         if os.environ.get("HUB_OBJTYPE") == "12" and args.range_near < 0:
