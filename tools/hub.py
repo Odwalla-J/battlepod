@@ -957,7 +957,10 @@ class Hub:
         welcome goes again."""
         # (People's racers: "all" for the CPU's too - which then wreck at
         # the same place again and again.)
-        mode = os.environ.get("HUB_RESTART_FOLLOW", "")
+        # (Red Planet's default: people's; "0" none.)
+        mode = os.environ.get("HUB_RESTART_FOLLOW", "1" if os.environ.get("HUB_OBJTYPE") == "12" else "")
+        if mode == "0":
+            mode = ""
         if not mode or not pod.addr or not getattr(pod, "drop", None) or (not pod.human and mode != "all"):
             return
         if now - getattr(pod, "restart_at", 0) < 4.0:
@@ -1168,7 +1171,7 @@ def main(argv):
     ap.add_argument("--seconds", type=float, default=0)
     ap.add_argument("--range-near", type=int, default=-1,
                     help="the welcome's +0x44, the haze's start (default: --range); Red Planet's console: 50")
-    ap.add_argument("--range", type=int, default=500,
+    ap.add_argument("--range", type=int, default=None,
                     help="visibility range sent in 0xE5, each half")
     ap.add_argument("--settle", type=float, default=12.0,
                     help="seconds before a CPU pilot touches the controls")
@@ -1203,6 +1206,13 @@ def main(argv):
     ap.add_argument("--pod-args", default="",
                     help="more options for every pod, e.g. peeks for a report")
     args = ap.parse_args(argv[1:])
+    # Red Planet's own view unless told: the console's 50 to 450 (its
+    # Game_Setup) - the haze that hides what the pod stops drawing, lists
+    # that fit, Mars light. 3.0 keeps 500.
+    if args.range is None:
+        args.range = 450 if os.environ.get("HUB_OBJTYPE") == "12" else 500
+        if os.environ.get("HUB_OBJTYPE") == "12" and args.range_near < 0:
+            args.range_near = 50
     args.vehicles = [int(v) for v in args.vehicles.split(",")]
     while len(args.vehicles) < args.bots + args.remote + 1:
         args.vehicles.append(0)
