@@ -1614,7 +1614,7 @@ static int g_world_fill;	/* [view] world: draw the pod's placed scenery itself (
  * of the track in view - late, now and then, 50 to 450 m ahead: pop-in.
  * Every piece it placed is in its thing table (0x021F99AC, 0x6B4 a slot):
  * class 3 at +0x02, its model +0x52, its place +0x26..+0x2E, its scale
- * +0x5E, its heading +0x62 - the list's own transform is (x, z, -y) turned
+ * +0x5E (drawn at 1, below), its heading +0x62 - the list's own transform is (x, z, -y) turned
  * by the heading (read from the two side by side). So a frame gets every
  * class 3 piece within the haze that the pod left out, drawn as if listed;
  * what lies behind a wall the depth buffer still hides. */
@@ -1640,19 +1640,23 @@ static const struct pod_frame *world_fill(const struct pod_frame *fr, float reac
 		int j;
 		if (listed[k] || mem32(t + 2) != 3) continue;
 		x = as_float(mem32(t + 0x26)); y = as_float(mem32(t + 0x2A)); z = as_float(mem32(t + 0x2E));
+		/* (Drawn at scale 1, as a listed piece is: the list carries a
+		 * scale, word 21, but the three pieces not at 1 - model 16, a roof
+		 * slab, at 10 and 36 - would roof whole tracks at the walls' tops,
+		 * through which Choices' own ramps rise.) */
+		sc = 1.0f;
 		d = sqrtf((x - ex) * (x - ex) + (z - ey) * (z - ey) + (-y - ez) * (-y - ez));
 		if (!(d < reach)) continue;
 		/* (not behind the eye: a section reaches 100 m from its middle) */
 		if ((x - ex) * fr->cam[6] + (z - ey) * fr->cam[7] + (-y - ez) * fr->cam[8] < -110.0f) continue;
 		h = as_float(mem32(t + 0x62)) * 0.017453293f;
-		sc = as_float(mem32(t + 0x5E));
 		c = cosf(h); sn = sinf(h);
 		j = aug.n++;
 		memset(&aug.obj[j], 0, sizeof aug.obj[j]);
 		aug.obj[j].entity = (uint32_t)k;
 		aug.obj[j].model = mem32(t + 0x52);
 		aug.obj[j].pose = -1;
-		aug.obj[j].scale = sc > 0.01f && sc < 100.0f ? sc : 1.0f;
+		aug.obj[j].scale = sc;
 		aug.obj[j].rot[0] = c;   aug.obj[j].rot[1] = 0; aug.obj[j].rot[2] = -sn;
 		aug.obj[j].rot[3] = 0;   aug.obj[j].rot[4] = 1; aug.obj[j].rot[5] = 0;
 		aug.obj[j].rot[6] = sn;  aug.obj[j].rot[7] = 0; aug.obj[j].rot[8] = c;
