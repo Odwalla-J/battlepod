@@ -170,6 +170,7 @@ class Hub:
         self.door_state = {}    # thing -> (open 0..1, opening +1/-1, when): its owner's DC
         self.nav = None
         self.ahead = 4
+        self.learned = set()    # cells made wall where racers stuck (learn_block)
         if os.environ.get("HUB_OBJTYPE") == "12":
             try:
                 import rpnav
@@ -668,6 +669,7 @@ class Hub:
                 # Hard over, the other way from last time, for longer.
                 pod.unstick_until, pod.slow_since = now + 2.5, 0
                 pod.unstick_dir = -getattr(pod, "unstick_dir", -1)
+                self.learn_block(me)
             # A2 turns the heading up, A1 down (as the Mechs below; seen
             # in a step log: A2 held, the heading grew 50 a second); 0x80
             # is a spin.
@@ -909,6 +911,36 @@ class Hub:
             (0x22, "8s", pod.name.encode("ascii", "replace")[:8]),
             (0x4A, ">h", pod.vehicle), (0x4E, ">h", pod.paint),
             (0x50, ">f", facing)]), pod.node)
+
+    def learn_block(self, me):
+        """A CPU racer stuck where the map says it can go: something there
+        the map does not know (a thing hung in an arch, a lip). The place
+        12 m ahead of it is made wall and every route planned again, in the
+        background - so no racer is sent into it again. Not near a start
+        line or a door; forty at most a race."""
+        if not self.nav or os.environ.get("HUB_NOLEARN") or len(self.learned) >= 40:
+            return
+        h = math.radians(me.heading)
+        x, y = me.x + math.sin(h) * 12.0, me.y - math.cos(h) * 12.0
+        if any(math.hypot(x - d[1], y - d[2]) < 60.0 for d in (getattr(q, "drop", None) for q in self.pods) if d):
+            return
+        if any(math.hypot(x - d[0], y - d[1]) < 60.0 for d in self.doors):
+            return
+        c = self.nav.cell(x, y)
+        if c in self.learned:
+            return
+        self.learned.add(c)
+        self.nav.block(x, y)
+        print("hub: learned a block at %.0f,%.0f (%d)" % (x, y, len(self.learned)), flush=True)
+        if not getattr(self, "replanning", False):
+            import threading
+            def again():
+                try:
+                    self.nav.replan()
+                finally:
+                    self.replanning = False
+            self.replanning = True
+            threading.Thread(target=again, daemon=True).start()
 
     def welcome_for(self, pod, restart):
         """This pod's welcome, its restart point (heading, x, y, z) at

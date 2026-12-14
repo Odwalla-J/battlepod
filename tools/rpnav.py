@@ -266,6 +266,26 @@ class Nav:
         """Every free cell's distance in cells to the goal, cached a goal."""
         if goal in self.routes:
             return self.routes[goal]
+        dist = self.plan(goal)
+        self.routes[goal] = dist
+        return dist
+
+    def replan(self):
+        """Every goal planned again (after a wall was learned), then put in
+        place at once: a reader meanwhile has the old plans, never none."""
+        self.routes = {goal: self.plan(goal) for goal in list(self.routes)}
+
+    def block(self, x, y, r=1):
+        """A place learned to be in the way (a racer stuck there): wall, r
+        cells round it."""
+        c = self.cell(x, y)
+        for dx in range(-r, r + 1):
+            for dy in range(-r, r + 1):
+                n = (c[0] + dx, c[1] + dy)
+                if 0 <= n[0] < self.w and 0 <= n[1] < self.h:
+                    self.grid[n[1] * self.w + n[0]] = WALL
+
+    def plan(self, goal):
         g = self.nearest_free(self.cell(*goal))
         dist = {}
         if g:
@@ -284,7 +304,6 @@ class Nav:
                     if nd < dist.get(n, 1 << 30):
                         dist[n] = nd
                         heapq.heappush(q, (nd, n))
-        self.routes[goal] = dist
         return dist
 
     def waypoint(self, x, y, goal, ahead=5, smooth=True):
