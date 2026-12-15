@@ -14,6 +14,18 @@ All notable changes to this project are documented here. The format follows
   Race writes an egg file (the pods' own mission format) and runs the game
   with it, in a window or full screen. The controls card edits and learns
   the rp4 shim's bindings (rp4shim.ini). `launcher/rp4.py`, `web/rp4.js`.
+- **Red Planet 4: the pod's screens**, as the Firestorm shim shows them
+  (`rp4/src/displays.h`). The rp4 shim gives the game two monitors that are
+  not there - the radar's 640x480 and the MFD card's 1280x480 - so it draws
+  its gauges, reads each frame back at Present, and shows the five MFDs
+  (each head's red, green and blue channels, `[mfd] tiles`), the radar
+  (`[radar] rotate`) and the 128x32 plasma sign (L4PLASMA on COM2; Red
+  Planet 4 sends whole bitmap rows, `1B 50`, passed to an rp2040-plasma
+  sign as rectangles) in windows of their own. Clicking a soft key presses
+  its board button (the mode keys under MFD 3, the presets above the
+  radar); `[stream] enable` serves the MFDs on port 9110 for the bridge.
+  The main view renders at the desktop's size. The launcher's Red Planet 4
+  page has a Pod screens switch (on by default).
 - **rp4 shim** (`rp4/`): a dinput8.dll that answers the pod's Remote I/O
   board for rpl4opt.exe from the keyboard and USB controllers - the only
   controls its racer takes.

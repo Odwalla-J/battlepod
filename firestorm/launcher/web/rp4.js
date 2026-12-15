@@ -34,6 +34,8 @@ function renderRp4() {
   $("#rp4-time").value = s["race.time"] || "day";
   $("#rp4-minutes").value = s["race.minutes"] || "0";
   $("#rp4-windowed").checked = s["race.windowed"] !== "0";
+  $("#rp4-screens").checked = s["race.screens"] !== "0";
+  $("#rp4-windowed").disabled = $("#rp4-screens").checked;
   if (document.activeElement !== $("#rp4-pods")) $("#rp4-pods").value = s["race.pods"] || "";
   $("#rp4-pod").checked = !!R4.pod;
   $("#rp4-netlog").textContent = (R4.net_log || []).join("\n");
@@ -56,6 +58,7 @@ for (const [id, key, ev] of [["rp4-vehicle", "race.vehicle", "change"], ["rp4-co
   $("#" + id).addEventListener(ev, e => setRp4({ [key]: e.target.value }));
 }
 $("#rp4-windowed").addEventListener("change", e => setRp4({ "race.windowed": e.target.checked ? "1" : "0" }));
+$("#rp4-screens").addEventListener("change", e => { setRp4({ "race.screens": e.target.checked ? "1" : "0" }); $("#rp4-windowed").disabled = e.target.checked; });
 $("#rp4-pods").addEventListener("change", e => setRp4({ "race.pods": e.target.value }));
 $("#rp4-pod").addEventListener("change", async e => {
   const r = await api("/api/rp4/pod", { on: e.target.checked ? "1" : "0" });

@@ -37,6 +37,9 @@ BADGES = ["None", "Celtic", "Desert", "Giraffe", "Hawaii", "Korean", "Lightning"
 
 RACE = [("map", "wise"), ("vehicle", "speck"), ("pilot", "Pilot"), ("color", "Blue"),
         ("badge", "Celtic"), ("time", "day"), ("minutes", "0"), ("windowed", "1"),
+        # the pod's other screens - the five MFDs, the radar, the plasma
+        # sign - in windows of their own, as the Firestorm shim shows them
+        ("screens", "1"),
         # a network race: the other pods' addresses, comma separated, and
         # whether this PC answers a console (rpl4opt -net 1501, restarted)
         ("pods", ""), ("pod", "0")]
@@ -197,14 +200,9 @@ class RP4:
         s = self.settings()
         with open(self.path("launcher.egg"), "w", encoding="latin-1", newline="") as f:
             f.write(self.egg(s))
-        # The racer takes only the pod's board, which the shim answers.
-        with open(self.path("environ.ini"), "w", encoding="latin-1", newline="") as f:
-            f.write("L4CONTROLS=RIO\r\nDPLARG=1\r\nL4DPLCFG=RPDPL.INI\r\nTARGETFPS=%s\r\n"
-                    % (s.get("race.fps") or "120"))
+        self.write_environ(s)
         self.prefer_fast_gpu()
-        argv = [self.path("rpl4opt.exe"), "-egg", "launcher.egg"]
-        if s["race.windowed"] != "0":
-            argv.append("-windowed")
+        argv = [self.path("rpl4opt.exe"), "-egg", "launcher.egg"] + self.window_args(s)
         self.proc = subprocess.Popen(argv, cwd=self.home)
         self.started = time.time()
         # A time limit is the launcher's: an egg race runs until it is
@@ -240,8 +238,29 @@ class RP4:
         self.net_log = (self.net_log + [time.strftime("%H:%M:%S ") + line])[-60:]
 
     def write_environ(self, s):
+        """The game's environment, and the shim's screens. The racer takes
+        only the pod's board, which the shim answers. With the pod's screens
+        the game is started full screen - it gives the gauges monitors only
+        then - and the shim makes every screen a window: two monitors that
+        are not there (the radar's 640x480, the MFD card's 1280x480) whose
+        frames it draws in the MFD and radar windows, and the plasma sign
+        on COM2. L4GAUGE turns the gauges on (the game draws none without it)."""
+        screens = s.get("race.screens", "1") != "0"
         with open(self.path("environ.ini"), "w", encoding="latin-1", newline="") as f:
-            f.write("L4CONTROLS=RIO\r\nDPLARG=1\r\nL4DPLCFG=RPDPL.INI\r\nTARGETFPS=120\r\n")
+            f.write("L4CONTROLS=RIO\r\nDPLARG=1\r\nL4DPLCFG=RPDPL.INI\r\nTARGETFPS=%s\r\n%s"
+                    % (s.get("race.fps") or "120", "L4GAUGE=640x480x16\r\nL4PLASMA=COM2\r\n" if screens else ""))
+        shim = _ini(self.path("rp4shim.ini"))
+        if not shim.has_section("displays"):
+            shim.add_section("displays")
+        want = "2" if screens else "0"
+        if not shim.has_option("displays", "virtual") or shim.get("displays", "virtual") != want:
+            shim.set("displays", "virtual", want)
+            _write(shim, self.path("rp4shim.ini"))
+
+    def window_args(self, s):
+        if s.get("race.screens", "1") != "0":
+            return []
+        return ["-windowed"] if s["race.windowed"] != "0" else []
 
     def pod_start(self):
         """This PC as a pod: the game waits on port 1501 for a console's egg,
@@ -255,9 +274,7 @@ class RP4:
                 s = self.settings()
                 self.write_environ(s)
                 self.prefer_fast_gpu()
-                argv = [self.path("rpl4opt.exe"), "-net", "1501"]
-                if s["race.windowed"] != "0":
-                    argv.append("-windowed")
+                argv = [self.path("rpl4opt.exe"), "-net", "1501"] + self.window_args(s)
                 self.pod_proc = subprocess.Popen(argv, cwd=self.home)
                 self.net_say("pod: waiting for a console's race")
                 self.pod_proc.wait()

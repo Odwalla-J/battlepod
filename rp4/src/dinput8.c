@@ -577,7 +577,19 @@ static DWORD WINAPI rio_main(LPVOID p)
 			if (g_inv[a]) u = 1000 - u;
 			v[a] = A_LO[a] + u * (A_HI[a] - A_LO[a]) / 1000;
 		}
-		rio_analog(v);
+		/* Only on a change, or every 500 ms (the game resets a board silent
+		 * for 2.8 s): it reads the line into a buffer of its own, which a
+		 * report every 10 ms filled while it loaded the gauge screens -
+		 * "RX Buffer Full @ 2!", and it stopped. */
+		{
+			static int sent[A_N] = { -99999 };
+			static DWORD sent_at;
+			if (memcmp(sent, v, sizeof sent) || now - sent_at >= 500) {
+				rio_analog(v);
+				memcpy(sent, v, sizeof sent);
+				sent_at = now;
+			}
+		}
 		if (cfg_int("rio", "trace", 0)) mapper_trace();
 		{	/* (what the board says, when it changes) */
 			static int was[A_N] = { -9999 };
@@ -610,6 +622,8 @@ typedef BOOL (WINAPI *HCT_t)(HANDLE, LPCOMMTIMEOUTS);
 typedef BOOL (WINAPI *TCC_t)(HANDLE, char);
 typedef BOOL (WINAPI *CH_t)(HANDLE);
 static CFA_t o_CreateFileA; static RF_t o_ReadFile; static WF_t o_WriteFile;
+static void plasma_feed(const uint8_t *b, DWORD n);
+static void plasma_open(void);
 static GOR_t o_GetOverlappedResult; static WCE_t o_WaitCommEvent;
 static HDW_t o_SetCommMask, o_PurgeComm, o_EscapeCommFunction;
 static HDCB_t o_SetCommState; static HCT_t o_SetCommTimeouts; static TCC_t o_TransmitCommChar;
@@ -640,7 +654,8 @@ static HANDLE WINAPI i_CreateFileA(LPCSTR f, DWORD acc, DWORD sh, LPSECURITY_ATT
 		return g_rio_h;
 	}
 	if (!g_sink_h) g_sink_h = CreateEventA(NULL, TRUE, FALSE, NULL);
-	say("the game opened %s: a port with nothing on it (the plasma sign?)", f);
+	plasma_open();
+	say("the game opened %s: the plasma sign (L4PLASMA); the virtual sign answers", f);
 	return g_sink_h;
 }
 
@@ -666,6 +681,16 @@ static BOOL WINAPI i_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOV
 {
 	if (!OURS(h)) return o_WriteFile(h, buf, n, put, ov);
 	if (!SINK(h)) rio_from_game(buf, n);
+	else {
+		plasma_feed(buf, n);
+		if (cfg_int("plasma", "trace", 0)) {
+		char hex[3 * 48 + 1];
+		DWORD i;
+		int k = 0;
+		for (i = 0; i < n && i < 48; i++) k += sprintf(hex + k, " %02X", ((const uint8_t *)buf)[i]);
+		say("[plasma] %lu:%s", (unsigned long)n, hex);
+		}
+	}
 	if (put) *put = n;
 	if (ov) { ov->Internal = 0; ov->InternalHigh = n; SetEvent(ov->hEvent); }
 	return TRUE;
@@ -738,17 +763,79 @@ static BOOL WINAPI i_CloseHandle(HANDLE h)
 	return TRUE;
 }
 
+#include "displays.h"
+
 /* ------------------------------------------------ frame timing
  *
  * [view] fps=1: the game's frames, counted at IDirect3DDevice9::Present
  * (vtable slot 17, reached through IDirect3D9::CreateDevice, slot 16), and
  * every 5 s the rate and the longest gap between two frames. */
+#define VMON_BASE 0x7E570000u
+static UINT g_real_adapters;
+static int g_vmons, g_vw = 640, g_vh = 480;
+static int g_vsz[8][2];			/* each virtual monitor's size: [displays] sizes */
+#define VW(k) (g_vsz[k][0] ? g_vsz[k][0] : g_vw)
+#define VH(k) (g_vsz[k][1] ? g_vsz[k][1] : g_vh)
+#define VAD(a) ((a) >= g_real_adapters && (a) < g_real_adapters + (UINT)g_vmons)
+#define REAL(a) (VAD(a) ? 0 : (a))
 typedef void *(WINAPI *D3DC9_t)(UINT);
 typedef HRESULT (WINAPI *CDEV_t)(void *, UINT, int, HWND, DWORD, void *, void **);
 typedef HRESULT (WINAPI *PRES_t)(void *, const RECT *, const RECT *, HWND, const void *);
 static D3DC9_t o_Direct3DCreate9;
+static int cfg_fps;
+typedef HRESULT (WINAPI *CASC_t)(void *, void *, void **);
+static CASC_t o_CreateAdditionalSwapChain;
+static void pp_say(const char *what, const void *pp)
+{
+	const DWORD *p = (const DWORD *)pp;
+	if (p) say("%s: %lux%lu format %lu, window %08lX, windowed %lu, swap %lu", what,
+		   (unsigned long)p[0], (unsigned long)p[1], (unsigned long)p[2], (unsigned long)p[7],
+		   (unsigned long)p[8], (unsigned long)p[6]);
+}
+static HRESULT WINAPI i_CreateAdditionalSwapChain(void *dev, void *pp, void **sc)
+{
+	pp_say("Direct3D 9 additional swap chain", pp);
+	return o_CreateAdditionalSwapChain(dev, pp, sc);
+}
 static CDEV_t o_CreateDevice;
 static PRES_t o_Present;
+
+/* The devices on the virtual monitors, and what each one is: the radar's
+ * 640x480, the MFD card's 1280x480. */
+#define VDEV_MAX 4
+static struct vdev { void *dev; int mfd; void *sys; struct dev d; } g_vdev[VDEV_MAX];
+typedef ULONG (WINAPI *REL_t)(void *);
+typedef HRESULT (WINAPI *GBB_t)(void *, UINT, UINT, int, void **);
+typedef HRESULT (WINAPI *GRTD_t)(void *, void *, void *);
+typedef HRESULT (WINAPI *COPS_t)(void *, UINT, UINT, int, int, void **, void *);
+typedef HRESULT (WINAPI *LR_t)(void *, void *, const RECT *, DWORD);
+typedef HRESULT (WINAPI *UR_t)(void *);
+#define VT(o, i) ((*(void ***)(o))[i])
+
+/* A virtual monitor's frame, read back: its back buffer to system memory
+ * (GetRenderTargetData), then to 32-bit pixels - X8R8G8B8, as the game's
+ * devices are. */
+static void vdev_capture(struct vdev *v)
+{
+	void *bb = NULL;
+	struct { int pitch; void *bits; } lr;
+	DWORD y;
+
+	if (((GBB_t)VT(v->dev, 18))(v->dev, 0, 0, 0, &bb) != 0 || !bb) return;
+	if (!v->sys && ((COPS_t)VT(v->dev, 36))(v->dev, v->d.w, v->d.h, 22, 2, &v->sys, NULL) != 0) v->sys = NULL;
+	if (v->sys && ((GRTD_t)VT(v->dev, 32))(v->dev, bb, v->sys) == 0 &&
+	    ((LR_t)VT(v->sys, 13))(v->sys, &lr, NULL, 0x10 /* READONLY */) == 0) {
+		if (!v->d.rgb) v->d.rgb = malloc((size_t)v->d.w * v->d.h * 4);
+		if (v->d.rgb)
+			for (y = 0; y < v->d.h; y++)
+				memcpy(v->d.rgb + y * v->d.w, (uint8_t *)lr.bits + (size_t)y * lr.pitch, v->d.w * 4);
+		((UR_t)VT(v->sys, 14))(v->sys);
+	}
+	((REL_t)VT(bb, 2))(bb);
+	if (!v->d.rgb) return;
+	if (v->mfd) { mfd_present(&v->d); stream_offer(&v->d); }
+	else radar_present(&v->d);
+}
 
 static HRESULT WINAPI i_Present(void *dev, const RECT *a, const RECT *b, HWND w, const void *r)
 {
@@ -756,7 +843,17 @@ static HRESULT WINAPI i_Present(void *dev, const RECT *a, const RECT *b, HWND w,
 	static unsigned n;
 	static double worst;
 	LARGE_INTEGER now;
-	HRESULT hr = o_Present(dev, a, b, w, r);
+	HRESULT hr;
+	int i;
+
+	for (i = 0; i < VDEV_MAX; i++)
+		if (g_vdev[i].dev == dev) {
+			vdev_capture(&g_vdev[i]);
+			return o_Present(dev, a, b, w, r);
+		}
+	hr = o_Present(dev, a, b, w, r);
+	plasma_draw();
+	if (!cfg_fps) return hr;
 
 	QueryPerformanceCounter(&now);
 	if (!f.QuadPart) { QueryPerformanceFrequency(&f); since = last = now; return hr; }
@@ -785,9 +882,32 @@ static void vt_patch(void *obj, int slot, void *hook, void **orig)
 	VirtualProtect(&vt[slot], sizeof(void *), old, &old);
 }
 
+static DWORD q_window(const void *pp) { return ((const DWORD *)pp)[7]; }
 static HRESULT WINAPI i_CreateDevice(void *d3d, UINT ad, int type, HWND w, DWORD fl, void *pp, void **dev)
 {
 	HRESULT hr = -1;
+	UINT asked = ad;
+	if (VAD(ad)) ad = 0;
+	if (pp && cfg_int("displays", "windowed", 1)) {	/* (every screen a window of the desktop) */
+		DWORD *q = (DWORD *)pp;
+		if (!q[8]) {
+			q[8] = 1; q[12] = 0; q[2] = 0;
+			say("Direct3D 9: adapter %u's full screen made a window", asked);
+			/* The main view at the desktop's size rather than the
+			 * 800x600 it asked for ([displays] main_size = 0 keeps it). */
+			if (!VAD(asked) && cfg_int("displays", "main_size", 1)) {
+				q[0] = GetSystemMetrics(SM_CXSCREEN);
+				q[1] = GetSystemMetrics(SM_CYSCREEN);
+			}
+		}
+	}
+	pp_say(asked == ad ? "  asked" : "  asked (virtual adapter)", pp);
+	{
+		char t[128] = "";
+		RECT r = { 0 };
+		if (w) { GetWindowTextA(w, t, sizeof t); GetWindowRect(w, &r); }
+		say("  for adapter %u: window %p '%s' at %ld,%ld %ldx%ld", asked, (void *)w, t, r.left, r.top, r.right - r.left, r.bottom - r.top);
+	}
 	/* The game asks for software vertex processing (0x20): every vertex
 	 * transformed on the CPU, a 2012 pod's choice. [view] hwvp=1 (the
 	 * default) asks the card (0x40), and falls back if it will not. */
@@ -799,16 +919,121 @@ static HRESULT WINAPI i_CreateDevice(void *d3d, UINT ad, int type, HWND w, DWORD
 	if (hr != 0) hr = o_CreateDevice(d3d, ad, type, w, fl, pp, dev);
 	if (hr == 0 && dev && *dev) {
 		DWORD interval = pp ? *(DWORD *)((BYTE *)pp + 52) : 0;	/* PresentationInterval */
-		say("Direct3D 9 device: behaviour %08lX, present interval %08lX", (unsigned long)fl, (unsigned long)interval);
-		if (cfg_int("view", "fps", 0)) vt_patch(*dev, 17, (void *)i_Present, (void **)&o_Present);
+		say("Direct3D 9 device on adapter %u: behaviour %08lX, present interval %08lX", ad, (unsigned long)fl, (unsigned long)interval);
+		pp_say("  its back buffer", pp);
+		vt_patch(*dev, 13, (void *)i_CreateAdditionalSwapChain, (void **)&o_CreateAdditionalSwapChain);
+		cfg_fps = cfg_int("view", "fps", 0);
+		if (VAD(asked) && pp) {		/* a pod screen: its frames to our windows */
+			int k;
+			for (k = 0; k < VDEV_MAX && g_vdev[k].dev; k++)
+				;
+			if (k < VDEV_MAX) {
+				const DWORD *q = (const DWORD *)pp;
+				g_vdev[k].dev = *dev;
+				g_vdev[k].d.w = q[0]; g_vdev[k].d.h = q[1];
+				g_vdev[k].mfd = q[0] >= 1000;
+				say("  -> the %s (%lux%lu)", g_vdev[k].mfd ? "MFDs" : "radar", (unsigned long)q[0], (unsigned long)q[1]);
+			}
+			{	/* the game's own window for it is not shown: ours are */
+				HWND gw = (HWND)(ULONG_PTR)q_window(pp);
+				if (gw) ShowWindow(gw, SW_HIDE);
+			}
+		}
+		vt_patch(*dev, 17, (void *)i_Present, (void **)&o_Present);
 	}
 	return hr;
+}
+
+/* ---- [displays] virtual=N: the pod's other screens, as monitors that are
+ * not there. The game gives its gauges (the secondary screen, the MFDs) a
+ * monitor each only when it is not windowed and has three or more
+ * (0x466AB0), from IDirect3D9's adapters (GetAdapterCount, GetAdapterMonitor)
+ * and GetMonitorInfoW. Adapters past the real ones are these: each answered
+ * as the real first adapter, its monitor a made-up one to the right of the
+ * desktop, [displays] w x h (640 x 480). */
+typedef UINT (WINAPI *GAC_t)(void *);
+typedef HRESULT (WINAPI *GAI_t)(void *, UINT, DWORD, void *);
+typedef UINT (WINAPI *GAMC_t)(void *, UINT, int);
+typedef HRESULT (WINAPI *EAM_t)(void *, UINT, int, UINT, void *);
+typedef HRESULT (WINAPI *GADM_t)(void *, UINT, void *);
+typedef HRESULT (WINAPI *CDT_t)(void *, UINT, int, int, int, BOOL);
+typedef HRESULT (WINAPI *CDF_t)(void *, UINT, int, int, DWORD, int, int);
+typedef HRESULT (WINAPI *CDMS_t)(void *, UINT, int, int, BOOL, int, DWORD *);
+typedef HRESULT (WINAPI *CDSM_t)(void *, UINT, int, int, int, int);
+typedef HRESULT (WINAPI *CDFC_t)(void *, UINT, int, int, int);
+typedef HRESULT (WINAPI *GDC_t)(void *, UINT, int, void *);
+typedef HMONITOR (WINAPI *GAMo_t)(void *, UINT);
+static GAC_t o_GetAdapterCount; static GAI_t o_GetAdapterIdentifier; static GAMC_t o_GetAdapterModeCount;
+static EAM_t o_EnumAdapterModes; static GADM_t o_GetAdapterDisplayMode; static CDT_t o_CheckDeviceType;
+static CDF_t o_CheckDeviceFormat; static CDMS_t o_CheckDeviceMultiSampleType; static CDSM_t o_CheckDepthStencilMatch;
+static CDFC_t o_CheckDeviceFormatConversion; static GDC_t o_GetDeviceCaps; static GAMo_t o_GetAdapterMonitor;
+static UINT WINAPI i_GetAdapterCount(void *d) { g_real_adapters = o_GetAdapterCount(d); return g_real_adapters + g_vmons; }
+static HRESULT WINAPI i_GetAdapterIdentifier(void *d, UINT a, DWORD f, void *id) { return o_GetAdapterIdentifier(d, REAL(a), f, id); }
+static UINT WINAPI i_GetAdapterModeCount(void *d, UINT a, int fmt) { return VAD(a) ? 1 : o_GetAdapterModeCount(d, a, fmt); }
+static HRESULT WINAPI i_EnumAdapterModes(void *d, UINT a, int fmt, UINT m, void *mode)
+{
+	if (!VAD(a)) return o_EnumAdapterModes(d, a, fmt, m, mode);
+	((UINT *)mode)[0] = VW(a - g_real_adapters); ((UINT *)mode)[1] = VH(a - g_real_adapters); ((UINT *)mode)[2] = 60; ((UINT *)mode)[3] = fmt;
+	return 0;
+}
+static HRESULT WINAPI i_GetAdapterDisplayMode(void *d, UINT a, void *mode)
+{
+	HRESULT hr = o_GetAdapterDisplayMode(d, REAL(a), mode);
+	if (VAD(a) && hr == 0) { ((UINT *)mode)[0] = VW(a - g_real_adapters); ((UINT *)mode)[1] = VH(a - g_real_adapters); }
+	return hr;
+}
+static HRESULT WINAPI i_CheckDeviceType(void *d, UINT a, int t, int f1, int f2, BOOL w) { return o_CheckDeviceType(d, REAL(a), t, f1, f2, w); }
+static HRESULT WINAPI i_CheckDeviceFormat(void *d, UINT a, int t, int f, DWORD u, int r, int c) { return o_CheckDeviceFormat(d, REAL(a), t, f, u, r, c); }
+static HRESULT WINAPI i_CheckDeviceMultiSampleType(void *d, UINT a, int t, int f, BOOL w, int m, DWORD *q) { return o_CheckDeviceMultiSampleType(d, REAL(a), t, f, w, m, q); }
+static HRESULT WINAPI i_CheckDepthStencilMatch(void *d, UINT a, int t, int f1, int f2, int f3) { return o_CheckDepthStencilMatch(d, REAL(a), t, f1, f2, f3); }
+static HRESULT WINAPI i_CheckDeviceFormatConversion(void *d, UINT a, int t, int f1, int f2) { return o_CheckDeviceFormatConversion(d, REAL(a), t, f1, f2); }
+static HRESULT WINAPI i_GetDeviceCaps(void *d, UINT a, int t, void *caps)
+{
+	HRESULT hr = o_GetDeviceCaps(d, REAL(a), t, caps);
+	if (hr == 0 && VAD(a)) { ((UINT *)caps)[0x4C / 4] = a; ((UINT *)caps)[0x48 / 4] = a; ((UINT *)caps)[0x44 / 4] = 0; }
+	return hr;
+}
+static HMONITOR WINAPI i_GetAdapterMonitor(void *d, UINT a)
+{
+	return VAD(a) ? (HMONITOR)(ULONG_PTR)(VMON_BASE + (a - g_real_adapters)) : o_GetAdapterMonitor(d, a);
+}
+
+typedef BOOL (WINAPI *GMIW_t)(HMONITOR, LPMONITORINFO);
+static GMIW_t o_GetMonitorInfoW;
+static BOOL WINAPI i_GetMonitorInfoW(HMONITOR m, LPMONITORINFO mi)
+{
+	ULONG_PTR k = (ULONG_PTR)m - VMON_BASE;
+	if (k < (ULONG_PTR)g_vmons && mi) {
+		int x = GetSystemMetrics(SM_CXSCREEN), j;
+		for (j = 0; j < (int)k; j++) x += VW(j);
+		SetRect(&mi->rcMonitor, x, 0, x + VW(k), VH(k));
+		mi->rcWork = mi->rcMonitor;
+		mi->dwFlags = 0;
+		if (mi->cbSize >= sizeof(MONITORINFOEXW)) swprintf(((MONITORINFOEXW *)mi)->szDevice, 32, L"\\\\.\\RP4VIRTUAL%d", (int)k + 1);
+		return TRUE;
+	}
+	return o_GetMonitorInfoW(m, mi);
 }
 
 static void *WINAPI i_Direct3DCreate9(UINT v)
 {
 	void *d3d = o_Direct3DCreate9(v);
 	if (d3d) vt_patch(d3d, 16, (void *)i_CreateDevice, (void **)&o_CreateDevice);
+	if (d3d && g_vmons) {
+		vt_patch(d3d, 4, (void *)i_GetAdapterCount, (void **)&o_GetAdapterCount);
+		vt_patch(d3d, 5, (void *)i_GetAdapterIdentifier, (void **)&o_GetAdapterIdentifier);
+		vt_patch(d3d, 6, (void *)i_GetAdapterModeCount, (void **)&o_GetAdapterModeCount);
+		vt_patch(d3d, 7, (void *)i_EnumAdapterModes, (void **)&o_EnumAdapterModes);
+		vt_patch(d3d, 8, (void *)i_GetAdapterDisplayMode, (void **)&o_GetAdapterDisplayMode);
+		vt_patch(d3d, 9, (void *)i_CheckDeviceType, (void **)&o_CheckDeviceType);
+		vt_patch(d3d, 10, (void *)i_CheckDeviceFormat, (void **)&o_CheckDeviceFormat);
+		vt_patch(d3d, 11, (void *)i_CheckDeviceMultiSampleType, (void **)&o_CheckDeviceMultiSampleType);
+		vt_patch(d3d, 12, (void *)i_CheckDepthStencilMatch, (void **)&o_CheckDepthStencilMatch);
+		vt_patch(d3d, 13, (void *)i_CheckDeviceFormatConversion, (void **)&o_CheckDeviceFormatConversion);
+		vt_patch(d3d, 14, (void *)i_GetDeviceCaps, (void **)&o_GetDeviceCaps);
+		vt_patch(d3d, 15, (void *)i_GetAdapterMonitor, (void **)&o_GetAdapterMonitor);
+		g_real_adapters = o_GetAdapterCount(d3d);
+	}
 	return d3d;
 }
 
@@ -864,7 +1089,17 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 		 * turns - 28 to 57 frames a second, the stutter. [view] timer=0
 		 * leaves it. */
 		if (cfg_int("view", "timer", 1)) timeBeginPeriod(1);
-		if (cfg_int("view", "fps", 0) || cfg_int("view", "hwvp", 1))
+		g_vmons = cfg_int("displays", "virtual", 0);
+		g_vw = cfg_int("displays", "w", 640); g_vh = cfg_int("displays", "h", 480);
+		{	/* [displays] sizes = 640x480,1280x480: the radar's card, the MFDs' */
+			char b[128], *t;
+			int k = 0;
+			cfg_str("displays", "sizes", "640x480,1280x480", b, sizeof b);
+			for (t = strtok(b, ", "); t && k < 8; t = strtok(NULL, ", "), k++)
+				sscanf(t, "%dx%d", &g_vsz[k][0], &g_vsz[k][1]);
+		}
+		if (g_vmons) iat_hook("USER32.dll", "GetMonitorInfoW", (void *)i_GetMonitorInfoW, (void **)&o_GetMonitorInfoW);
+		if (cfg_int("view", "fps", 0) || cfg_int("view", "hwvp", 1) || g_vmons)
 			iat_hook("d3d9.dll", "Direct3DCreate9", (void *)i_Direct3DCreate9, (void **)&o_Direct3DCreate9);
 	}
 	return TRUE;

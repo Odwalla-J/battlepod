@@ -12,8 +12,8 @@ export TEMP   := $(TMPDIR)
 
 all: $(BUILD)/dinput8.dll
 
-$(BUILD)/dinput8.dll: src/dinput8.c src/dinput8.def | $(BUILD)/tmp
-	$(CC) $(CFLAGS) -shared -static-libgcc -o $@ src/dinput8.c src/dinput8.def -lwinmm -luser32 -ladvapi32
+$(BUILD)/dinput8.dll: src/dinput8.c src/displays.h src/dinput8.def ../firestorm/src/mfdstream.c | $(BUILD)/tmp
+	$(CC) $(CFLAGS) -shared -static-libgcc -o $@ src/dinput8.c ../firestorm/src/mfdstream.c src/dinput8.def -lwinmm -luser32 -ladvapi32 -lgdi32 -lws2_32
 
 $(BUILD)/tmp:
 	mkdir -p $(BUILD)/tmp
