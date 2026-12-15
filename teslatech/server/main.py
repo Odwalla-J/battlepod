@@ -89,10 +89,27 @@ class Server:
         out = [{"id": "firestorm", "name": "BattleTech: Firestorm & Ultimate", "bay": True}]
         names = {g["id"]: g["name"] for g in GAMES}
         for gid in OWN_GARAGES:
-            out.append({"id": gid, "name": names[gid], "fields": [
+            g = {"id": gid, "name": names[gid], "fields": [
                 {"key": f["key"], "label": f["label"], "options": [list(o[:3]) for o in f["options"]],
-                 "default": f["default"]} for f in self.schema(gid)]})
+                 "default": f["default"]} for f in self.schema(gid)]}
+            models = self.models_of(gid)
+            if models:
+                g["models"] = models
+            out.append(g)
         return {"games": out}
+
+    def models_of(self, gid):
+        """The game's own 3D models, if tools/podgltf.py has put them in the Mech Bay's models folder
+        (models/<game>/index.json): for each vehicle the setup offers, the model and its colour table, and
+        which of the setup's fields make the paint."""
+        try:
+            with open(os.path.join(self.bay.models, gid, "index.json"), encoding="utf-8") as fh:
+                idx = json.load(fh)
+        except (OSError, ValueError, AttributeError):
+            return None
+        return {"scheme": idx.get("scheme") or [], "vehicles": {
+            k: {"name": v.get("name", ""), "glb": "models/%s/%s" % (gid, v["glb"]),
+                "colours": "models/%s/%s" % (gid, v["colours"])} for k, v in idx.get("vehicles", {}).items()}}
 
     def clean_ride(self, gid, ride):
         if ride is None:

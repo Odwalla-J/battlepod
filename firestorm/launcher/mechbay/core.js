@@ -294,5 +294,36 @@ export function createViewer(canvas, note) {
     for (const mat of skins) paintSkin(mat, img);
   }
 
-  return { resize, show, paint };
+  // ---- a pod game's model (tools\podgltf.py: BattleTech 3.0's 'Mechs, Red Planet's racers): its materials
+  // are named m<slot>, and a scheme {m<slot>: "#rrggbb"} - the game's own colours for a paint - repaints them
+  async function showGlb(url, scheme) {
+    const key = "glb:" + url;
+    if (modelFor !== key || !model) {
+      if (model) { turn.remove(model); model = null; }
+      modelFor = key; skins = []; decals = []; cat = null;
+      note(null);
+      const gltf = await loader.loadAsync(url).catch(() => null);
+      if (modelFor !== key) return;
+      if (!gltf) { note("No 3D model of this one yet"); return; }
+      model = gltf.scene;
+      const box = new THREE.Box3().setFromObject(model);
+      let r = 0;
+      model.traverse((o) => {
+        if (!o.isMesh) return;
+        o.material.userData.lit = o.material.emissive && o.material.emissive.getHex() !== 0;
+        const p = o.geometry.attributes.position;
+        for (let k = 0; k < p.count; k++) r = Math.max(r, Math.hypot(p.getX(k), p.getZ(k)));
+      });
+      frame({ h: Math.max(box.max.y - box.min.y, r * 0.9), r });
+      turn.add(model);
+    }
+    if (scheme) model.traverse((o) => {
+      if (!o.isMesh || !scheme[o.material.name]) return;
+      o.material.color.set(scheme[o.material.name]);
+      if (o.material.userData.lit) o.material.emissive.set(scheme[o.material.name]);
+    });
+  }
+  function clear() { if (model) turn.remove(model); model = null; modelFor = ""; note(null); }
+
+  return { resize, show, paint, showGlb, clear };
 }

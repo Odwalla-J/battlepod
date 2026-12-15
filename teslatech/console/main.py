@@ -640,11 +640,14 @@ class Console:
                 d = os.path.join(os.path.dirname(conf.ROOT), "FirestormPlay", "game", "profiles", "mechbay", "models")
         return d
 
+    # The game's own model shown for it when [models] names none (tools/podgltf.py's, in models\<game>\).
+    DEFAULT_MODELS = {"bt3": "bt3/madcat", "redplanet": "redplanet/racer05"}
+
     def models(self):
         out = {}
         d = self.models_dir()
         for g in GAMES:
-            name = self.s.get("models", g["id"])
+            name = self.s.get("models", g["id"]) or self.DEFAULT_MODELS.get(g["id"], "")
             if name and os.path.isfile(os.path.join(d, name + ".glb")):
                 out[g["id"]] = "/models/%s.glb" % name
         return out
@@ -848,8 +851,11 @@ class Console:
                     r = con.match and con.match.get("runner")
                     return self.reply(200, r.map_data() if r and hasattr(r, "map_data") else {})
                 if p.startswith("/models/"):
-                    name = os.path.basename(p)
-                    return self.file(os.path.join(con.models_dir(), name))
+                    root = os.path.normpath(con.models_dir())
+                    full = os.path.normpath(os.path.join(root, *[x for x in p[8:].split("/") if x not in ("", ".", "..")]))
+                    if not full.startswith(root + os.sep):
+                        return self.reply(403, {"error": "no"})
+                    return self.file(full)
                 rel = "index.html" if p in ("/", "") else p.lstrip("/")
                 full = os.path.normpath(os.path.join(WEB, rel))
                 if not full.startswith(WEB):

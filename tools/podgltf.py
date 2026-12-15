@@ -1,0 +1,448 @@
+#!/usr/bin/env python3
+"""The pods' own 3D models as glTF, for the Mech Bay and the console.
+
+BattleTech 3.0's 'Mechs and Red Planet's racers come out of the cockpit's TI
+archive (`battletech_ti_res`, `red_planet_ti_res`), drawn the way the pod drew
+them: model.py's interpreter, but run the way the renderer runs a model -
+one path, the one its predicates choose for a thing's variables (src/mesh.h's
+mesh_eval, ported) - so a model's levels of detail and damaged states are not
+stacked in one picture, and its paint is the paint it was asked for.
+
+  * A BattleTech 3.0 'Mech is parts hung on a skeleton (render.py's Assembly,
+    which places them). Its paint scheme is variable 1, paint * 10 + trim
+    (teslatech/games/bt3.py): the geometry is the same for all of them, so
+    each chassis is one .glb with a material per slot, and beside it a .json
+    of each slot's colour for every scheme, for the viewer to paint it with.
+  * A Red Planet racer is one model (a few with sub-models). The ROM's racer
+    table (22 records of 400 bytes at 0x7ACCC in ROM3_0: the name, then the
+    body's model id) says which.
+
+The pod's space is left-handed (x right, y up, z into the screen, the front
+of a thing towards +z); glTF's is right-handed, so x is negated. Models stand
+on y = 0, centred on x and z, in the pod's units (metres).
+
+Each out dir gets an index.json for the Mech Bay: for every vehicle the game's
+setup offers (its option value), the model and its colour table, and which of
+the setup's fields make the scheme ("paint * 10 + accent" for BattleTech 3.0;
+Red Planet's racers take their colour from their seat, so none).
+
+usage:
+  podgltf.py bt3 <battletech_ti_res> <ROM3_0> <out dir>
+  podgltf.py rp <red_planet_ti_res> <ROM3_0> <out dir>
+  podgltf.py --selftest
+"""
+import json
+import math
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import model as M  # noqa: E402
+
+STREAM = M.STREAM
+VARMAX = 64
+DEPTH = 3
+
+BT3_CHASSIS = {451: "loki", 452: "madcat", 453: "vulture", 454: "thor", 455: "sunder", 456: "avatar"}
+BT3_PAINTS, BT3_TRIMS = 6, 8
+
+RP_TABLE, RP_STRIDE, RP_COUNT, ROM_BASE = 0x7ACCC, 0x190, 22, 0x020FFFE4
+
+FIXED = {0x040: 6, 0x060: 1, 0x080: 0, 0x0E0: 4, 0x100: 4, 0x120: 4, 0x180: 3, 0x1C0: 1, 0x1E0: 1,
+         0x200: 3, 0x220: 4, 0x280: 3, 0x2A0: 3, 0x2E0: 2, 0x300: 2, 0x340: 2, 0x380: 0, 0x3A0: 0,
+         0x3C0: 1, 0x3E0: 2, 0x400: 0, 0x440: 1, 0x500: 0, 0x520: 5, 0x540: 5}
+
+
+def f32(v):
+    return struct.unpack(">f", struct.pack(">I", v & 0xFFFFFFFF))[0]
+
+
+def words(data):
+    n = len(data) // 4
+    return list(struct.unpack(">%dI" % n, data[:n * 4]))
+
+
+def pred_len(op):
+    if op == 0x000:
+        return 0
+    if op in (0x020, 0x040, 0x060, 0x080, 0x0A0):
+        return 1
+    if 0x0C0 <= op <= 0x2E0 and op % 0x20 == 0:
+        return 0
+    return -1
+
+
+def pred_end(w, at):
+    """Where a predicate program ends, past its $000."""
+    for _ in range(64):
+        op = w[at]
+        at += 1
+        if op == 0x000:
+            return at
+        n = pred_len(op)
+        if n < 0:
+            raise M.Desync("predicate opcode $%03X" % op)
+        at += n
+    raise M.Desync("predicate did not terminate")
+
+
+def pred_eval(w, at, var, dist):
+    """The predicate, run: a postfix program on a small stack."""
+    st = []
+    for _ in range(64):
+        op = w[at]
+        at += 1
+        if op == 0x000:
+            break
+        if op in (0x020, 0x040, 0x060, 0x080, 0x0A0):
+            v = w[at]
+            at += 1
+            if op == 0x020:
+                x = var[v] if v < len(var) else 0
+                st.append(x - (1 << 32) if x & 0x80000000 else x)
+            elif op == 0x040:
+                st.append(v - (1 << 32) if v & 0x80000000 else v)
+            elif op == 0x060:
+                st.append(0)
+            else:
+                st.append(dist)
+            continue
+        if op == 0x0C0:             # a global the renderer keeps: blinking lights
+            st.append(0)
+            continue
+        if op == 0x2A0:
+            if not st:
+                return False
+            st[-1] = int(not st[-1])
+            continue
+        if len(st) < 2:
+            return False
+        b = st.pop()
+        a = st.pop()
+        st.append(a & b if op == 0x160 else int(a == b) if op == 0x200 else int(a > b) if op == 0x220
+                  else int(a < b) if op == 0x260 else 0)
+    return bool(st and st[-1])
+
+
+class Mesh(object):
+    def __init__(self):
+        self.vert = {}              # slot -> (x, y, z)
+        self.poly = []              # ([slots], material)
+        self.mat = {}               # index -> (kind, r, g, b)
+
+    def top(self):
+        return max(self.vert) + 1 if self.vert else 0
+
+    def mtop(self):
+        return max(self.mat) + 1 if self.mat else 0
+
+    def merge(self, part, at=(0.0, 0.0, 0.0)):
+        vb, mb = self.top(), self.mtop()
+        for k, (x, y, z) in part.vert.items():
+            self.vert[vb + k] = (x + at[0], y + at[1], z + at[2])
+        for k, v in part.mat.items():
+            self.mat[mb + k] = v
+        for vs, m in part.poly:
+            if all(v in part.vert for v in vs):
+                self.poly.append(([vb + v for v in vs], mb + m))
+
+
+def evaluate(data, var, lib=None, dist=0.0, depth=0):
+    """Run a model the way the renderer does (src/mesh.h mesh_eval_depth)."""
+    w = words(data)
+    n = len(w)
+    m = Mesh()
+    if n < STREAM:
+        return m
+    # Nodes: `$040 node parent slot dx dy dz` hangs a node off its parent;
+    # `$060 node` draws in that node's frame until `$080`. A racer's wheels
+    # and legs are one sub-model drawn at three nodes down each side this way.
+    # Here at the rest pose: a node's frame is its offset from the root.
+    node = {0: (0.0, 0.0, 0.0)}
+    frames, here = [], (0.0, 0.0, 0.0)
+
+    def put(slot, x, y, z):
+        m.vert[slot] = (x + here[0], y + here[1], z + here[2])
+
+    stack, at, guard = [], STREAM, 0
+    while at < n and guard < 200000:
+        guard += 1
+        op = w[at]
+        at += 1
+        if op == 0x000:
+            if not stack and not m.poly and at < n and w[at] == 0x4E0:
+                continue                    # a box model: its material, corners and faces follow
+            if not stack:
+                break
+            at = stack.pop()
+        elif op == 0x020:
+            stack.append(at + 1)
+            at = w[at] // 32
+        elif op == 0x2C0:
+            at = w[at] // 32
+        elif op in (0x320, 0x360):
+            end = pred_end(w, at)
+            take = pred_eval(w, at, var, dist)
+            if op == 0x360:
+                take = not take
+            at = w[end] // 32 if take else end + 1
+        elif op == 0x420:
+            end = pred_end(w, at)
+            if w[end] < VARMAX:
+                var[w[end]] = int(pred_eval(w, at, var, dist))
+            at = end + 1
+        elif op in (0x300, 0x340):
+            at += 2
+        elif op == 0x0A0:
+            put(w[at], f32(w[at + 1]), f32(w[at + 2]), f32(w[at + 3]))
+            at += 4
+        elif op == 0x0C0:
+            base, cnt = w[at], w[at + 1]
+            for k in range(cnt):
+                o = at + 2 + k * 3
+                put(base + k, f32(w[o]), f32(w[o + 1]), f32(w[o + 2]))
+            at += 2 + cnt * 3
+        elif op in (0x240, 0x260):
+            nv = w[at + 1]
+            if nv < 3 or nv > 64:
+                break
+            m.poly.append((w[at + 2:at + 2 + nv], w[at + 2 + nv]))
+            at += 3 + nv
+        elif op in (0x4C0, 0x4E0):
+            m.mat[w[at]] = (0 if op == 0x4C0 else 1, f32(w[at + 1]), f32(w[at + 2]), f32(w[at + 3]))
+            at += 5
+        elif op in (0x520, 0x540):
+            d, s0 = w[at], w[at + 3]
+            if s0 in m.mat:
+                m.mat[d] = m.mat[s0]            # seen close up: the near material
+            at += 5
+        elif op == 0x460:
+            rid = w[at + 2]
+            if lib and depth + 1 < DEPTH and rid in lib:
+                m.merge(evaluate(lib[rid], var, lib, dist, depth + 1), here)
+            at += 3
+        elif op == 0x040:
+            nd, par = w[at], w[at + 1]
+            p0 = node.get(par, (0.0, 0.0, 0.0))
+            node[nd] = (p0[0] + f32(w[at + 3]), p0[1] + f32(w[at + 4]), p0[2] + f32(w[at + 5]))
+            at += 6
+        elif op == 0x060:
+            frames.append(here)
+            here = node.get(w[at], here)
+            at += 1
+        elif op == 0x080:
+            here = frames.pop() if frames else (0.0, 0.0, 0.0)
+        elif op == 0x160:
+            at += 2 + 3 * w[at + 1]
+        elif op == 0x1A0:
+            at += 2 + 2 * w[at + 1]
+        elif op in (0x560, 0x580):
+            at += 3 + w[at + 2]
+        elif op == 0x480:
+            at += 4
+        elif op == 0x4A0:
+            pass
+        elif op in FIXED:
+            at += FIXED[op]
+        else:
+            break
+    return m
+
+
+def run(data, vars_, lib):
+    var = [0] * VARMAX
+    for k, v in vars_.items():
+        var[k] = v
+    return evaluate(data, var, lib)
+
+
+# ------------------------------------------------------------------ glTF
+
+def gltf(mesh, path, names=None):
+    """A binary glTF of a Mesh: a primitive per material, flat shaded."""
+    vs = mesh.vert
+    xs = [v[0] for v in vs.values()] or [0]
+    zs = [v[2] for v in vs.values()] or [0]
+    ys = [v[1] for v in vs.values()] or [0]
+    cx, cz, by = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2, min(ys)
+
+    def place(v):
+        x, y, z = vs[v]
+        return (-(x - cx), y - by, z - cz)      # (left-handed to right-handed: x negated)
+
+    groups = {}
+    for slots, mat in mesh.poly:
+        if mat not in mesh.mat or any(s not in vs for s in slots):
+            continue
+        groups.setdefault(mat, []).append(slots)
+
+    bin_ = bytearray()
+    views, accessors, prims, materials = [], [], [], []
+    for mat in sorted(groups):
+        pos, nor = [], []
+        for slots in groups[mat]:
+            p = [place(s) for s in slots]
+            for k in range(1, len(p) - 1):
+                a, b, c = p[0], p[k], p[k + 1]
+                u = [b[i] - a[i] for i in range(3)]
+                v = [c[i] - a[i] for i in range(3)]
+                nx, ny, nz = u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]
+                ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+                if ln < 1e-9:
+                    continue
+                for q in (a, b, c):
+                    pos.extend(q)
+                    nor.extend((nx / ln, ny / ln, nz / ln))
+        if not pos:
+            continue
+        cnt = len(pos) // 3
+        acc = []
+        for arr, with_box in ((pos, True), (nor, False)):
+            off = len(bin_)
+            bin_ += struct.pack("<%df" % len(arr), *arr)
+            views.append({"buffer": 0, "byteOffset": off, "byteLength": len(arr) * 4, "target": 34962})
+            a = {"bufferView": len(views) - 1, "componentType": 5126, "count": cnt, "type": "VEC3"}
+            if with_box:
+                a["min"] = [min(arr[i::3]) for i in range(3)]
+                a["max"] = [max(arr[i::3]) for i in range(3)]
+            accessors.append(a)
+            acc.append(len(accessors) - 1)
+        kind, r, g, b = mesh.mat[mat]
+        col = [max(0.0, min(1.0, c)) for c in (r, g, b)]
+        lin = [c ** 2.2 for c in col]               # glTF colours are linear
+        mt = {"name": (names or {}).get(mat, "m%d" % mat), "doubleSided": True,
+              "pbrMetallicRoughness": {"baseColorFactor": lin + [1.0], "metallicFactor": 0.15,
+                                       "roughnessFactor": 0.75},
+              "extras": {"slot": mat}}
+        if kind == 0:                               # emissive: lamps, markers
+            mt["emissiveFactor"] = lin
+        materials.append(mt)
+        prims.append({"attributes": {"POSITION": acc[0], "NORMAL": acc[1]}, "material": len(materials) - 1})
+    doc = {"asset": {"version": "2.0", "generator": "battlepod podgltf.py"},
+           "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0, "name": os.path.basename(path)}],
+           "meshes": [{"primitives": prims}], "materials": materials, "accessors": accessors,
+           "bufferViews": views, "buffers": [{"byteLength": len(bin_)}]}
+    js = json.dumps(doc, separators=(",", ":")).encode()
+    js += b" " * (-len(js) % 4)
+    bin_ += b"\0" * (-len(bin_) % 4)
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(bin_)))
+        fh.write(struct.pack("<II", len(js), 0x4E4F534A) + js)
+        fh.write(struct.pack("<II", len(bin_), 0x004E4942) + bytes(bin_))
+    return sum(len(g) for g in groups.values())
+
+
+def colour(c):
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(x * 255)))) for x in c[1:])
+
+
+# ------------------------------------------------------------------ the games
+
+def bt3_mech(blob, lib, skel, scheme):
+    import render as R
+    a = R.Assembly(blob, lib, skel)
+    out = Mesh()
+    for _node, rid, at in a.parts:
+        out.merge(run(lib[rid], {1: scheme}, lib), at)
+    return out
+
+
+def bt3(ti, rom, outdir):
+    import vehicles as V
+    blob = open(ti, "rb").read()
+    lib = M.archive(blob)
+    os.makedirs(outdir, exist_ok=True)
+    for skel, name in sorted(BT3_CHASSIS.items()):
+        base = bt3_mech(blob, lib, skel, 0)
+        shape = [(tuple(v), m) for v, m in base.poly]
+        schemes = {}
+        same = True
+        for p in range(BT3_PAINTS):
+            for t in range(BT3_TRIMS):
+                m = bt3_mech(blob, lib, skel, p * 10 + t)
+                if [(tuple(v), x) for v, x in m.poly] != shape:
+                    same = False
+                schemes["%d%d" % (p, t)] = {"m%d" % k: colour(c) for k, c in m.mat.items()}
+        polys = gltf(base, os.path.join(outdir, name + ".glb"))
+        with open(os.path.join(outdir, name + ".json"), "w") as fh:
+            json.dump({"chassis": name, "skeleton": skel, "scheme": "paint * 10 + trim, as 'PT'",
+                       "schemes": schemes}, fh, separators=(",", ":"))
+        print("%-8s skeleton %d: %d polygons, %d materials%s" % (name, skel, polys, len(base.mat),
+                                                                  "" if same else "  (geometry varies by scheme!)"))
+    index = {}
+    for k, v in enumerate(V.roster(open(rom, "rb").read())):
+        if v.skeleton in BT3_CHASSIS:
+            c = BT3_CHASSIS[v.skeleton]
+            index[str(k)] = {"name": v.name, "glb": c + ".glb", "colours": c + ".json"}
+    with open(os.path.join(outdir, "index.json"), "w") as fh:
+        json.dump({"game": "bt3", "scheme": ["paint", "accent"], "vehicles": index}, fh, indent=1)
+
+
+def rp_racers(rom):
+    b = open(rom, "rb").read()
+    out = []
+    for k in range(RP_COUNT):
+        o = RP_TABLE + k * RP_STRIDE
+        p = struct.unpack_from(">I", b, o)[0] - ROM_BASE
+        name = b[p:b.index(b"\0", p)].decode("latin1")
+        body = struct.unpack_from(">I", b, o + 4)[0]
+        out.append((k, name, body))
+    return out
+
+
+def rp(ti, rom, outdir):
+    blob = open(ti, "rb").read()
+    lib = M.archive(blob)
+    os.makedirs(outdir, exist_ok=True)
+    index = []
+    index = {}
+    for k, name, body in rp_racers(rom):
+        m = run(lib[body], {}, lib)
+        fn = "racer%02d" % k
+        polys = gltf(m, os.path.join(outdir, fn + ".glb"))
+        # var 1 is the racer's colour: 1-9 the ROM's RED GREEN BLUE YELLOW WHITE PINK PURPLE GREY AQUA
+        schemes = {str(c): {"m%d" % i: colour(x) for i, x in run(lib[body], {1: c}, lib).mat.items()}
+                   for c in range(10)}
+        with open(os.path.join(outdir, fn + ".json"), "w") as fh:
+            json.dump({"racer": name, "model": body, "scheme": "colour, 1-9", "schemes": schemes}, fh,
+                      separators=(",", ":"))
+        index[str(k)] = {"name": name, "glb": fn + ".glb", "colours": fn + ".json"}
+        print("%2d %-20s model %3d: %d polygons" % (k, name, body, polys))
+    with open(os.path.join(outdir, "index.json"), "w") as fh:
+        json.dump({"game": "redplanet", "scheme": [], "vehicles": index}, fh, indent=1)
+
+
+def selftest():
+    # a predicate: var 1 == 23
+    w = [0x020, 1, 0x040, 23, 0x200, 0x000]
+    var = [0] * VARMAX
+    var[1] = 23
+    assert pred_eval(w, 0, var, 0) and pred_end(w, 0) == 6
+    var[1] = 5
+    assert not pred_eval(w, 0, var, 0)
+    m = Mesh()
+    m.vert = {0: (0, 0, 0), 1: (1, 0, 0), 2: (0, 1, 0)}
+    m.poly = [([0, 1, 2], 0)]
+    m.mat = {0: (1, 1.0, 0.0, 0.0)}
+    import tempfile
+    p = os.path.join(tempfile.mkdtemp(), "t.glb")
+    assert gltf(m, p) == 1
+    with open(p, "rb") as fh:
+        assert fh.read(4) == b"glTF"
+    print("selftest ok")
+
+
+def main(argv):
+    if argv[1:2] == ["--selftest"]:
+        return selftest()
+    if argv[1:2] == ["bt3"] and len(argv) == 5:
+        return bt3(argv[2], argv[3], argv[4])
+    if argv[1:2] == ["rp"] and len(argv) == 5:
+        return rp(argv[2], argv[3], argv[4])
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv) or 0)

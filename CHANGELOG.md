@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **BattleTech 3.0's 'Mechs and Red Planet's racers in the Mech Bay**, from
+  the pods' own model archives. `tools/podgltf.py` runs each model the way
+  the pod's renderer does (src/mesh.h's evaluation, ported: one path, the
+  one its predicates choose, so levels of detail and damage states are not
+  stacked) and writes glTF: the six BT3 chassis assembled on their skeletons
+  (render.py's Assembly) with a colour table for all 48 paint and trim
+  schemes (variable 1 = paint x 10 + trim), and the 22 Red Planet racers on
+  their 8 bodies (the ROM's racer table, 0x7ACCC: name, body model) with
+  wheels and legs hung at their nodes (`$060`/`$080`) and their nine colours.
+  Installed as `game/profiles/mechbay/models/bt3/` and `.../redplanet/`
+  with an `index.json` each. The phone Mech Bay's BT3 and Red Planet
+  garages turn the chosen vehicle in 3D, repainted live as the paint and
+  trim change; the TeslaTech console shows a MadCat and a Bull for the two
+  games.
+
 - **Red Planet 4.11 on the launcher**: a Red Planet 4 tab and home tile for
   VWE's 2012 Tesla pod release (rpl4opt.exe in rp4\game beside the
   launcher). Pick a racer, colour, badge, track, day or night and a length;

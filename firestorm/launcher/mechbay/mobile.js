@@ -116,7 +116,21 @@ function renderRide() {
 function showRide() {
   const g = gameOf(bay), [t, sub] = rideTitle(g, gdraft), pic = optPic(g.fields[0], gdraft[g.fields[0].key]);
   $("#g-title").textContent = t; $("#g-sub").textContent = sub;
-  $("#g-img").hidden = !pic; if (pic) $("#g-img").src = pic;
+  // The game's own model, when the server has it (BattleTech 3.0, Red Planet), in the paint chosen; else its picture.
+  const md = g.models && g.models.vehicles[gdraft[g.fields[0].key]];
+  $("#g-view").hidden = !md;
+  $("#g-img").hidden = !!md || !pic; if (pic && !md) $("#g-img").src = pic;
+  if (!md) { gview.clear(); return; }
+  gview.resize();
+  colours(md.colours).then((c) => {
+    const key = g.models.scheme.map((f) => gdraft[f] || "0").join("");
+    gview.showGlb(md.glb, c && key ? c.schemes[key] : null);
+  });
+}
+const gview = createViewer($("#g-view"), () => {}), colourCache = {};
+function colours(url) {
+  if (!colourCache[url]) colourCache[url] = fetch(url).then((r) => r.ok ? r.json() : null).catch(() => null);
+  return colourCache[url];
 }
 $("#g-nick").oninput = (e) => { gdraft.nickname = e.target.value; showRide(); };
 async function saveRide(ride) {
