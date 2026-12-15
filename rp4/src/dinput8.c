@@ -510,6 +510,8 @@ static DWORD WINAPI rio_main(LPVOID p)
 	DWORD scanned = 0, last = GetTickCount();
 	int dead = cfg_int("joy", "deadzone", 4) * 10;
 	int kthrottle = 0;			/* the keys' throttle, 0..1000 */
+	int cfg_ramp = cfg_int("keys", "throttle_ms", 400);	/* shut to open on W: 0.4 s */
+	if (cfg_ramp < 50) cfg_ramp = 50;
 	int i, a;
 
 	controls_load();
@@ -518,7 +520,9 @@ static DWORD WINAPI rio_main(LPVOID p)
 		DWORD now = GetTickCount();
 		LONG t = g_test_at;
 
-		Sleep(25);
+		/* (every 10 ms: the board's report is the input's delay - the game
+		 * reads it each frame, 17 ms at 60 a second) */
+		Sleep(10);
 		if (!g_running) continue;
 		if (t && (LONG)(now - (DWORD)t) >= 0) {
 			uint8_t off = 0;
@@ -542,7 +546,7 @@ static DWORD WINAPI rio_main(LPVOID p)
 		/* The keys: W/S open and close the throttle (X shuts it), A/D the
 		 * stick left and right, the arrows up and down, Q/E the pedals. */
 		if (f) {
-			int step = (int)(now - last) * 1000 / 1500;	/* end to end in 1.5 s */
+			int step = (int)(now - last) * 1000 / cfg_ramp;	/* end to end in [keys] throttle_ms */
 			if (key('W')) kthrottle += step;
 			if (key('S')) kthrottle -= step;
 			if (key('X')) kthrottle = 0;
@@ -734,6 +738,80 @@ static BOOL WINAPI i_CloseHandle(HANDLE h)
 	return TRUE;
 }
 
+/* ------------------------------------------------ frame timing
+ *
+ * [view] fps=1: the game's frames, counted at IDirect3DDevice9::Present
+ * (vtable slot 17, reached through IDirect3D9::CreateDevice, slot 16), and
+ * every 5 s the rate and the longest gap between two frames. */
+typedef void *(WINAPI *D3DC9_t)(UINT);
+typedef HRESULT (WINAPI *CDEV_t)(void *, UINT, int, HWND, DWORD, void *, void **);
+typedef HRESULT (WINAPI *PRES_t)(void *, const RECT *, const RECT *, HWND, const void *);
+static D3DC9_t o_Direct3DCreate9;
+static CDEV_t o_CreateDevice;
+static PRES_t o_Present;
+
+static HRESULT WINAPI i_Present(void *dev, const RECT *a, const RECT *b, HWND w, const void *r)
+{
+	static LARGE_INTEGER f, last, since;
+	static unsigned n;
+	static double worst;
+	LARGE_INTEGER now;
+	HRESULT hr = o_Present(dev, a, b, w, r);
+
+	QueryPerformanceCounter(&now);
+	if (!f.QuadPart) { QueryPerformanceFrequency(&f); since = last = now; return hr; }
+	{
+		double gap = (double)(now.QuadPart - last.QuadPart) * 1000.0 / f.QuadPart;
+		if (gap > worst) worst = gap;
+	}
+	last = now;
+	n++;
+	if (now.QuadPart - since.QuadPart >= 5 * f.QuadPart) {
+		double secs = (double)(now.QuadPart - since.QuadPart) / f.QuadPart;
+		say("frames: %.1f a second, longest gap %.0f ms", n / secs, worst);
+		n = 0; worst = 0; since = now;
+	}
+	return hr;
+}
+
+static void vt_patch(void *obj, int slot, void *hook, void **orig)
+{
+	void **vt = *(void ***)obj;
+	DWORD old;
+	if (vt[slot] == hook) return;
+	*orig = vt[slot];
+	VirtualProtect(&vt[slot], sizeof(void *), PAGE_READWRITE, &old);
+	vt[slot] = hook;
+	VirtualProtect(&vt[slot], sizeof(void *), old, &old);
+}
+
+static HRESULT WINAPI i_CreateDevice(void *d3d, UINT ad, int type, HWND w, DWORD fl, void *pp, void **dev)
+{
+	HRESULT hr = -1;
+	/* The game asks for software vertex processing (0x20): every vertex
+	 * transformed on the CPU, a 2012 pod's choice. [view] hwvp=1 (the
+	 * default) asks the card (0x40), and falls back if it will not. */
+	if ((fl & 0x20) && cfg_int("view", "hwvp", 1)) {
+		hr = o_CreateDevice(d3d, ad, type, w, (fl & ~0x20u) | 0x40, pp, dev);
+		if (hr == 0) { fl = (fl & ~0x20u) | 0x40; say("Direct3D 9: hardware vertex processing"); }
+		else say("Direct3D 9: hardware vertex processing refused (%08lX); the game's own", (unsigned long)hr);
+	}
+	if (hr != 0) hr = o_CreateDevice(d3d, ad, type, w, fl, pp, dev);
+	if (hr == 0 && dev && *dev) {
+		DWORD interval = pp ? *(DWORD *)((BYTE *)pp + 52) : 0;	/* PresentationInterval */
+		say("Direct3D 9 device: behaviour %08lX, present interval %08lX", (unsigned long)fl, (unsigned long)interval);
+		if (cfg_int("view", "fps", 0)) vt_patch(*dev, 17, (void *)i_Present, (void **)&o_Present);
+	}
+	return hr;
+}
+
+static void *WINAPI i_Direct3DCreate9(UINT v)
+{
+	void *d3d = o_Direct3DCreate9(v);
+	if (d3d) vt_patch(d3d, 16, (void *)i_CreateDevice, (void **)&o_CreateDevice);
+	return d3d;
+}
+
 /* Point one import of the game's executable at our function. */
 static void iat_hook(const char *dll, const char *fn, void *hook, void **orig)
 {
@@ -781,6 +859,13 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 		HOOK(WaitCommEvent); HOOK(SetCommMask); HOOK(PurgeComm); HOOK(EscapeCommFunction);
 		HOOK(SetCommState); HOOK(SetCommTimeouts); HOOK(TransmitCommChar); HOOK(CloseHandle);
 #undef HOOK
+		/* Windows' timer at 1 ms: the game paces its frames with Sleep, and
+		 * at the default 15.6 ms a 60 a second frame took 16 or 31 ms by
+		 * turns - 28 to 57 frames a second, the stutter. [view] timer=0
+		 * leaves it. */
+		if (cfg_int("view", "timer", 1)) timeBeginPeriod(1);
+		if (cfg_int("view", "fps", 0) || cfg_int("view", "hwvp", 1))
+			iat_hook("d3d9.dll", "Direct3DCreate9", (void *)i_Direct3DCreate9, (void **)&o_Direct3DCreate9);
 	}
 	return TRUE;
 }

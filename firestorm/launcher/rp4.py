@@ -17,6 +17,7 @@ import subprocess
 import threading
 import time
 
+import gpu
 import rp4net
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -172,6 +173,15 @@ class RP4:
             out.append(l)
         return "\r\n".join(out) + "\r\n"
 
+    def prefer_fast_gpu(self):
+        """A laptop's discrete card for the game (Windows' per-app graphics
+        preference, as the launcher sets for MW4): it drew on the AMD part."""
+        try:
+            if gpu.discrete():
+                gpu.prefer_fast([self.path("rpl4opt.exe")])
+        except Exception:
+            pass
+
     def running(self):
         return self.proc is not None and self.proc.poll() is None
 
@@ -190,7 +200,8 @@ class RP4:
         # The racer takes only the pod's board, which the shim answers.
         with open(self.path("environ.ini"), "w", encoding="latin-1", newline="") as f:
             f.write("L4CONTROLS=RIO\r\nDPLARG=1\r\nL4DPLCFG=RPDPL.INI\r\nTARGETFPS=%s\r\n"
-                    % (s.get("race.fps") or "20"))
+                    % (s.get("race.fps") or "120"))
+        self.prefer_fast_gpu()
         argv = [self.path("rpl4opt.exe"), "-egg", "launcher.egg"]
         if s["race.windowed"] != "0":
             argv.append("-windowed")
@@ -230,7 +241,7 @@ class RP4:
 
     def write_environ(self, s):
         with open(self.path("environ.ini"), "w", encoding="latin-1", newline="") as f:
-            f.write("L4CONTROLS=RIO\r\nDPLARG=1\r\nL4DPLCFG=RPDPL.INI\r\nTARGETFPS=20\r\n")
+            f.write("L4CONTROLS=RIO\r\nDPLARG=1\r\nL4DPLCFG=RPDPL.INI\r\nTARGETFPS=120\r\n")
 
     def pod_start(self):
         """This PC as a pod: the game waits on port 1501 for a console's egg,
@@ -243,6 +254,7 @@ class RP4:
             while self.pod_on:
                 s = self.settings()
                 self.write_environ(s)
+                self.prefer_fast_gpu()
                 argv = [self.path("rpl4opt.exe"), "-net", "1501"]
                 if s["race.windowed"] != "0":
                     argv.append("-windowed")
