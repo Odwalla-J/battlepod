@@ -57,8 +57,8 @@ DEFAULTS = {
     "volume": {"centre": "80", "pod1": "100", "pod2": "100", "pod3": "100", "pod4": "100"},
 }
 EXIT_TO_WINDOWS, EXIT_RESTART = 3, 4
-POD_GET = {"status", "inputs", "log"}
-POD_POST = {"identify", "test", "service", "config", "app", "power", "reset"}
+POD_GET = {"status", "inputs", "log", "settings"}
+POD_POST = {"identify", "test", "service", "config", "app", "power", "reset", "settings"}
 
 
 def setup_logging():

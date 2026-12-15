@@ -431,6 +431,7 @@ function renderPods() {
         <button class="small" data-a="inputs">Input test</button>
         <button class="small" data-a="details">Details</button>
         <button class="small" data-a="log">Log</button>
+        <button class="small" data-a="settings">Settings</button>
         <button class="small" data-a="service">${p.service ? "Take out of service" : "Put in service"}</button>
         ${p.version && S.updates && S.updates.version && p.version !== S.updates.version ? `<button class="small" data-a="update">Update to ${esc(S.updates.version)}</button>` : ""}
         <button class="small" data-a="restart-app">Restart app</button>
@@ -461,10 +462,10 @@ async function podAction(key, a) {
   const k = encodeURIComponent(key), p = S.pods.find(p => p.key === key), name = p && p.num ? "Pod " + p.num : "The pod";
   if (a === "identify") return act(`/api/pod/${k}/identify`, { seconds: 8 }, name + " shows its number on every screen");
   if (a === "service") return act(`/api/pod/${k}/service`, { in: !p.service });
-  if (a === "restart-app") return act(`/api/pod/${k}/app`, { action: "restart" }, name + " is restarting TeslaTech");
+  if (a === "restart-app") return act(`/api/pod/${k}/app`, { action: "restart" }, name + " is restarting its program");
   if (a === "update") return act(`/api/pod/${k}/update`, {}, name + " is updating");
   if (a === "restart-pc") {
-    if (await confirmBox("Restart " + name, "The PC restarts and comes back in TeslaTech in a minute or two.", "Restart", true))
+    if (await confirmBox("Restart " + name, "The PC restarts and is back on its screens in a minute or two.", "Restart", true))
       act(`/api/pod/${k}/power`, { action: "restart" }, name + " is restarting");
     return;
   }
@@ -499,8 +500,38 @@ async function podAction(key, a) {
       ${row("Plasma sign", h.plasma && h.plasma.port ? esc(h.plasma.port + " (" + h.plasma.kind + ")") + (h.plasma.error ? " - " + esc(h.plasma.error) : "") : "none found")}
       ${row("Serial ports", esc((h.com_ports || []).join(", ") || "none"))}
       ${row("Free disk", h.disk_free_gb + " GB")}
-      ${row("Up", ago(h.uptime || 0).replace(" ago", "") + " (TeslaTech " + ago(h.app_uptime || 0).replace(" ago", "") + ")")}
+      ${row("Up", ago(h.uptime || 0).replace(" ago", "") + " (its program " + ago(h.app_uptime || 0).replace(" ago", "") + ")")}
       ${row("Console seen at", esc(r.console || "-"))}</dl>`);
+    return;
+  }
+  if (a === "settings") {
+    const r = await act(`/api/pod/${k}/settings`);
+    if (!r) return;
+    const v = r.values, sel = (id, opts, cur) => `<select id="${id}">${opts.map(([o, l]) => `<option value="${esc(o)}" ${String(o) === String(cur) ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+    const ports = r.com_ports || [];
+    const roleName = { "": "As its size says", main: "Main view", mfd: "MFD card (1280x480)", radar: "Radar", aux: "Other (dark)", off: "Not used" };
+    modal(`<h3>${esc(name)}: settings</h3>
+      <div class="settings-form" style="display:grid;grid-template-columns:1fr 1fr;gap:14px 22px;min-width:720px">
+        <label class="field"><span>Pod's name</span><input type="text" id="ps-name" maxlength="40" value="${esc(v.pod.name)}" placeholder="the PC's name"></label>
+        <label class="field"><span>Radar turned</span>${sel("ps-rotate", [["0", "Not turned"], ["90", "90 degrees"], ["270", "270 degrees"]], v.radar.rotate)}</label>
+        ${r.monitors.map(m => `<label class="field"><span>Monitor ${m.n} (${m.w}x${m.h}${m.primary ? ", primary" : ""})</span>
+          ${sel("ps-mon" + m.n, r.roles.map(x => [x, roleName[x]]), v.screens["monitor" + m.n])}</label>`).join("")}
+        <label class="field"><span>MFDs on the card (head:channel)</span><input type="text" id="ps-tiles" value="${esc(v.mfd.tiles)}"></label>
+        <label class="field"><span>Plasma sign</span>${sel("ps-plasma", [["auto", "Find its board" + (r.plasma_boards.length ? " (" + r.plasma_boards.join(", ") + ")" : " (none found)")], ["0", "None"], ...ports.map(p => [p, p])], v.plasma.port)}</label>
+        <label class="field"><span>Plasma sign's kind</span>${sel("ps-kind", [["auto", "As its board says"], ["bitmap", "The Tesla pods' own sign"], ["rects", "An rp2040-plasma board"]], v.plasma.kind)}</label>
+        <label class="field"><span>RIO board</span>${sel("ps-rio", [["", "None (the controls by USB)"], ...ports.map(p => [p, p])], v.controls.rio)}</label>
+      </div>
+      <p class="note">Saving restarts the pod's program (a few seconds) to use them.</p>
+      <div class="row" style="margin-top:14px"><button class="big primary" id="ps-save">Save</button><button class="big ghost" id="ps-cancel">Cancel</button></div>`);
+    $("#ps-cancel").onclick = closeModal;
+    $("#ps-save").onclick = async () => {
+      const screens = {};
+      r.monitors.forEach(m => (screens["monitor" + m.n] = $("#ps-mon" + m.n).value));
+      const out = await act(`/api/pod/${k}/settings`, { values: { pod: { name: $("#ps-name").value }, screens,
+        radar: { rotate: $("#ps-rotate").value }, mfd: { tiles: $("#ps-tiles").value },
+        plasma: { port: $("#ps-plasma").value, kind: $("#ps-kind").value }, controls: { rio: $("#ps-rio").value } } });
+      if (out) { closeModal(); toast(out.changed && out.changed.length ? name + " restarts with its new settings" : "Nothing changed"); }
+    };
     return;
   }
   if (a === "inputs") {

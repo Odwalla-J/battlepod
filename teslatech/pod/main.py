@@ -16,6 +16,8 @@ Commands (TCP 8895, HTTP, JSON; only from the centre's own network):
     GET  /status            the pod: state, health, settings
     GET  /inputs            every controller, live (for the input test)
     GET  /log?n=200         the end of the pod's log
+    GET  /settings          this pod's own settings, and what it has (monitors, serial ports)
+    POST /settings          {"values": {section: {key: value}}} - saved; the program restarts to use them
     POST /select            {"game": id or null}
     POST /setup             {"game", "seat": {"pilot", "vehicle", ...} or null, "match": {...}}
     POST /launch            {}
@@ -415,6 +417,53 @@ class Pod:
         v = self.s.get("audio", "volume")
         return int(v) if v.isdigit() else None
 
+    # ------------------------------------------------------------ this pod's own settings, from the console
+    ROLES = ("", "main", "mfd", "radar", "aux", "off")
+
+    def settings_view(self):
+        from ..common import sysinfo
+        mons = sysinfo.monitors()
+        values = {"pod": {"name": self.s.get("pod", "name")},
+                  "screens": {"monitor%d" % m["n"]: self.s.get("screens", "monitor%d" % m["n"]) for m in mons},
+                  "radar": {"rotate": self.s.get("radar", "rotate", "0")},
+                  "mfd": {"tiles": self.s.get("mfd", "tiles", DEFAULTS["mfd"]["tiles"])},
+                  "plasma": {k: self.s.get("plasma", k, DEFAULTS["plasma"][k]) for k in ("port", "kind", "baud")},
+                  "controls": {"rio": self.s.get("controls", "rio")}}
+        return {"values": values, "monitors": [{"n": m["n"], "w": m["w"], "h": m["h"], "primary": m["primary"]} for m in mons],
+                "com_ports": sorted(sysinfo.com_ports()), "plasma_boards": sysinfo.usb_ports(*plasma.PLASMA_ID),
+                "roles": list(self.ROLES)}
+
+    def cmd_settings(self, b):
+        if self.v["state"] in (proto.LAUNCHING, proto.INGAME):
+            raise ValueError("not during a match")
+        vals = b.get("values") or {}
+        import re as _re
+        checks = {
+            ("pod", "name"): lambda v: len(v) <= 40,
+            ("radar", "rotate"): lambda v: v in ("0", "90", "270"),
+            ("mfd", "tiles"): lambda v: bool(_re.fullmatch(r"([LR]:[RGBC])(,[LR]:[RGBC]){0,5}", v.replace(" ", ""), _re.I)),
+            ("plasma", "port"): lambda v: v.lower() in ("auto", "0") or bool(_re.fullmatch(r"COM\d{1,3}", v, _re.I)),
+            ("plasma", "kind"): lambda v: v in ("auto", "bitmap", "rects"),
+            ("plasma", "baud"): lambda v: v in ("9600", "19200", "38400", "57600", "115200"),
+            ("controls", "rio"): lambda v: v == "" or bool(_re.fullmatch(r"COM\d{1,3}", v, _re.I)),
+        }
+        changed = []
+        for sec, kv in vals.items():
+            for k, v in (kv or {}).items():
+                v = str(v).strip()
+                if sec == "screens":
+                    if not _re.fullmatch(r"monitor\d", k) or v not in self.ROLES:
+                        raise ValueError("screens: %s = %s?" % (k, v))
+                elif (sec, k) not in checks or not checks[(sec, k)](v):
+                    raise ValueError("%s %s: %s is not one of its choices" % (sec, k, v or "(empty)"))
+                if self.s.get(sec, k) != v:
+                    self.s.set(sec, k, v)
+                    changed.append("%s.%s" % (sec, k))
+        if changed:
+            log.info("settings changed from the console: %s; restarting to use them", ", ".join(changed))
+            threading.Timer(1.0, lambda: os._exit(EXIT_RESTART)).start()
+        return {"changed": changed, "restarting": bool(changed)}
+
     def cmd_update(self, b):
         from ..common import updates
         url, version, digest = b.get("url"), str(b.get("version") or ""), str(b.get("sha256") or "").lower()
@@ -460,7 +509,7 @@ class Pod:
     COMMANDS = {"select": "cmd_select", "setup": "cmd_setup", "launch": "cmd_launch", "ingame": "cmd_ingame",
                 "end": "cmd_end", "reset": "cmd_reset", "service": "cmd_service", "identify": "cmd_identify",
                 "test": "cmd_test", "config": "cmd_config", "app": "cmd_app", "power": "cmd_power",
-                "update": "cmd_update", "volume": "cmd_volume"}
+                "update": "cmd_update", "volume": "cmd_volume", "settings": "cmd_settings"}
 
     # ------------------------------------------------------------ health
     def check_health(self):
@@ -584,6 +633,8 @@ class Pod:
                     since = float(parse_qs(u.query).get("since", ["0"])[0])
                     rec = ad.record(since) if ad and hasattr(ad, "record") else None
                     return self.reply(200, {"record": rec})
+                if u.path == "/settings":
+                    return self.reply(200, pod.settings_view())
                 if u.path == "/inputs":
                     return self.reply(200, {"controllers": sysinfo.joysticks()})
                 if u.path == "/log":

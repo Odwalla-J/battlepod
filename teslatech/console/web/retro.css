@@ -82,11 +82,11 @@ p, .note { font-family: var(--chrome); }
 /* ---- panels: steel windows with a title bar (their first h2) */
 .panel { background: var(--panel-face); border: 0; box-shadow: var(--raised), 6px 6px 0 rgba(0,0,0,.45); backdrop-filter: none;
   padding: 0 18px 16px; }
-.panel > h2:first-child, .podcard > .head, .modal-box > h3:first-of-type {
+.panel > h2:first-child, .podcard > .head, #modal-body > h3:first-child {
   position: relative; margin: 3px -15px 14px; padding: 6px 70px 6px 10px; background: linear-gradient(90deg, var(--title-a), var(--title-b));
   color: var(--amber); font-family: var(--chrome); font-size: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
   text-shadow: 0 0 6px rgba(255,177,46,.45); }
-.panel > h2:first-child::after, .modal-box > h3:first-of-type::after {    /* the window's buttons: for the look */
+.panel > h2:first-child::after, #modal-body > h3:first-child::after {    /* the window's buttons: for the look */
   content: ""; position: absolute; right: 6px; top: 5px; width: 54px; height: 14px;
   background:
     linear-gradient(var(--steel), var(--steel)) 0 0 / 16px 14px no-repeat,
@@ -200,7 +200,7 @@ select option { background: #0b0d0b; color: var(--phosphor); }
 /* ---- dialogs: a 95 dialog box */
 #modal { background: rgba(0,0,0,.55); backdrop-filter: none; }
 .modal-box { background: var(--panel-face); border: 0; box-shadow: var(--raised), 8px 8px 0 rgba(0,0,0,.6); padding: 0 22px 20px; }
-.modal-box > h3:first-of-type { margin: 3px -19px 16px; font-size: 14px; }
+#modal-body > h3:first-child { margin: 3px -19px 16px; font-size: 14px; padding-right: 40px; }
 .modal-box .x { top: 6px; right: 8px; width: 20px; height: 18px; font-size: 14px; line-height: 14px; color: #000; background: var(--steel-hi);
   box-shadow: var(--raised); z-index: 2; padding: 0; }
 .modal-box p { font-family: var(--chrome); color: var(--text); font-size: 16px; }
@@ -224,3 +224,6 @@ select option { background: #0b0d0b; color: var(--phosphor); }
   font-size: 18px; line-height: 1.6; padding: 6vh 6vw; text-shadow: 0 0 6px rgba(125,255,106,.6); white-space: pre; }
 #boot::after { content: "_"; animation: blink 1s steps(2) infinite; }
 #boot.gone { opacity: 0; transition: opacity .35s steps(4); pointer-events: none; }
+
+/* a dialog has its own close button: no dummy ones on its title bar */
+#modal-body > h3:first-child::after { display: none; }
