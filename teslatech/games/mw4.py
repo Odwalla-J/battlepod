@@ -1,0 +1,441 @@
+"""BattleTech: Firestorm and BattleTech: Ultimate (MechWarrior 4 on the pods,
+with the Firestorm shim) in TeslaTech.
+
+The game's own console - MW4.exe in its console role (ctcl1) - still runs
+the match: it is started on the console PC, hidden off-screen, and driven
+through its own natives on its control port (the shim's conapi, UDP 9101),
+by the launcher's console.py, never by clicks. The operator only ever sees
+TeslaTech.
+
+    send setup  the seated pods start Firestorm's pod side (Launcher.exe,
+                which starts the pod's MW4) behind their splash; the console
+                lists them for the game ([teslas] in ctcl.ini: "PodN") and
+                starts its MW4 console; the match is ready to launch once
+                every seated pod is linked to it and waiting
+    launch      the match set up on the console - mode, map, options, a
+                line per pilot (and bots) - loaded and launched
+    the match   the scoreboard from a seated pod's match record (the .pr
+                its MW4 writes as the match goes - the battle report's), and
+                its end from the console (no pod still in the mission)
+
+Firestorm runs from game\\, Ultimate from game-combined\\ (the editions'
+own folders, settings and shims). The launcher's code (launcher\\) does the
+console's work: console.py, career.py (the records), fslauncher's 'Mech
+table and [teslas] handling.
+"""
+import ctypes
+import glob
+import logging
+import os
+import subprocess
+import sys
+import threading
+import time
+from ctypes import wintypes
+
+from ..common import conf
+
+log = logging.getLogger("mw4")
+NO_WINDOW = 0x08000000
+FOLDERS = {"firestorm": "game", "ultimate": "game-combined"}
+TIMES = [3, 5, 8, 10, 15, 20, 30]
+
+
+def launcher_module(name):
+    """A module of the launcher's (launcher\\), imported once."""
+    d = conf.find_dir("launcher")
+    if d not in sys.path:
+        sys.path.insert(0, d)
+    return __import__(name)
+
+
+def folder(edition):
+    return conf.find_dir(FOLDERS[edition])
+
+
+def mech_table(edition):
+    return launcher_module("fslauncher").mech_table(folder(edition))
+
+
+def pod_name(num):
+    return "Pod%d" % num
+
+
+# ------------------------------------------------------------ the catalogue
+def schema_for(edition):
+    con = launcher_module("console")
+    game = folder(edition)
+    mp = con.maps(game)
+    modes = [(str(rs), name, None, [], desc) for rs, name, desc, team in con.MODES
+             if any(rs in m["modes"] for m in mp)]
+    maps = [(m["file"], m["name"], None, [str(r) for r in m["modes"]]) for m in mp]
+    table = mech_table(edition)
+    mechs = [(str(i), v or c) for i, (c, v) in enumerate(table)]
+    stock = next((str(i) for i, (c, v) in enumerate(table) if c == "Mad Cat" and not v), "0")
+    return {
+        "settings": [
+            {"key": "mode", "label": "Game", "type": "choice", "default": "15" if any(m[0] == "15" for m in modes) else
+             (modes[0][0] if modes else "15"), "options": [(m[0], m[1]) for m in modes],
+             "help": {m[0]: m[4] for m in modes}},
+            {"key": "map", "label": "Map", "type": "choice", "default": maps[0][0] if maps else "",
+             "options": maps, "filter_by": "mode"},
+            {"key": "time_limit", "label": "Length", "type": "choice", "default": "10",
+             "options": [(str(t), "%d minutes" % t) for t in TIMES]},
+            {"key": "night", "label": "Time of day", "type": "choice", "default": "0",
+             "options": [("0", "Day"), ("1", "Night")]},
+            {"key": "visibility", "label": "Visibility", "type": "choice", "default": "0",
+             "options": [("0", "As the map has it"), ("1", "Clear"), ("2", "Light fog"), ("3", "Heavy fog"),
+                         ("4", "Pea soup")]},
+            {"key": "bots", "label": "Bots", "type": "choice", "default": "0",
+             "options": [(str(n), "None" if not n else str(n)) for n in range(0, 9)]},
+            {"key": "skill", "label": "Bots' skill", "type": "choice", "default": "3",
+             "options": [(str(k), n) for k, n in con.BOTS]},
+        ],
+        "seat": [
+            {"key": "vehicle", "label": "'Mech", "type": "choice", "default": stock, "options": mechs},
+            {"key": "camo", "label": "Camo", "type": "choice", "default": "1",
+             "options": [(str(n), "Camo %d" % n) for n in range(1, 17)]},
+            {"key": "unit", "label": "Unit", "type": "choice", "default": "1",
+             "options": [(str(n), "Unit %d" % n) for n in range(1, 18)]},
+            {"key": "team", "label": "Team", "type": "choice", "default": "0",
+             "options": [(str(i), t) for i, t in enumerate(con.TEAMS[:8])]},
+        ],
+        "seat_defaults": [{"team": t, "camo": c} for t, c in (("0", "1"), ("1", "2"), ("0", "3"), ("1", "4"))],
+        "scoreboard": {"score": "Score", "kills": "Kills", "deaths": "Deaths"},
+        "name_len": 15,
+    }
+
+
+def describe_seat_for(edition, seat):
+    table = mech_table(edition)
+    try:
+        c, v = table[int(seat.get("vehicle"))]
+    except (ValueError, IndexError, TypeError):
+        c, v = seat.get("vehicle"), ""
+    return {"vehicle": v or c, "colour": "Camo %s" % seat.get("camo", "1"), "badge": ""}
+
+
+# ------------------------------------------------------------ the console's MW4
+def console_procs():
+    return [p for p in launcher_module("fslauncher").processes(fresh=True) if p["role"] in ("console",)]
+
+
+def write_teslas(edition, seats):
+    """[teslas] in the edition's ctcl.ini: the seated pods, in pod order,
+    named PodN; this PC's own pod (a one-PC centre) as the launcher lists it.
+    True if it changed."""
+    fsl = launcher_module("fslauncher")
+    path = os.path.join(folder(edition), "ctcl.ini")
+    ctcl = fsl.Ini(path)
+    before = list(ctcl.lines)
+    pairs = [(s["address"], "%s, %s" % (pod_name(s["pod"]), s["address"])) for s in seats]
+    ctcl.replace_section("teslas", pairs)
+    both = any(fsl.on_this_pc(s["address"]) for s in seats)
+    fsl.heal_teslas(ctcl, both)
+    if ctcl.lines != before:
+        ctcl.save()
+        return True
+    return False
+
+
+def move_off_screen(pid):
+    """The console's MW4 window out of the kiosk's way - moved, not
+    minimised: minimised, it stops drawing its frames, and its control
+    port is answered from its frame."""
+    user32 = ctypes.windll.user32
+    found = []
+    PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(h, lp):
+        p = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if p.value == pid and user32.IsWindowVisible(h):
+            found.append(h)
+        return True
+    user32.EnumWindows(PROC(cb), 0)
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
+    for h in found:
+        user32.SetWindowPos(h, None, -4000, -4000, 0, 0, 0x0001 | 0x0004 | 0x0010)     # NOSIZE NOZORDER NOACTIVATE
+    return bool(found)
+
+
+class MW4Match:
+    """A Firestorm or Ultimate match, from send setup to its end."""
+
+    def __init__(self, edition, settings, seats, on_change=None):
+        self.edition = edition
+        self.settings = settings
+        self.seats = seats              # [{"pod", "address", "pilot", "vehicle", "camo", "unit", "team"}]
+        self.on_change = on_change or (lambda: None)
+        self.phase = "preparing"
+        self.error = None
+        self.log_lines = []
+        self.length = int(settings.get("time_limit") or 10) * 60
+        self.started = None
+        self.launched_at = None
+        self.board = []
+        self.stop_flag = False
+        con = launcher_module("console")
+        self.con = con.Console(folder(edition), lambda: mech_table(edition))
+
+    def _log(self, msg):
+        log.info(msg)
+        self.log_lines = (self.log_lines + [time.strftime("%H:%M:%S ") + msg])[-60:]
+        self.on_change()
+
+    # ---- getting ready (at send setup)
+    def prepare(self, pod_ready, fresh=False):
+        """In the background: the console's MW4 started for these pods (anew
+        if the pods it lists changed) once the pods' own are up. pod_ready(seat)
+        says whether a pod's MW4 is running."""
+        threading.Thread(target=self._prepare, args=(pod_ready, fresh), name="mw4-prepare", daemon=True).start()
+
+    def _prepare(self, pod_ready, fresh=False):
+        try:
+            self._log("the pods start %s%s" % ("Ultimate" if self.edition == "ultimate" else "Firestorm",
+                                               " afresh" if fresh else ""))
+            if fresh:
+                time.sleep(8)           # the old one gone before "running" is believed
+            until = time.time() + 90
+            while time.time() < until and not all(pod_ready(s) for s in self.seats):
+                time.sleep(1)
+            if not all(pod_ready(s) for s in self.seats):
+                raise RuntimeError("pod %s did not start the game" % ", ".join(
+                    str(s["pod"]) for s in self.seats if not pod_ready(s)))
+            time.sleep(3)               # their MW4 listening
+            changed = write_teslas(self.edition, self.seats)
+            procs = console_procs()
+            if procs and changed:
+                self._log("the pods changed: the console starts again")
+                subprocess.run(["taskkill", "/F"] + sum([["/PID", str(p["pid"])] for p in procs], []),
+                               capture_output=True, creationflags=NO_WINDOW)
+                time.sleep(2)
+                procs = []
+            if not procs:
+                game = folder(self.edition)
+                shim = launcher_module("fslauncher").Ini(os.path.join(game, "shim.ini"))
+                shim.set("profiles", "fill_console", "0")      # TeslaTech seats the pilots, not the shim's clicks
+                shim.save()
+                if not any(p["role"] == "report printer" for p in launcher_module("fslauncher").processes(fresh=True)):
+                    # VWE's report printer: the pods write their match records (the scoreboard) for it
+                    pr = subprocess.STARTUPINFO()
+                    pr.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                    pr.wShowWindow = 7          # SW_SHOWMINNOACTIVE
+                    subprocess.Popen([os.path.join(game, "fsrun.exe"), "-exe", "mw4print.exe"], cwd=game,
+                                     startupinfo=pr, creationflags=NO_WINDOW)
+                self._log("starting the game's console")
+                si = subprocess.STARTUPINFO()
+                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                si.wShowWindow = 4          # SW_SHOWNOACTIVATE: never taking the kiosk's front
+                subprocess.Popen([os.path.join(game, "fsrun.exe"), "-ctcltype", "1", "/gosnoblade"], cwd=game,
+                                 startupinfo=si, creationflags=NO_WINDOW)
+            until = time.time() + 120
+            while time.time() < until and not self.stop_flag:
+                for p in console_procs():
+                    move_off_screen(p["pid"])
+                if self.linked():
+                    self.phase = "ready"
+                    self._log("every pod is linked to the console")
+                    return
+                time.sleep(1.5)
+            raise RuntimeError("the pods did not link to the game's console")
+        except Exception as e:
+            self.error = str(e)
+            self.phase = "failed"
+            self._log("not ready: %s" % e)
+
+    def console_pods(self):
+        try:
+            return {p.get("name", "").split(",")[0].strip(): p for p in self.con.link.state().get("pod", [])}
+        except Exception:
+            return {}
+
+    def linked(self):
+        pods = self.console_pods()
+        return all((pods.get(pod_name(s["pod"])) or {}).get("launcher") == 1 and
+                   pods[pod_name(s["pod"])].get("game_link") == 1 and
+                   pods[pod_name(s["pod"])].get("game_state") == 1 for s in self.seats)
+
+    # ---- the match
+    def pod_run(self, seat):
+        return {}
+
+    def start(self):
+        if self.phase != "ready":
+            raise ValueError("the pods are not ready yet: %s" % (self.error or "still starting"))
+        pods = self.console_pods()
+        idx = {n: p["i"] for n, p in pods.items()}
+        lines = [{"kind": "pod", "pod": idx[pod_name(s["pod"])], "pilot": s["pilot"], "mech": int(s["vehicle"]),
+                  "camo": int(s.get("camo") or 1), "unit": int(s.get("unit") or 1), "team": int(s.get("team") or 0)}
+                 for s in self.seats]
+        for k in range(int(self.settings.get("bots") or 0)):
+            lines.append({"kind": "bot", "skill": int(self.settings.get("skill") or 3), "mech": "random",
+                          "team": k % 2})
+        opts = {"time_limit": int(self.settings.get("time_limit") or 10), "night": int(self.settings.get("night") or 0),
+                "visibility": int(self.settings.get("visibility") or 0),
+                # (the pods write their match records - the scoreboard - only for a battle report)
+                "print": True}
+        self.con.launch({"mode": int(self.settings.get("mode") or 15), "map": self.settings.get("map"),
+                         "options": opts, "lines": lines})
+        self.phase = "loading"
+        self.launched_at = time.time()
+        self._log("set up on the console: loading")
+        threading.Thread(target=self._follow, name="mw4-follow", daemon=True).start()
+
+    def _follow(self):
+        seen_live = False
+        quiet = 0
+        while True:
+            time.sleep(1.5)
+            job = self.con.state().get("job", {})
+            step = job.get("step")
+            if step == "failed":
+                self.error = job.get("error") or "the console could not start the match"
+                break
+            if step == "running" and self.phase != "running":
+                self.phase = "running"
+                self.started = time.time()
+                self._log("the match is on")
+            if self.phase == "running":
+                pods = self.console_pods()
+                lost = [s["pod"] for s in self.seats if (pods.get(pod_name(s["pod"])) or {}).get("game_link") == 0]
+                if lost and not self.stop_flag:
+                    self.error = "the game on pod %s stopped during the match" % ", ".join(map(str, lost))
+                    self._log(self.error)
+                    break
+                live = any((pods.get(pod_name(s["pod"])) or {}).get("game_state") in (2, 3) for s in self.seats)
+                if live:
+                    seen_live, quiet = True, 0
+                elif seen_live or time.time() - self.started > 30:
+                    quiet += 1
+                    if quiet >= 2:
+                        self._log("the match is over")
+                        break
+            if self.stop_flag and self.phase != "running":
+                break
+            self.on_change()
+        time.sleep(3)                   # the pods' records finished
+        self.phase = "ended"
+        self.on_change()
+
+    def end(self):
+        self.stop_flag = True
+        self._log("ended by the operator")
+        try:
+            self.con.end()
+        except Exception as e:
+            self._log("ending: %s" % e)
+
+    def take_record(self, rec):
+        """A seated pod's match record ({"players": [...]}) for the board."""
+        if rec and rec.get("players"):
+            self.board = rec["players"]
+            self.on_change()
+
+    def remaining(self):
+        if self.phase != "running" or not self.started:
+            return None
+        return max(0, int(self.length - (time.time() - self.started)))
+
+    def standings(self):
+        seat_of = {s["pilot"].lower(): s for s in self.seats}
+        rows = []
+        for p in self.board:
+            s = seat_of.get((p.get("name") or "").lower())
+            rows.append({"pod": s["pod"] if s else "CPU", "pilot": p.get("name"), "vehicle": p.get("mech"),
+                         "score": p.get("score", 0), "kills": p.get("kills", 0), "deaths": p.get("deaths", 0),
+                         "cpu": not s})
+        if not rows:
+            rows = [{"pod": s["pod"], "pilot": s["pilot"], "vehicle": describe_seat_for(self.edition, s)["vehicle"],
+                     "score": 0, "kills": 0, "deaths": 0, "cpu": False} for s in self.seats]
+        rows.sort(key=lambda r: (-r["score"], -r["kills"], r["deaths"]))
+        for r in rows:
+            r["place"] = 1 + sum(1 for o in rows if o["score"] > r["score"])
+        return rows
+
+    def state(self):
+        return {"phase": self.phase, "length": self.length, "remaining": self.remaining(),
+                "standings": self.standings(), "error": self.error, "log": self.log_lines[-12:]}
+
+
+# ------------------------------------------------------------ the pod's side
+def pod_start_for(edition, pod_settings, windowed, run=None):
+    """Firestorm's pod side - Launcher.exe through fsrun.exe, which starts
+    the pod's MW4 and waits for the console - in the edition's folder; any
+    left from before (its MW4 takes one console a run) stopped first."""
+    fsl = launcher_module("fslauncher")
+    game = folder(edition)
+    fsrun = os.path.join(game, "fsrun.exe")
+    if not os.path.isfile(fsrun):
+        raise ValueError("%s is not on this pod (%s)" % (edition, fsrun))
+    stop_pod_side()
+    log.info("starting %s's pod side", edition)
+    return subprocess.Popen([fsrun, "-exe", "Launcher.exe"], cwd=game, creationflags=NO_WINDOW)
+
+
+def stop_pod_side():
+    fsl = launcher_module("fslauncher")
+    old = [p["pid"] for p in fsl.processes(fresh=True) if p["role"] in ("pod", "pod launcher")]
+    if old:
+        subprocess.run(["taskkill", "/F"] + sum([["/PID", str(p)] for p in old], []), capture_output=True,
+                       creationflags=NO_WINDOW)
+        time.sleep(1.5)
+
+
+def pod_running():
+    fsl = launcher_module("fslauncher")
+    return any(p["role"] == "pod" for p in fsl.processes())       # (asked of Windows at most every 1.5 s)
+
+
+def latest_record(edition, since=0):
+    """The newest match record this pod's MW4 wrote since `since` (seconds)."""
+    career = launcher_module("career")
+    files = [f for f in glob.glob(os.path.join(folder(edition), "mw4files", "ctcl2", "*.pr"))
+             if os.path.getmtime(f) >= since]
+    if not files:
+        return None
+    try:
+        return career.read_record(max(files, key=os.path.getmtime))
+    except Exception as e:
+        log.warning("reading a match record: %s", e)
+        return None
+
+
+def make(edition):
+    """The adapter module's functions for one edition."""
+    class A:
+        GAME_ID = edition
+        MW4 = True              # its pod side starts at setup and runs on between matches
+
+        @staticmethod
+        def schema():
+            return schema_for(edition)
+
+        @staticmethod
+        def describe_seat(seat):
+            return describe_seat_for(edition, seat)
+
+        @staticmethod
+        def Match(settings, seats, on_change=None):
+            return MW4Match(edition, settings, seats, on_change)
+
+        @staticmethod
+        def pod_start(pod_settings, windowed, run=None):
+            return pod_start_for(edition, pod_settings, windowed, run)
+
+        @staticmethod
+        def pod_stop():
+            stop_pod_side()
+
+        @staticmethod
+        def pod_game_running():
+            return pod_running()
+
+        @staticmethod
+        def record(since=0):
+            return latest_record(edition, since)
+    return A
+
+
+firestorm = make("firestorm")
+ultimate = make("ultimate")

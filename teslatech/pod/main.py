@@ -108,6 +108,7 @@ class Pod:
         self.health = {}
         self.sign = plasma.Sign(self.s)
         self.proc = None                # the game, while this pod runs one
+        self.game_ad = None             # its adapter
         self.layout = self.screen_layout()
         self.screens = Screens([dict(l) for l in self.layout], windowed=windowed,
                                on_close=lambda: os._exit(0))
@@ -256,6 +257,9 @@ class Pod:
 
     # ------------------------------------------------------------ the game itself
     def game_running(self):
+        ad = self.game_ad
+        if ad and getattr(ad, "MW4", False):         # (fsrun.exe hands over and is gone)
+            return ad.pod_game_running()
         return bool(self.proc and self.proc.poll() is None)
 
     def start_game(self, run=None):
@@ -267,8 +271,10 @@ class Pod:
         if not ad:
             raise ValueError("%s cannot be launched from TeslaTech yet" % (game(self.v["game"]) or {}).get("name"))
         self.sign.release()             # the game drives the sign now
+        self.game_ad = ad
         self.proc = ad.pod_start(self.s, self.windowed, run)
-        threading.Thread(target=self._watch_game, args=(self.proc,), daemon=True).start()
+        if not getattr(ad, "MW4", False):
+            threading.Thread(target=self._watch_game, args=(self.proc,), daemon=True).start()
 
     def _watch_game(self, proc):
         code = proc.wait()
@@ -277,6 +283,9 @@ class Pod:
 
     def stop_game(self):
         p, self.proc = self.proc, None
+        ad, self.game_ad = self.game_ad, None
+        if ad and getattr(ad, "MW4", False):
+            ad.pod_stop()
         if p and p.poll() is None:
             log.info("stopping the game")
             p.terminate()
@@ -302,8 +311,13 @@ class Pod:
         seat = b.get("seat") or None
         if seat is not None and not isinstance(seat, dict):
             raise ValueError("seat: an object or null")
-        self.stop_game()
+        ad = games.adapter(gid)
+        mw4 = getattr(ad, "MW4", False)
+        if not (mw4 and seat and self.game_ad is ad and self.game_running()) or b.get("fresh"):
+            self.stop_game()
         self.set_view(state=proto.SETUP, game=gid, seat=seat, match=b.get("match"), result=None)
+        if mw4 and seat and not self.game_running():
+            self.start_game()           # Firestorm's pod side comes up now, behind the splash
 
     def cmd_launch(self, b):
         if self.v["state"] not in (proto.SETUP, proto.ENDED, proto.LAUNCHING):
@@ -316,7 +330,8 @@ class Pod:
         self.set_view(state=proto.INGAME)
 
     def cmd_end(self, b):
-        self.stop_game()
+        if not getattr(self.game_ad, "MW4", False):  # Firestorm's pod side runs on, for the next match
+            self.stop_game()
         res = {k: b.get(k) for k in ("place", "of", "score") if k in b}
         res.update(b.get("extra") or {})
         self.set_view(state=proto.ENDED, result=res)
@@ -498,6 +513,11 @@ class Pod:
                 u = urlparse(self.path)
                 if u.path == "/status":
                     return self.reply(200, pod.status())
+                if u.path == "/record":
+                    ad = games.adapter(pod.v["game"])
+                    since = float(parse_qs(u.query).get("since", ["0"])[0])
+                    rec = ad.record(since) if ad and hasattr(ad, "record") else None
+                    return self.reply(200, {"record": rec})
                 if u.path == "/inputs":
                     return self.reply(200, {"controllers": sysinfo.joysticks()})
                 if u.path == "/log":

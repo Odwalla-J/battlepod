@@ -186,9 +186,15 @@ function renderMatch(g) {
   else if (!m)
     html = `<div class="panel"><h2>Next match</h2><p style="color:#b9c3cd;font-size:18px;margin:0 0 16px">Seat the pilots and set the race up.</p>
       <button class="big primary" data-m="setup">Set up a match</button></div>`;
-  else if (m.status === "setup")
-    html = `<div class="panel"><h2>Ready to launch</h2>${seatsList(m)}
-      <div class="row"><button class="big primary" data-m="launch">Launch</button><button class="big ghost" data-m="setup">Change setup</button></div></div>`;
+  else if (m.status === "setup") {
+    const r = m.run, prep = r && r.phase !== "ready" ? r : null;
+    const head = !r || r.phase === "ready" ? "Ready to launch" : r.phase === "failed" ? "Not ready" : "Getting the pods ready";
+    html = `<div class="panel"><h2>${head}</h2>${seatsList(m)}
+      ${prep ? (prep.error ? `<p class="err">${esc(prep.error)}</p>` : `<div class="phase">Starting the game on the pods&hellip;</div>`)
+        + `<pre class="runlog">${esc((prep.log || []).join("\n"))}</pre>` : ""}
+      <div class="row"><button class="big primary" data-m="launch" ${prep ? "disabled" : ""}>Launch</button>
+      ${prep && prep.error ? `<button class="big" data-m="resend">Try again</button>` : ""}<button class="big ghost" data-m="setup">Change setup</button></div></div>`;
+  }
   else if (m.status === "launching") {
     const r = m.run || {};
     html = `<div class="panel"><h2>Launching</h2><div class="phase">${esc(PHASE[r.phase] || "Starting")}&hellip;</div>
@@ -219,6 +225,7 @@ async function matchAction(a) {
   if (a === "setup") return openSetup();
   if (a === "launch") return act("/api/match/launch", {});
   if (a === "again") return act("/api/match/again", {});
+  if (a === "resend") return act("/api/match/again", {});
   if (a === "end" && await confirmBox("End the match", "The race stops now, and the results are what the scores are.", "End the match", true))
     act("/api/match/end", {});
 }
@@ -239,8 +246,14 @@ async function openSetup() {
   buildSetup();
   go("setup");
 }
-function choiceSelect(f, v, attrs) {
-  return `<select ${attrs}>${f.options.map(o => `<option value="${esc(o[0])}" ${String(o[0]) === String(v) ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select>`;
+function choiceSelect(f, v, attrs, opts) {
+  return `<select ${attrs}>${(opts || f.options).map(o => `<option value="${esc(o[0])}" ${String(o[0]) === String(v) ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select>`;
+}
+// A field's choices: those that go with another's value (filter_by: a map that has the mode).
+function optionsOf(f, settings) {
+  if (!f.filter_by) return f.options;
+  const by = settings[f.filter_by];
+  return f.options.filter(o => !o[3] || o[3].includes(String(by)));
 }
 function picOf(f, v) { const o = f.options.find(o => o[0] === v); return o && o[2] ? o[2] : ""; }
 function buildSetup() {
@@ -250,12 +263,16 @@ function buildSetup() {
     const v = d.settings[f.key];
     if (f.type === "toggle")
       return `<label class="field toggle"><input type="checkbox" data-set="${f.key}" ${v === "1" ? "checked" : ""}> ${esc(f.label)}${f.help ? ` <small>- ${esc(f.help)}</small>` : ""}</label>`;
-    const pic = picOf(f, v);
-    return `<label class="field"><span>${esc(f.label)}</span>${choiceSelect(f, v, `data-set="${f.key}"`)}
+    const pic = picOf(f, v), opts = optionsOf(f, d.settings);
+    if (opts.length && !opts.some(o => String(o[0]) === String(v))) d.settings[f.key] = opts[0][0];
+    const help = f.help && typeof f.help === "object" ? f.help[v] : null;
+    return `<label class="field"><span>${esc(f.label)}</span>${choiceSelect(f, d.settings[f.key], `data-set="${f.key}"`, opts)}${help ? `<small>${esc(help)}</small>` : ""}
       ${f.options.some(o => o[2]) ? `<div class="map-frame"><img class="map-pic" data-pic="${f.key}" src="${esc(pic)}" ${pic ? "" : "hidden"} onerror="this.hidden=true"></div>` : ""}</label>`;
   }).join("");
   $$("[data-set]").forEach(el => el.addEventListener("change", () => {
     d.settings[el.dataset.set] = el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value;
+    if (sc.settings.some(f => f.filter_by === el.dataset.set || (f.help && typeof f.help === "object" && f.key === el.dataset.set)))
+      return buildSetup();          // the maps of this mode, its description
     const img = $(`[data-pic="${el.dataset.set}"]`);
     if (img) { const p = picOf(sc.settings.find(f => f.key === el.dataset.set), el.value); img.hidden = !p; if (p) img.src = p; }
   }));

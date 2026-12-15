@@ -85,6 +85,9 @@ class Console:
         self.game = st.get("game")
         self.setups = st.get("setups") or {}     # game -> its last setup {"settings", "seats"}
         self.match = None               # the match being set up, run, or just over
+        # Firestorm's pods and console have played a match since they were started: started afresh
+        # for the next (the shim's DirectDraw table fills after a few missions in one run of MW4).
+        self.mw4_played = self._mw4_console_up()
         self.browser = None
         log.info("TeslaTech console, version %s, game %s", conf.version(), self.game)
 
@@ -193,6 +196,7 @@ class Console:
             out.append({"key": ip, "address": ip, "num": n, "name": b.get("name"), "online": online,
                         "seen": int(now - p["seen"]), "state": b.get("state"), "game": b.get("game"),
                         "service": b.get("service", True), "pilot": b.get("pilot"), "version": b.get("version"),
+                        "game_running": bool(b.get("game_running")),
                         "warnings": warn, "errors": h.get("errors", 0), "controllers": h.get("controllers", 0),
                         "screens": h.get("screens", 0)})
         out.sort(key=lambda p: (p["num"] or 99, p["address"]))
@@ -209,6 +213,8 @@ class Console:
             raise ValueError("no such game: %s" % gid)
         if self.match and self.match["status"] in ("launching", "running"):
             raise ValueError("a match is running: end it first")
+        if self.game != gid and getattr(games.adapter(self.game), "MW4", False):
+            self.stop_mw4_console()
         self.game = gid or None
         self.match = None
         self.save_state()
@@ -274,8 +280,62 @@ class Console:
         self.match = {"game": gid, "status": "setup", "settings": settings, "seats": seats, "runner": None,
                       "results": None, "columns": sc.get("scoreboard") or {"score": "Score"}}
         self.push_setup()
+        self.prepare()
         self.bump()
         return {"message": "Sent to the pods"}
+
+    def seated(self, m):
+        """The seated pods with their addresses, in pod order."""
+        pods = {p["num"]: p for p in self.pod_list() if p["num"] and p["online"] and p["service"]}
+        out = []
+        for n in range(1, 5):
+            seat = m["seats"].get(str(n))
+            if not seat:
+                continue
+            p = pods.get(n)
+            if not p:
+                raise ValueError("pod %d (%s) is not ready: offline or out of service" % (n, seat["pilot"]))
+            out.append(dict(seat, pod=n, address=p["address"]))
+        return out
+
+    def prepare(self):
+        """A game whose pods get ready at setup (Firestorm, Ultimate): its
+        match made now, getting the pods and the game's console ready."""
+        m = self.match
+        ad = games.adapter(m["game"])
+        if not getattr(ad, "MW4", False):
+            return
+        try:
+            seats = self.seated(m)
+        except ValueError as e:
+            m["prep_error"] = str(e)
+            return
+        m["launched"] = seats
+        m["runner"] = ad.Match(m["settings"], seats, on_change=self._match_changed)
+        fresh = self.mw4_played
+        if fresh:
+            self.stop_mw4_console()
+            self.mw4_played = False
+
+        def ready(seat):
+            return any(p["num"] == seat["pod"] and p["online"] and p.get("game_running") for p in self.pod_list())
+        m["runner"].prepare(ready, fresh=fresh)
+
+    @staticmethod
+    def _mw4_console_up():
+        try:
+            from ..games import mw4
+            return bool(mw4.console_procs())
+        except Exception:
+            return False
+
+    def stop_mw4_console(self):
+        from ..games import mw4
+        procs = mw4.console_procs()
+        if procs:
+            log.info("closing the game's console")
+            subprocess.run(["taskkill", "/F"] + sum([["/PID", str(p["pid"])] for p in procs], []),
+                           capture_output=True, creationflags=0x08000000)
 
     def push_setup(self):
         """Each pod its seat: its pilot and ride on its splash, or none."""
@@ -286,8 +346,9 @@ class Console:
                 continue
             seat = m["seats"].get(str(p["num"]))
             shown = dict(ad.describe_seat(seat), pilot=seat["pilot"]) if seat else None
+            fresh = bool(getattr(ad, "MW4", False) and self.mw4_played)
             self.pool.submit(self._pod_call, p["address"], "/setup", {"game": m["game"], "seat": shown,
-                                                                     "match": m["settings"]})
+                                                                     "match": m["settings"], "fresh": fresh})
 
     def _pod_call(self, ip, path, body):
         try:
@@ -300,22 +361,23 @@ class Console:
         if not m or m["status"] not in ("setup", "ended"):
             raise ValueError("send a setup to the pods first")
         ad = games.adapter(m["game"])
-        pods = {p["num"]: p for p in self.pod_list() if p["num"] and p["online"] and p["service"]}
-        seats = []
-        for n in range(1, 5):
-            seat = m["seats"].get(str(n))
-            if not seat:
-                continue
-            p = pods.get(n)
-            if not p:
-                raise ValueError("pod %d (%s) is not ready: offline or out of service" % (n, seat["pilot"]))
-            seats.append(dict(seat, pod=n, address=p["address"]))
-        # The match first (a hub the pods join is up before they come), then the pods.
-        m["status"] = "launching"
-        m["launched"] = seats
-        m["results"] = None
-        m["runner"] = ad.Match(m["settings"], seats, on_change=self._match_changed)
-        m["runner"].start()
+        if getattr(ad, "MW4", False):
+            if not m.get("runner"):
+                raise ValueError(m.get("prep_error") or "send the setup to the pods again")
+            m["runner"].start()         # (refuses until the pods are ready)
+            self.mw4_played = True
+            seats = m["launched"]
+            m["status"] = "launching"
+            m["results"] = None
+            threading.Thread(target=self._records, args=(m,), daemon=True).start()
+        else:
+            seats = self.seated(m)
+            # The match first (a hub the pods join is up before they come), then the pods.
+            m["status"] = "launching"
+            m["launched"] = seats
+            m["results"] = None
+            m["runner"] = ad.Match(m["settings"], seats, on_change=self._match_changed)
+            m["runner"].start()
         try:
             for s in seats:
                 proto.call(s["address"], "/launch", {"run": m["runner"].pod_run(s)}, timeout=20)
@@ -325,6 +387,25 @@ class Console:
         log.info("launched %s: %s", m["game"], ", ".join("%d %s" % (s["pod"], s["pilot"]) for s in seats))
         self.bump()
         return {"message": "Launching"}
+
+    def _records(self, m):
+        """Firestorm's scoreboard: a seated pod's match record, as its MW4
+        writes it, while the match goes."""
+        r = m["runner"]
+        since = r.launched_at - 5
+        while self.match is m and m["status"] in ("launching", "running"):
+            self.take_record(m, since)
+            time.sleep(4)
+
+    def take_record(self, m, since):
+        for s in m["launched"]:
+            try:
+                rec = proto.call(s["address"], "/record?since=%d" % since, timeout=5).get("record")
+            except (OSError, ValueError):
+                continue
+            if rec:
+                m["runner"].take_record(rec)
+                return
 
     def _match_changed(self):
         m = self.match
@@ -344,6 +425,8 @@ class Console:
         """The match is over: every racer's place and score to its pod, and
         the results kept (for the server, and the receipts)."""
         r = m["runner"]
+        if getattr(r, "launched_at", None):             # the last of Firestorm's record
+            self.take_record(m, r.launched_at - 5)
         standings = r.standings()
         of = len(standings)
         m["results"] = {"game": m["game"], "settings": m["settings"], "ended": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -373,6 +456,7 @@ class Console:
             raise ValueError("no match to set up again")
         m["status"], m["runner"], m["results"] = "setup", None, None
         self.push_setup()
+        self.prepare()
         self.bump()
         return {}
 
