@@ -33,3 +33,6 @@ header { left: 0; right: 0; top: 0; padding: 1.6vh 4vw; background: linear-gradi
 #board .score { font-family: var(--mono); color: var(--phosphor); text-shadow: 0 0 10px rgba(125,255,106,.55); }
 #map { image-rendering: pixelated; }
 @keyframes blink { 50% { opacity: 0; } }
+/* the place in monospace needs more room than the condensed face did */
+#board li { grid-template-columns: 11vh 1fr auto; }
+#board .pl { font-size: 4.4vh; text-align: left; }
