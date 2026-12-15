@@ -110,6 +110,7 @@ function render() {
     $("#version").textContent = S.version;
     if (S.volume && document.activeElement !== vol) { vol.value = S.volume.centre; $("#vol-all-v").textContent = S.volume.centre; }
     renderUpdates();
+    if (document.activeElement !== $("#camera")) $("#camera").value = S.camera ? "1" : "0";
     const sv = S.server || {}, ro = sv.roster || {};
     const since = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
     const ok = sv.online === true || (sv.online == null && ro.source === "server");
@@ -618,6 +619,8 @@ async function loadPrinters() {
   $("#paper").value = String(pr.width || 576);
 }
 $("#printer").onchange = () => act("/api/printer", { name: $("#printer").value }, "Receipt printer set");
+$("#camera").onchange = () => act("/api/spectator/camera", { on: $("#camera").value === "1" },
+  $("#camera").value === "1" ? "The camera joins from the next setup" : "No camera from the next setup");
 $("#paper").onchange = () => act("/api/printer", { width: $("#paper").value }, "Paper width set");
 
 $("#shutdown-centre").onclick = async () => {

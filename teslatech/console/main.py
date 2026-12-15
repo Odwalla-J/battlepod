@@ -280,7 +280,7 @@ class Console:
                 "models": self.models(), "windowed": self.windowed, "seq": self.seq,
                 "playable": sorted(games.ADAPTERS), "match": self.match_state(), "server": self.uploads.status(),
                 "updates": self.updater.state(), "volume": self.volumes(),
-                "stray": self.stray()}
+                "stray": self.stray(), "camera": self.s.get("spectator", "camera", "0").strip() == "1"}
 
     # ------------------------------------------------------------ what the operator does
     def select(self, gid):
@@ -910,6 +910,10 @@ class Console:
                             con.s.set("printer", "name", str(body["name"] or ""))
                         if str(body.get("width", "")) in ("384", "512", "576"):
                             con.s.set("printer", "width", body["width"])
+                        return self.reply(200, {"ok": True})
+                    if p == "/api/spectator/camera":       # Firestorm's and Ultimate's own camera (games/mw4.py)
+                        con.s.set("spectator", "camera", "1" if body.get("on") else "0")
+                        con.bump()
                         return self.reply(200, {"ok": True})
                     if p == "/api/centre/shutdown":
                         return self.reply(200, dict({"ok": True}, **con.centre_shutdown()))

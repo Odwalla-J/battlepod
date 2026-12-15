@@ -121,22 +121,82 @@ def console_procs():
     return [p for p in launcher_module("fslauncher").processes(fresh=True) if p["role"] in ("console",)]
 
 
-def write_teslas(edition, seats):
+# The spectator camera: Firestorm's own camera ship - MW4 run as -ctcltype 3 at a station of the
+# centre, added to the match as a player with no 'Mech (CTCL_AddPlayer names it "Camera Ship"); it
+# follows the battle and shows the pilot it watches, the scoreboard and the clock. The centre's
+# originals put it on a PC of its own; here it is a station on the console PC at a loopback address
+# (the game refuses 127.0.0.1 and the PC's own), its launcher starting [Games] 1 - the camera.
+CAMERA_ADDRESS, CAMERA_NAME = "127.0.0.2", "Cameraship"
+
+
+def camera_on(seats):
+    """[spectator] camera = 1 in the console's settings - and no seated pod on
+    this PC (a PC has one station: its launcher holds the station's port)."""
+    if conf.Settings("console.ini").get("spectator", "camera", "0").strip() != "1":
+        return False
+    fsl = launcher_module("fslauncher")
+    return not any(fsl.on_this_pc(s["address"]) for s in seats)
+
+
+def write_teslas(edition, seats, camera=False):
     """[teslas] in the edition's ctcl.ini: the seated pods, in pod order,
-    named PodN; this PC's own pod (a one-PC centre) as the launcher lists it.
-    True if it changed."""
+    named PodN; this PC's own pod (a one-PC centre) as the launcher lists it;
+    the camera's station, marked *, when there is one - and this PC's
+    launcher then starting the camera. True if it changed."""
     fsl = launcher_module("fslauncher")
     path = os.path.join(folder(edition), "ctcl.ini")
     ctcl = fsl.Ini(path)
     before = list(ctcl.lines)
     pairs = [(s["address"], "%s, %s" % (pod_name(s["pod"]), s["address"])) for s in seats]
+    if camera:
+        pairs.append(("*" + CAMERA_ADDRESS, "%s, %s" % (CAMERA_NAME, CAMERA_ADDRESS)))
     ctcl.replace_section("teslas", pairs)
     both = any(fsl.on_this_pc(s["address"]) for s in seats)
     fsl.heal_teslas(ctcl, both)
+    game_cmd = ctcl.get("Games", "1", "")
+    fsrun = os.path.join(folder(edition), "fsrun.exe")
+    if camera and "-ctcltype 3" not in game_cmd:
+        ctcl.set("Games", "1", "%s -ctcltype 3 /gosnoblade" % fsrun)
+    elif not camera and both and "-ctcltype 3" in game_cmd:      # (this PC a pod again: its own game)
+        ctcl.set("Games", "1", "%s -mechview 1 -tmfds 1 -3dt -ctcltype 2 /gosnoblade" % fsrun)
     if ctcl.lines != before:
         ctcl.save()
         return True
     return False
+
+
+def move_to_monitor(pid, mon):
+    """A game window over a monitor ({x, y, w, h}) - the camera's, on the spectator's screen."""
+    user32 = ctypes.windll.user32
+    found = []
+    PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(h, lp):
+        p = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if p.value == pid and user32.IsWindowVisible(h):
+            found.append(h)
+        return True
+    user32.EnumWindows(PROC(cb), 0)
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
+    for h in found:
+        user32.SetWindowPos(h, wintypes.HWND(0), mon["x"], mon["y"], mon["w"], mon["h"], 0x0010 | 0x0040)
+    return bool(found)
+
+
+def camera_pids():
+    """The camera's MW4 (-ctcltype 3) on this PC."""
+    ps = ("Get-CimInstance Win32_Process -Filter \"Name='MW4.exe'\" | Where-Object { "
+          "$_.CommandLine -like '*-ctcltype 3*' } | ForEach-Object { $_.ProcessId }")
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                         creationflags=NO_WINDOW).stdout
+    return [int(x) for x in out.split() if x.isdigit()]
+
+
+def spectator_monitor():
+    from ..common import sysinfo
+    n = conf.Settings("console.ini").int("console", "spectator_monitor", 2)
+    return next((m for m in sysinfo.monitors() if m["n"] == n and n > 1), None)
 
 
 def move_off_screen(pid):
@@ -231,7 +291,8 @@ class MW4Match:
             self._log("not ready: %s" % e)
 
     def _start_console(self):
-            changed = write_teslas(self.edition, self.seats)
+            self.camera = camera_on(self.seats)
+            changed = write_teslas(self.edition, self.seats, self.camera)
             procs = console_procs()
             if procs and changed:
                 self._log("the pods changed: the console starts again")
@@ -243,6 +304,12 @@ class MW4Match:
                 game = folder(self.edition)
                 shim = launcher_module("fslauncher").Ini(os.path.join(game, "shim.ini"))
                 shim.set("profiles", "fill_console", "0")      # TeslaTech seats the pilots, not the shim's clicks
+                if self.camera:
+                    shim.set("rio.ctcl3", "control_port", "9102")     # (the console's is 9101)
+                    mon = spectator_monitor()
+                    if mon:
+                        shim.set("main.ctcl3", "fullscreen", "1")
+                        shim.set("main.ctcl3", "monitor", str(mon["n"]))
                 shim.save()
                 if not any(p["role"] == "report printer" for p in launcher_module("fslauncher").processes(fresh=True)):
                     # VWE's report printer: the pods write their match records (the scoreboard) for it
@@ -251,6 +318,12 @@ class MW4Match:
                     pr.wShowWindow = 7          # SW_SHOWMINNOACTIVE
                     subprocess.Popen([os.path.join(game, "fsrun.exe"), "-exe", "mw4print.exe"], cwd=game,
                                      startupinfo=pr, creationflags=NO_WINDOW)
+                if self.camera and not any(p["role"] == "pod launcher"
+                                           for p in launcher_module("fslauncher").processes(fresh=True)):
+                    self._log("starting the spectator camera's station")
+                    subprocess.Popen([os.path.join(game, "fsrun.exe"), "-exe", "Launcher.exe"], cwd=game,
+                                     creationflags=NO_WINDOW)
+                    time.sleep(4)
                 self._log("starting the game's console")
                 si = subprocess.STARTUPINFO()
                 si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
@@ -308,6 +381,12 @@ class MW4Match:
         for k in range(int(self.settings.get("bots") or 0)):
             lines.append({"kind": "bot", "skill": int(self.settings.get("skill") or 3), "mech": "random",
                           "team": k % 2})
+        cam = pods.get(CAMERA_NAME) if getattr(self, "camera", False) else None
+        if cam and cam.get("launcher") == 1 and cam.get("game_link") == 1 and cam.get("game_state") == 1:
+            lines.append({"kind": "camera", "pod": cam["i"]})
+            self._log("the spectator camera watches")
+        elif cam:
+            self._log("the spectator camera is not ready: the match goes on without it")
         opts = {"time_limit": int(self.settings.get("time_limit") or 10), "night": int(self.settings.get("night") or 0),
                 "visibility": int(self.settings.get("visibility") or 0),
                 # (the pods write their match records - the scoreboard - only for a battle report)
@@ -333,6 +412,7 @@ class MW4Match:
                 self.phase = "running"
                 self.started = time.time()
                 self._log("the match is on")
+                self._camera_window(True)
             if self.phase == "running":
                 pods = self.console_pods()
                 lost = [s["pod"] for s in self.seats if (pods.get(pod_name(s["pod"])) or {}).get("game_link") == 0]
@@ -352,8 +432,21 @@ class MW4Match:
                 break
             self.on_change()
         time.sleep(3)                   # the pods' records finished
+        self._camera_window(False)
         self.phase = "ended"
         self.on_change()
+
+    def _camera_window(self, on):
+        """The camera over the spectator's screen while the match runs; off it after, for the results
+        (between matches its game shows only a waiting screen)."""
+        if not getattr(self, "camera", False):
+            return
+        mon = spectator_monitor()
+        for pid in camera_pids():
+            if on and mon:
+                move_to_monitor(pid, mon)
+            else:
+                move_off_screen(pid)
 
     def end(self):
         self.stop_flag = True

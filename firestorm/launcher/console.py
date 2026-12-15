@@ -300,6 +300,14 @@ class Console:
         pods = st.get("pod", [])
         lines = []
         for ln in m.get("lines") or []:
+            if ln.get("kind") == "camera":
+                # the spectator camera: a station in the match with no 'Mech - CTCL_AddPlayer names a
+                # player whose 'Mech is -1 "Camera Ship", and its station runs MW4 -ctcltype 3
+                p = int(ln.get("pod"))
+                if 0 <= p < len(pods):
+                    lines.append({"slot": p, "mech": -1, "mech_name": "Camera Ship", "skin": 0, "decal": 0,
+                                  "name": "Camera"})
+                continue
             team = int(ln.get("team") or 0) % len(TEAMS)
             mech = ln.get("mech")
             mech = self.random_mech() if mech in (None, "", "random") else int(mech)
@@ -327,7 +335,7 @@ class Console:
                 skin, decal = (team, TEAM_DECALS[team]) if mode[3] else (BOT_SKIN, BOT_DECAL)
                 lines.append({"slot": -skill, "mech": mech, "mech_name": v or c, "skin": skin, "decal": decal,
                               "name": ""})
-        if not any(l["slot"] >= 0 for l in lines):
+        if not any(l["slot"] >= 0 and l["mech"] >= 0 for l in lines):
             raise ConsoleError("put a pilot in at least one pod")
         if len(lines) > MAX_PLAYERS:
             raise ConsoleError("at most %d in a match" % MAX_PLAYERS)
