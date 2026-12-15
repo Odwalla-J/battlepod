@@ -32,6 +32,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Firestorm and Ultimate: the third mission in one run of the game no
+  longer crashes.** The shim kept every DirectDraw object the game made in a
+  table of 16 and never let go of one; the game makes a new MFD and radar
+  object for each mission, so the table filled and the next mission's
+  devices went untracked (FAULT 00420186). The shim now frees a device's
+  slot, with the back buffer, primary and clipper it holds, when the game
+  releases the object - and, since the game often never releases an old
+  mission's MFD and radar objects, when a new one of the same kind arrives
+  and the old one has been set back to windowed. Tested: 13 missions in one
+  run of MW4, no table overflow, no crash. `firestorm/src/ddraw.c`
+  (`h_DDRelease`, `reclaim`).
+
 - **The scene pass does its normals with less repetition (Direct3D 11)**:
   the ground's smoothed normals were added to their 0.25 m grid once per
   triangle corner (~6 lookups a vertex) - each vertex's triangles are now

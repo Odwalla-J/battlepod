@@ -216,6 +216,8 @@ struct dev {
 	int lockfail;
 	LPDIRECTDRAWSURFACE7 screen;	/* the real primary, for [main] gpu_present */
 	LPDIRECTDRAWCLIPPER clip;
+	ULONG clipref;			/* the references on dd the clipper holds (measured) */
+	int left;			/* emulated, and set back to windowed: the game is done with it */
 };
 /* The main view's own size, when options.ini asks for one the game does not
  * know (main_mode); 0 otherwise. */
@@ -1127,6 +1129,13 @@ typedef HRESULT (WINAPI *CreateSurface_t)(void *, LPDDSURFACEDESC2, LPDIRECTDRAW
  * thread a millisecond and more a frame at 1600x1200 is gone, and the card
  * scales. [main] gpu_present = 0 reads it back and draws it as the other
  * displays are; so does a snapshot's frame, and anything the card refuses. */
+/* A DirectDraw object's reference count, by its own AddRef and Release. */
+static ULONG dd_refs(void *dd)
+{
+	((ULONG (WINAPI *)(void *))DD_ORIG(dd, 1))(dd);
+	return ((ULONG (WINAPI *)(void *))DD_ORIG(dd, 2))(dd);
+}
+
 static int gpu_present(struct dev *d, LPDIRECTDRAWSURFACE7 src)
 {
 	static int off = -1;
@@ -1144,7 +1153,11 @@ static int gpu_present(struct dev *d, LPDIRECTDRAWSURFACE7 src)
 		sd.dwFlags = DDSD_CAPS;
 		sd.ddsCaps.dwCaps = DDSCAPS_PRIMARYSURFACE;
 		hr = create(d->dd, &sd, &d->screen, NULL);
-		if (SUCCEEDED(hr)) hr = IDirectDraw7_CreateClipper((LPDIRECTDRAW7)d->dd, 0, &d->clip, NULL);
+		if (SUCCEEDED(hr)) {
+			ULONG before = dd_refs(d->dd);
+			hr = IDirectDraw7_CreateClipper((LPDIRECTDRAW7)d->dd, 0, &d->clip, NULL);
+			if (SUCCEEDED(hr)) d->clipref = dd_refs(d->dd) - before;
+		}
 		if (SUCCEEDED(hr)) hr = IDirectDrawClipper_SetHWnd(d->clip, 0, d->hwnd);
 		if (SUCCEEDED(hr)) hr = IDirectDrawSurface7_SetClipper(d->screen, d->clip);
 		if (FAILED(hr)) {
@@ -1722,6 +1735,7 @@ static HRESULT WINAPI h_SetCooperativeLevel(void *dd, HWND w, DWORD flags)
 
 	if (!d) d = dev_new(dd, K_MAIN);
 	if (!d) return DDERR_GENERIC;
+	d->left = !(flags & DDSCL_FULLSCREEN);
 	if (!d->emulated) {
 		d->emulated = 1;
 		d->serial = ++g_serial[d->kind];
@@ -1947,15 +1961,88 @@ static HRESULT WINAPI h_DDQueryInterface(void *dd, REFIID iid, void **out)
 	return hr;
 }
 
+/* The game makes new DirectDraw objects for each mission and releases the
+ * old ones. A device's slot is let go with its object, with what the shim
+ * holds on it - its stand-in back buffer, the main view's primary and
+ * clipper - or the table (16) fills and the third mission in one run of the
+ * game crashes. Each surface holds a reference on its DirectDraw object, so
+ * when the game lets go of its last, the shim's own are all that is left:
+ * they are dropped then, with the object held meanwhile, and the slot freed. */
+typedef ULONG (WINAPI *DDRelease_t)(void *);
+static ULONG WINAPI h_DDRelease(void *dd)
+{
+	DDRelease_t rel = (DDRelease_t)DD_ORIG(dd, 2), addref = (DDRelease_t)DD_ORIG(dd, 1);
+	struct dev *d;
+	ULONG n, ours;
+
+	EnterCriticalSection(&g_lock);
+	d = dev_of(dd);
+	if (!d) {
+		LeaveCriticalSection(&g_lock);
+		return rel(dd);
+	}
+	n = rel(dd);
+	ours = !!d->back + !!d->screen + (d->clip ? d->clipref : 0);
+	if (n && n <= ours) {
+		LPDIRECTDRAWSURFACE7 back = d->back, screen = d->screen;
+		LPDIRECTDRAWCLIPPER clip = d->clip;
+		d->back = d->screen = NULL;
+		d->clip = NULL;
+		addref(dd);			/* (alive until ours are gone) */
+		if (screen) IDirectDrawSurface7_SetClipper(screen, NULL);
+		if (clip) IDirectDrawClipper_Release(clip);
+		if (screen) IDirectDrawSurface7_Release(screen);
+		if (back) IDirectDrawSurface7_Release(back);
+		n = rel(dd);			/* 0: gone; more: surfaces the game still holds keep it */
+		say("dd %p (%s%d) let go: the shim's references dropped, %lu left, its slot free", dd,
+		    KIND[d->kind], d->serial, (unsigned long)n);
+		free(d->rgb);
+		memset(d, 0, sizeof *d);
+	} else if (!n) {
+		say("dd %p (%s%d) released: its slot free", dd, KIND[d->kind], d->serial);
+		free(d->rgb);
+		memset(d, 0, sizeof *d);
+	}
+	LeaveCriticalSection(&g_lock);
+	return n;
+}
+
+/* MW4 makes a new MFD and radar object for each mission and sets the old
+ * ones back to windowed as the mission ends, but often never releases them
+ * (on the pods' own cards as here: a leak of the game's). It uses one of each
+ * at a time, so when a new one comes, an old one of its kind that has been
+ * set back is done with: the shim lets go of what it holds and of the slot.
+ * (The game's own references are left as they are.) Under the lock. */
+static void reclaim(int kind)
+{
+	int i;
+	for (i = 0; i < MAX_DEVS; i++) {
+		struct dev *d = &g_dev[i];
+		LPDIRECTDRAWSURFACE7 back = d->back, screen = d->screen;
+		LPDIRECTDRAWCLIPPER clip = d->clip;
+		void *dd = d->dd;
+
+		if (!dd || d->kind != kind || !d->emulated || !d->left) continue;
+		d->dd = NULL;			/* (out of the table first: a release below can end the object) */
+		if (screen) IDirectDrawSurface7_SetClipper(screen, NULL);
+		if (clip) IDirectDrawClipper_Release(clip);
+		if (screen) IDirectDrawSurface7_Release(screen);
+		if (back) IDirectDrawSurface7_Release(back);
+		say("dd %p (%s%d) left behind by the game: its slot free", dd, KIND[d->kind], d->serial);
+		free(d->rgb);
+		memset(d, 0, sizeof *d);
+	}
+}
+
 static void hook_dd7(void *obj)
 {
-	static const int slots[] = { 0, DD_CreateSurface, DD_EnumDisplayModes, DD_FlipToGDISurface,
+	static const int slots[] = { 0, 2, DD_CreateSurface, DD_EnumDisplayModes, DD_FlipToGDISurface,
 				     DD_GetDisplayMode, DD_RestoreDisplayMode, DD_SetCooperativeLevel,
 				     DD_SetDisplayMode, DD_TestCooperativeLevel, DD_GetDeviceIdentifier };
-	static void *const fns[] = { h_DDQueryInterface, h_CreateSurface, h_EnumDisplayModes, h_FlipToGDISurface,
+	static void *const fns[] = { h_DDQueryInterface, h_DDRelease, h_CreateSurface, h_EnumDisplayModes, h_FlipToGDISurface,
 				     h_GetDisplayMode, h_RestoreDisplayMode, h_SetCooperativeLevel,
 				     h_SetDisplayMode, h_TestCooperativeLevel, h_GetDeviceIdentifier };
-	hook_vtable(g_ddvt, &g_nddvt, obj, 10, slots, fns, "IDirectDraw7");
+	hook_vtable(g_ddvt, &g_nddvt, obj, 11, slots, fns, "IDirectDraw7");
 }
 
 /* ------------------------------------------------ the exports we provide */
@@ -1981,7 +2068,7 @@ HRESULT WINAPI sh_DirectDrawCreateEx(GUID *g, LPVOID *out, REFIID iid, IUnknown 
 	    out ? *out : NULL);
 	if (SUCCEEDED(hr) && IsEqualGUID(iid, &IID_IDirectDraw7)) {
 		EnterCriticalSection(&g_lock);
-		if (kind) dev_new(*out, kind);
+		if (kind) { reclaim(kind); dev_new(*out, kind); }
 		else { struct dev *d = dev_of(*out); if (d) d->dd = NULL; }
 		LeaveCriticalSection(&g_lock);
 		hook_dd7(*out);
