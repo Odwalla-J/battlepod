@@ -283,6 +283,7 @@ class Pod:
                 [sys.executable, "-c", "import time; time.sleep(86400)"], creationflags=0x08000000)
             return
         self.game_ad = ad
+        self.view_node = (run or {}).get("seat")           # (whose view the cockpit shares: /view.mjpg)
         self.proc = ad.pod_start(self.s, self.windowed, run)
         if not getattr(ad, "MW4", False):
             threading.Thread(target=self._watch_game, args=(self.proc,), daemon=True).start()
@@ -612,6 +613,75 @@ class Pod:
                 self.console = con
             self.beacon_now.set()
 
+    # ------------------------------------------------------------ the pilot's view
+    def view_frame(self, last=0):
+        """The cockpit's latest frame (BattleTech 3.0, Red Planet: --share-view) as
+        (count, PIL image), or None - nothing shared, or nothing new since `last`."""
+        node = getattr(self, "view_node", None)
+        if not node or not self.game_running():
+            return None
+        import mmap
+        try:
+            m = mmap.mmap(-1, 16 + 480 * 360 * 3, tagname="Local\\battlepod-view-%d" % int(node),
+                          access=mmap.ACCESS_READ)
+        except (OSError, ValueError):
+            return None
+        try:
+            head = m[:16]
+            if head[:4] != b"BPVW":
+                return None
+            w, h, n = (int.from_bytes(head[k:k + 4], "little") for k in (4, 8, 12))
+            if n == last or w * h * 3 + 16 > len(m):
+                return None
+            from PIL import Image
+            return n, Image.frombytes("RGB", (w, h), m[16:16 + w * h * 3])
+        finally:
+            m.close()
+
+    def serve_view(self, h, stream):
+        """GET /view.jpg: the pilot's view now; /view.mjpg: as it goes (multipart JPEG, about 20 a
+        second), for the console's spectator screen. 404 when this pod's game shares none."""
+        import io
+        got = self.view_frame()
+        if not got:
+            return h.reply(404, {"error": "no view: this pod's game does not share one"})
+
+        def jpeg(img):
+            b = io.BytesIO()
+            img.save(b, "JPEG", quality=80)
+            return b.getvalue()
+        if not stream:
+            data = jpeg(got[1])
+            h.send_response(200)
+            h.send_header("Content-Type", "image/jpeg")
+            h.send_header("Content-Length", str(len(data)))
+            h.send_header("Access-Control-Allow-Origin", "*")
+            h.end_headers()
+            h.wfile.write(data)
+            return
+        h.send_response(200)
+        h.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+        h.send_header("Cache-Control", "no-store")
+        h.send_header("Access-Control-Allow-Origin", "*")
+        h.end_headers()
+        last, idle = 0, 0
+        try:
+            while idle < 100:                       # (5 s without a frame: the game has gone)
+                got = self.view_frame(last)
+                if not got:
+                    idle += 1
+                    time.sleep(0.05)
+                    continue
+                idle = 0
+                last, img = got
+                data = jpeg(img)
+                h.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(data))
+                h.wfile.write(data)
+                h.wfile.write(b"\r\n")
+                time.sleep(0.04)
+        except OSError:
+            pass                                    # (the viewer went)
+
     def serve(self):
         pod = self
 
@@ -646,6 +716,8 @@ class Pod:
                     return self.reply(200, {"record": rec})
                 if u.path == "/settings":
                     return self.reply(200, pod.settings_view())
+                if u.path in ("/view.mjpg", "/view.jpg"):
+                    return pod.serve_view(self, u.path.endswith(".mjpg"))
                 if u.path == "/inputs":
                     return self.reply(200, {"controllers": sysinfo.joysticks()})
                 if u.path == "/log":

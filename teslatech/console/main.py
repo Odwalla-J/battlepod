@@ -575,9 +575,14 @@ class Console:
         if not m:
             return None
         r = m.get("runner")
+        views = []
+        if m["status"] in ("launching", "running") and getattr(games.adapter(m["game"]), "POD_VIEW", False):
+            # the pilots' own views for the spectator's screen, straight from each pod
+            views = [{"pod": s["pod"], "pilot": s["pilot"], "url": "http://%s:%d/view.mjpg" % (s["address"], proto.POD_PORT)}
+                     for s in m.get("launched") or []]
         return {"game": m["game"], "status": m["status"], "settings": m["settings"], "seats": m["seats"],
                 "run": r.state() if r else None, "results": m.get("results"), "columns": m.get("columns"),
-                "map_name": m.get("map_name", ""), "prep_error": m.get("prep_error")}
+                "map_name": m.get("map_name", ""), "prep_error": m.get("prep_error"), "views": views}
 
     # ------------------------------------------------------------ receipts
     def receipt(self, i):

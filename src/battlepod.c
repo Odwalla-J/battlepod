@@ -1061,6 +1061,7 @@ static uint32_t dl_word(uint32_t ti_byte_addr, uint32_t i);
  * a Mech turns, walks or aims. A %d in FILE becomes the pod's node. */
 static const char *g_mechdump_path;
 static int g_netnode;			/* defined with --net's state below */
+static void view_share(const uint8_t *px);	/* --share-view, below */
 static FILE *g_mechdump;
 
 static void mech_dump(uint32_t ti_byte_addr, uint32_t at, uint32_t len)
@@ -2981,6 +2982,7 @@ static void live_pump(uint64_t step)
 				else
 					frame_draw(&f, &b, &models, 0);
 				SDL_UpdateTexture(g_vt, NULL, f.px, RAS_W * 3);
+				view_share(f.px);
 				drawn_at = now;
 				fresh = 1;
 				if (getenv("BATTLEPOD_FPS")) {
@@ -3008,6 +3010,7 @@ static void live_pump(uint64_t step)
 			frame_draw(&f, &g_frame_latest, &models, 0);
 			drawn_seq = g_frame_latest.seq;
 			SDL_UpdateTexture(g_vt, NULL, f.px, RAS_W * 3);
+			view_share(f.px);
 		}
 		/* With the strip, at least ten times a second: the panel changes
 		 * between frames too. */
@@ -4244,6 +4247,38 @@ static void frame_report(void)
 	}
 }
 
+/* --share-view: the live view's frames, for TeslaTech's spectator screen - the
+ * pilot's view of BattleTech 3.0 and Red Planet, served by the pod's program.
+ * Each drawn frame (at most 25 a second) is copied into a named shared
+ * memory block, Local\battlepod-view-<node>: "BPVW", the width, the height
+ * and a frame count (four u32, little-endian), then the picture, RGB, rows
+ * top down. A reader takes a frame when the count has moved on. */
+static int g_share_view;
+#ifdef _WIN32
+static uint8_t *g_share;
+static void view_share(const uint8_t *px)
+{
+	static HANDLE map;
+	static uint32_t n, last;
+	uint32_t now = GetTickCount();
+	if (!g_share_view || now - last < 40) return;
+	last = now;
+	if (!g_share) {
+		char name[64];
+		snprintf(name, sizeof name, "Local\\battlepod-view-%d", g_netnode);
+		map = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 16 + RAS_W * RAS_H * 3, name);
+		if (!map || !(g_share = MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 0))) { g_share_view = 0; return; }
+		memcpy(g_share, "BPVW", 4);
+		((uint32_t *)g_share)[1] = RAS_W;
+		((uint32_t *)g_share)[2] = RAS_H;
+	}
+	memcpy(g_share + 16, px, RAS_W * RAS_H * 3);
+	((volatile uint32_t *)g_share)[3] = ++n;
+}
+#else
+static void view_share(const uint8_t *px) { (void)px; }
+#endif
+
 /* --record: the pod's own frames, drawn as --frame-out draws one, piped to
  * ffmpeg at 25 a second of the pod's clock (g_clock_val, in hundredths), so
  * the video keeps the game's time however fast or slow the emulator ran. No
@@ -5275,6 +5310,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--frame-out") && i + 1 < argc) g_frameout = argv[++i];
 		else if (!strcmp(a, "--mech-dump") && i + 1 < argc) { g_mechdump_path = argv[++i]; g_capture = 1; }
 		else if (!strcmp(a, "--record") && i + 1 < argc) { g_recpath = argv[++i]; g_capture = 1; }
+		else if (!strcmp(a, "--share-view")) g_share_view = 1;
 		else if (!strcmp(a, "--snap") && i + 1 < argc) {
 			char path[512];
 			unsigned base, len, every;

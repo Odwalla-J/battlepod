@@ -30,6 +30,7 @@ NO_WINDOW = 0x08000000 | 0x00000200          # CREATE_NO_WINDOW | CREATE_NEW_PRO
 
 class HubGame:
     GAME_ID = ""
+    POD_VIEW = True         # the pods' cockpits share the pilot's view (--share-view, the pod's /view.mjpg)
     FOLDER = ""             # battletech | redplanet
     INI = ""                # the cockpit's settings file there
     PORT = 0
@@ -115,7 +116,8 @@ class HubGame:
         hub = cls.hub_module()
         argv = [exe, os.path.join(gf, "Full_Load_3_0")] + list(hub.POD_ARGS) + [
             "--net", "%s:%d" % (run["host"], int(run.get("port") or cls.PORT)),
-            "--net-node", str(int(run["seat"])), "--live-pod"] + cls.pod_extra_args()
+            "--net-node", str(int(run["seat"])), "--live-pod",
+            "--share-view"] + cls.pod_extra_args()        # (the pilot's view, for the spectator's screen)
         env = dict(os.environ, BATTLEPOD_INI=os.path.join(home, cls.INI))
         os.makedirs(os.path.join(home, "logs"), exist_ok=True)
         out = open(os.path.join(home, "logs", "join.log"), "w")

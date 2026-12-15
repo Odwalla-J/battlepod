@@ -8,7 +8,8 @@ import re
 
 from .hubgame import HubGame, HubMatch
 
-GAME_ID = "bt3"
+GAME_ID = "bt3"
+POD_VIEW = True         # the pilot's view to the spectator's screen (hubgame: --share-view)
 NOT_MECHS = {24, 170}           # the Drone and the Director
 PAINTS = [("0", "Desert"), ("1", "Green"), ("2", "Black"), ("3", "White"), ("4", "Grey"), ("5", "Red")]
 TRIMS = [("0", "Red trim"), ("1", "Green trim"), ("2", "Blue trim"), ("3", "Yellow trim"), ("4", "White trim"),

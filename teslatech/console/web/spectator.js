@@ -42,7 +42,19 @@ function render() {
     const top = ((m.results || {}).standings || [])[0];
     hero = top ? `<div><div class="small">Winner</div><div class="big">${esc(top.pilot)}</div><div class="bar"></div></div>` : "";
   }
-  $("#hero").innerHTML = showMap ? "" : hero;
+  // a pilot's own view, when the pods share them: the next pilot every 20 s, the map an inset
+  const views = status === "running" ? (m.views || []) : [];
+  const pov = views.length ? views[Math.floor(Date.now() / 20000) % views.length] : null;
+  $("#pov").hidden = !pov;
+  $("#left").classList.toggle("with-pov", !!pov);
+  if (pov) {
+    if ($("#pov-img").dataset.url !== pov.url) { $("#pov-img").dataset.url = pov.url; $("#pov-img").src = pov.url; }
+    const row = (run.standings || []).find(r => r.pod === pov.pod) || {};
+    $("#pov-tag").innerHTML = `${esc(pov.pilot)}<small>Pod ${pov.pod}${row.vehicle ? " &middot; " + esc(row.vehicle) : ""}${row.place ? " &middot; " + ordinal(row.place) : ""}</small>`;
+  } else if ($("#pov-img").dataset.url) {
+    $("#pov-img").dataset.url = ""; $("#pov-img").removeAttribute("src");     // (the stream closed)
+  }
+  $("#hero").innerHTML = showMap || pov ? "" : hero;
   if (showMap) loadMap(m);
 
   // the right: the clock, and the standings (or the line-up before a match)
@@ -64,6 +76,12 @@ function render() {
 setInterval(() => {
   if (clockAt) $("#clock").textContent = fmt(Math.max(0, Math.round(clockAt[0] - (Date.now() - clockAt[1]) / 1000)));
 }, 500);
+// (the pilot whose view is shown changes every 20 s, between the console's updates too)
+let povTurn = -1;
+setInterval(() => {
+  const t = Math.floor(Date.now() / 20000);
+  if (t !== povTurn) { povTurn = t; if (S) render(); }
+}, 1000);
 
 async function loadMap(m) {
   const key = m.game + "|" + (m.settings && m.settings.map);

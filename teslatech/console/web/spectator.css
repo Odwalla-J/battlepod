@@ -14,6 +14,14 @@ main { position: fixed; inset: 13vh 4vw 5vh 4vw; display: grid; grid-template-co
 main.wide { grid-template-columns: 0 1fr; }
 #left { position: relative; border-radius: 2vh; overflow: hidden; }
 #map { width: 100%; height: 100%; display: block; }
+/* a pilot's own view (BattleTech 3.0, Red Planet): the panel; the arena's map an inset in its corner */
+#pov { position: absolute; inset: 0; background: #000; }
+#pov img { width: 100%; height: 100%; object-fit: contain; display: block; image-rendering: auto; }
+#pov-tag { position: absolute; left: 2vh; bottom: 2vh; padding: 1.2vh 2.4vh; background: rgba(0, 0, 0, .7);
+  border-left: .8vh solid var(--accent); font-size: 4vh; font-weight: 700; letter-spacing: .04em; }
+#pov-tag small { display: block; font-size: 2.2vh; font-weight: 400; color: var(--muted); letter-spacing: .2em; text-transform: uppercase; }
+#left.with-pov #map { position: absolute; right: 2vh; top: 2vh; width: 28%; height: 34%; z-index: 2;
+  border: .4vh solid var(--accent); background: rgba(0, 0, 0, .75); }
 #hero { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; }
 #hero .big { font-size: 12vh; font-weight: 700; line-height: 1; letter-spacing: .02em; }
 #hero .small { font-size: 3vh; color: var(--muted); letter-spacing: .3em; text-transform: uppercase; margin-top: 2.5vh; }

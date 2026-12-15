@@ -11,6 +11,7 @@ import re
 from .hubgame import HubGame, HubMatch
 
 GAME_ID = "redplanet"
+POD_VIEW = True         # the pilot's view to the spectator's screen (hubgame: --share-view)
 FIRST_RACER = 131               # Vehicle_List's number for index 0, the Bug
 NOT_RACERS = {170, 171}         # the Director and the Camera Positioner
 DIRECTOR = ["--set-at", "0213BA74", "021FD602=00000013"]     # thing 9 a Director, as the race's pods have it
