@@ -53,6 +53,7 @@ DEFAULTS = {
     "console": {"kiosk": "1", "browser": "", "monitor": "1", "spectator_monitor": "2"},
     "models": {"dir": "", "bt3": "atlas", "firestorm": "mad_cat", "ultimate": "daishi"},
     "printer": {"name": "", "width": "576", "cut": "1"},
+    "server": {"url": "http://127.0.0.1:8770"},
 }
 EXIT_TO_WINDOWS, EXIT_RESTART = 3, 4
 POD_GET = {"status", "inputs", "log"}
@@ -86,6 +87,7 @@ class Console:
         self.game = st.get("game")
         self.setups = st.get("setups") or {}     # game -> its last setup {"settings", "seats"}
         self.match = None               # the match being set up, run, or just over
+        self.uploads = pilots.Uploads(self.s)       # results on their way to the server
         # Firestorm's pods and console have played a match since they were started: started afresh
         # for the next (the shim's DirectDraw table fills after a few missions in one run of MW4).
         self.mw4_played = self._mw4_console_up()
@@ -206,7 +208,7 @@ class Console:
     def snapshot(self):
         return {"version": conf.version(), "game": self.game, "games": GAMES, "pods": self.pod_list(),
                 "models": self.models(), "windowed": self.windowed, "seq": self.seq,
-                "playable": sorted(games.ADAPTERS), "match": self.match_state()}
+                "playable": sorted(games.ADAPTERS), "match": self.match_state(), "server": self.uploads.status()}
 
     # ------------------------------------------------------------ what the operator does
     def select(self, gid):
@@ -449,8 +451,15 @@ class Console:
                 time.sleep(1.5)
         standings = r.standings()
         of = len(standings)
-        m["results"] = {"game": m["game"], "settings": m["settings"], "ended": time.strftime("%Y-%m-%d %H:%M:%S"),
-                        "error": r.error, "standings": standings}
+        for row in standings:                   # each pilot's id, for the server's stats
+            seat = next((s for s in m["launched"] if s["pod"] == row.get("pod")), None)
+            if seat and seat.get("pilot_id"):
+                row["pilot_id"] = seat["pilot_id"]
+        m["results"] = {"id": "%s-%x" % (m["game"], int(time.time() * 1000)), "game": m["game"],
+                        "settings": m["settings"], "map_name": m.get("map_name", ""),
+                        "ended": time.strftime("%Y-%m-%d %H:%M:%S"), "error": r.error, "standings": standings}
+        if not r.error and any(not row.get("cpu") for row in standings):
+            self.uploads.add(m["results"])      # to the server, now or when it answers
         for s in m["launched"]:
             row = next((x for x in standings if x["pod"] == s["pod"]), None)
             body = {"place": row["place"], "of": of, "score": row["score"]} if row and not r.error else {}
@@ -727,7 +736,7 @@ class Console:
                             return self.reply(502, {"error": str(e)})
                     return self.reply(404, {"error": "no such thing"})
                 if p == "/api/pilots":
-                    return self.reply(200, {"pilots": pilots.load()})
+                    return self.reply(200, {"pilots": pilots.load(con.s), "server": con.uploads.status()})
                 if p.startswith("/api/setup/"):
                     try:
                         return self.reply(200, con.setup_for(p.split("/")[3]))
@@ -888,7 +897,25 @@ class Console:
         user32.EnumWindows(PROC(cb), 0)
         return found
 
+    def start_server(self):
+        """The pilots server on this PC ([server] url on 127.0.0.1/localhost,
+        as until the centre has its own server): started here, kept running
+        by boot.py - unless one already answers."""
+        from urllib.parse import urlparse as up
+        url = pilots.server_url(self.s)
+        if up(url).hostname not in ("127.0.0.1", "localhost"):
+            return
+        try:
+            pilots._get(url + "/api/ping", timeout=2)
+            return
+        except (OSError, ValueError):
+            pass
+        boot = os.path.join(conf.PKG, "boot.py")
+        subprocess.Popen([sys.executable, boot, "server"], cwd=conf.ROOT, creationflags=0x08000000)
+        log.info("the pilots server started on this PC")
+
     def run(self):
+        threading.Thread(target=self.start_server, name="server-start", daemon=True).start()
         for target in (self.who_loop, self.beacon_loop):
             threading.Thread(target=target, name=target.__name__, daemon=True).start()
         if self.want_browser:

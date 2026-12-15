@@ -49,6 +49,18 @@ body.mobile.menu-open { overflow: hidden; }
 /* a screen */
 .m-main { display: block; padding: 0 0 max(16px, env(safe-area-inset-bottom)); }   /* (not mechbay.css's desktop grid) */
 .m-view > .card { margin: 12px; }
+/* the garages, one per game (TeslaTech) */
+.m-games { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 12px 4px; }
+.m-games::-webkit-scrollbar { display: none; }
+.m-games button { flex: none; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.04); color: inherit;
+  border-radius: 999px; padding: 8px 14px; font: inherit; font-size: 13px; font-weight: 700; letter-spacing: .04em; white-space: nowrap; }
+.m-games button.on { background: var(--accent); color: #181006; border-color: var(--accent); }
+.g-show { position: relative; margin: 12px; min-height: 180px; border-radius: 14px; overflow: hidden;
+  background: radial-gradient(ellipse at 50% 120%, rgba(240,140,40,.25), transparent 60%), #0d1116; display: grid; place-items: center; }
+.g-show img { width: 100%; max-height: 240px; object-fit: contain; display: block; }
+.g-plate { position: absolute; left: 14px; top: 12px; right: 14px; }
+.g-plate .mech-title { font-size: 24px; line-height: 1.1; }
+.g-plate .mech-sub { font-size: 11px; font-weight: 700; }
 
 /* the 'Mech: the 3D view */
 .m-viewport { position: relative; height: 54vh; height: 54svh; min-height: 300px; max-height: 620px; overflow: hidden;

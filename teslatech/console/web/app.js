@@ -92,7 +92,16 @@ function render() {
   if (screen === "home") renderHome();
   if (screen === "game") renderGame();
   if (screen === "pods") renderPods();
-  if (screen === "settings") $("#version").textContent = S.version;
+  if (screen === "settings") {
+    $("#version").textContent = S.version;
+    const sv = S.server || {}, ro = sv.roster || {};
+    const since = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
+    const ok = ro.source === "server";
+    $("#server-status").innerHTML = `<div><span class="dot ${ok ? "ok" : "warn"}" style="display:inline-block;vertical-align:middle;margin-right:10px"></span>
+      ${ok ? "Connected" : ro.source === "cache" ? "Not answering: using the copy from " + esc(since(ro.at)) : ro.source ? "Not reached yet: the roster file" : "Not asked yet"}</div>
+      <div style="color:var(--muted);font-size:15px">${esc(sv.url || "")}</div>
+      <div>${sv.queue ? `<b style="color:var(--warn)">${sv.queue} match result${sv.queue === 1 ? "" : "s"} waiting to upload</b>` : "Every result uploaded"}</div>`;
+  }
   const anyWarn = S.pods.some(p => !p.online || p.warnings.length);
   $("#nav-pods-warn").hidden = !anyWarn;
 }
@@ -253,6 +262,8 @@ async function openSetup() {
   try { [su, pl] = await Promise.all([api("/api/setup/" + S.game), api("/api/pilots")]); }
   catch (e) { toast(e.message, true); return; }
   SETUP = su; ROSTER = pl.pilots || [];
+  if (pl.server && pl.server.roster && pl.server.roster.source !== "server")
+    toast("The pilots server is not answering: seating from the console's copy", true);
   const cur = S.match && S.match.game === S.game ? S.match : null;
   SETUP.draft = { settings: Object.assign({}, cur ? cur.settings : su.settings), seats: {} };
   for (const n of [1, 2, 3, 4]) {

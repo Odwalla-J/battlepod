@@ -33,6 +33,8 @@
     <div class="m-pilot" id="m-pilot"></div>
     <button class="burger" id="burger" aria-label="Menu" aria-controls="menu" aria-expanded="false"><span></span><span></span><span></span></button>
   </header>
+  <!-- the garages a TeslaTech server keeps: one per game (hidden on the launcher's own bay) -->
+  <div class="m-games" id="games-bar" hidden></div>
 
   <div class="m-scrim" id="scrim" hidden></div>
   <nav class="m-menu" id="menu" aria-label="Menu">
@@ -82,6 +84,25 @@
           <button id="ed-save" class="primary" type="button">Save to slot</button>
           <button id="ed-primary-btn" class="ghost" type="button">Make primary</button>
           <button id="ed-clear" class="ghost danger" type="button">Empty</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- a garage of another game than Firestorm's: its rides, their settings -->
+    <section id="v-garage" class="m-view" hidden>
+      <div class="g-show">
+        <img id="g-img" alt="" hidden>
+        <div class="g-plate"><div class="mech-title" id="g-title">&mdash;</div><div class="mech-sub" id="g-sub"></div></div>
+      </div>
+      <div class="card m-editor">
+        <div class="ed-head"><span id="g-slot">Slot 1</span><span class="primary-tag" id="g-primary" hidden>PRIMARY</span></div>
+        <div id="g-fields"></div>
+        <label>Nickname (optional)<input id="g-nick" maxlength="20" spellcheck="false"></label>
+        <div class="msg" id="g-msg"></div>
+        <div class="row m-actions">
+          <button id="g-save" class="primary" type="button">Save to slot</button>
+          <button id="g-primary-btn" class="ghost" type="button">Make primary</button>
+          <button id="g-clear" class="ghost danger" type="button">Empty</button>
         </div>
       </div>
     </section>

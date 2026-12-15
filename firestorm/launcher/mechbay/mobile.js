@@ -7,6 +7,9 @@ import {
 } from "./core.js";
 
 let pilot = null, cat = null, sel = 0, draft = null, tab = "mech", route = "";
+// The garages a TeslaTech server keeps (GET games): Firestorm's is the bay's own, above; each other game's
+// is five rides with that game's settings. bay: the garage shown; garage: its slots, primary.
+let games = null, bay = "firestorm", garage = null, gdraft = null;
 // a viewer's own conveniences (may be refused: a private window)
 const pref = {
   get(k, d) { try { const v = localStorage.getItem("mechbay-m-" + k); return v == null ? d : v; } catch (e) { return d; } },
@@ -48,6 +51,12 @@ for (const id of ["#si-name", "#si-pin", "#si-pin2"]) $(id).addEventListener("ke
 
 async function enter() {
   if (!cat) cat = await api("GET", "catalog");
+  if (!games) {
+    try { games = (await api("GET", "games")).games; } catch (e) { games = []; }     // the launcher's bay has none
+    bay = games.some((g) => g.id === pref.get("game", "firestorm")) ? pref.get("game", "firestorm") : "firestorm";
+    renderGames();
+  }
+  if (bay !== "firestorm") garage = await api("GET", "garage?game=" + bay);
   $("#signin").hidden = true; $("#app").hidden = false;
   fillChassisSelect($("#ed-chassis"), cat);
   renderPilot();
@@ -58,6 +67,74 @@ function renderPilot() {
   $("#m-pilot").textContent = pilot.name;
   renderMenuSlots();
 }
+
+// ---------------------------------------------------------------- the games' garages
+const gameOf = (id) => (games || []).find((g) => g.id === id);
+function renderGames() {
+  const bar = $("#games-bar");
+  bar.hidden = !games || games.length < 2;
+  if (bar.hidden) return;
+  bar.innerHTML = games.map((g) => `<button type="button" data-game="${g.id}" class="${g.id === bay ? "on" : ""}">${esc(g.name.replace("BattleTech: ", ""))}</button>`).join("");
+  for (const b of bar.querySelectorAll("button")) b.onclick = () => switchGame(b.dataset.game);
+}
+async function switchGame(id) {
+  if (id === bay || !leaveOk()) return;
+  bay = id; pref.set("game", id);
+  garage = id === "firestorm" ? null : await api("GET", "garage?game=" + id).catch((e) => { note(e.message); return null; });
+  renderGames(); renderPilot();
+  const h = "#slot=" + (((bay === "firestorm" ? pilot.primary : garage && garage.primary) || 0) + 1);
+  if (location.hash === h) go(); else location.hash = h;
+}
+const optName = (f, v) => { const o = f.options.find((o) => String(o[0]) === String(v)); return o ? o[1] : v; };
+const optPic = (f, v) => { const o = f.options.find((o) => String(o[0]) === String(v)); return o && o[2] ? o[2] : ""; };
+function rideTitle(g, r) {
+  if (!r) return ["Empty bay", "Choose for this slot"];
+  const [first, ...rest] = g.fields;
+  return [r.nickname || optName(first, r[first.key]), (r.nickname ? optName(first, r[first.key]) + " · " : "") +
+    rest.map((f) => optName(f, r[f.key])).filter((x) => x && x !== "None").join(", ")];
+}
+function newRide(g) { const r = {}; for (const f of g.fields) r[f.key] = String(f.default); r.nickname = ""; return r; }
+function pickRide(i) {
+  sel = i;
+  const g = gameOf(bay), r = garage.slots[i];
+  gdraft = r ? { ...r } : newRide(g);
+  renderRide();
+}
+function renderRide() {
+  const g = gameOf(bay), r = garage.slots[sel];
+  $("#g-slot").textContent = "Slot " + (sel + 1);
+  $("#g-primary").hidden = !(r && garage.primary === sel);
+  $("#g-fields").innerHTML = g.fields.map((f) => `<label>${esc(f.label)}<select data-f="${f.key}">${f.options.map((o) =>
+    `<option value="${esc(o[0])}" ${String(o[0]) === String(gdraft[f.key]) ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>`).join("");
+  for (const s of document.querySelectorAll("#g-fields select")) s.onchange = () => { gdraft[s.dataset.f] = s.value; showRide(); };
+  if (document.activeElement !== $("#g-nick")) $("#g-nick").value = gdraft.nickname || "";
+  $("#g-primary-btn").disabled = !r || garage.primary === sel;
+  $("#g-clear").disabled = !r;
+  $("#g-msg").textContent = ""; $("#g-msg").className = "msg";
+  showRide();
+}
+function showRide() {
+  const g = gameOf(bay), [t, sub] = rideTitle(g, gdraft), pic = optPic(g.fields[0], gdraft[g.fields[0].key]);
+  $("#g-title").textContent = t; $("#g-sub").textContent = sub;
+  $("#g-img").hidden = !pic; if (pic) $("#g-img").src = pic;
+}
+$("#g-nick").oninput = (e) => { gdraft.nickname = e.target.value; showRide(); };
+async function saveRide(ride) {
+  try {
+    garage = await api("PUT", "garage", { game: bay, slot: sel, ride });
+    renderMenuSlots(); pickRide(sel);
+    $("#g-msg").className = "msg ok"; $("#g-msg").textContent = ride ? "Saved to slot " + (sel + 1) : "Slot emptied";
+  } catch (e) { $("#g-msg").className = "msg"; $("#g-msg").textContent = e.message; }
+}
+$("#g-save").onclick = () => saveRide({ ...gdraft, nickname: (gdraft.nickname || "").trim() });
+$("#g-clear").onclick = () => { if (confirm("Empty slot " + (sel + 1) + "?")) saveRide(null); };
+$("#g-primary-btn").onclick = async () => {
+  try {
+    garage = await api("PUT", "garage/primary", { game: bay, slot: sel });
+    renderMenuSlots(); renderRide();
+    $("#g-msg").className = "msg ok"; $("#g-msg").textContent = "Primary: the console seats you in this one";
+  } catch (e) { $("#g-msg").className = "msg"; $("#g-msg").textContent = e.message; }
+};
 
 // ---------------------------------------------------------------- the menu
 function menu(open) {
@@ -74,6 +151,21 @@ $("#m-signout").onclick = async () => { try { await api("POST", "signout"); } ca
 
 function renderMenuSlots() {
   const box = $("#menu-slots"); box.innerHTML = "";
+  if (bay !== "firestorm" && garage) {
+    const g = gameOf(bay);
+    for (let i = 0; i < SLOTS; i++) {
+      const r = garage.slots[i], [t, sub] = rideTitle(g, r);
+      const a = document.createElement("a");
+      a.className = "m-item m-slot" + (r ? "" : " empty");
+      a.href = "#slot=" + (i + 1);
+      a.dataset.route = "slot=" + (i + 1);
+      a.innerHTML = `<span class="m-n">${i + 1}</span><span><b>${esc(t)}${r && garage.primary === i ? ' <span class="star">★ PRIMARY</span>' : ""}</b>
+        <small>${esc(sub)}</small></span>`;
+      box.appendChild(a);
+    }
+    markMenu();
+    return;
+  }
   for (let i = 0; i < SLOTS; i++) {
     const m = pilot.mechs[i];
     const a = document.createElement("a");
@@ -110,9 +202,12 @@ function go() {
   const h = location.hash.slice(1);
   route = /^(slot=[1-5]|pilot|pin)$/.test(h) ? h : "slot=" + ((pilot.primary || 0) + 1);
   markMenu();
-  for (const v of ["mech", "pilot", "pin"]) $("#v-" + v).hidden = true;
+  for (const v of ["mech", "pilot", "pin", "garage"]) $("#v-" + v).hidden = true;
   scrollTo(0, 0);
-  if (route.startsWith("slot=")) {
+  if (route.startsWith("slot=") && bay !== "firestorm" && garage) {
+    $("#v-garage").hidden = false;
+    pickRide(+route.slice(5) - 1);
+  } else if (route.startsWith("slot=")) {
     $("#v-mech").hidden = false;
     pickSlot(+route.slice(5) - 1);
     viewer.resize();
@@ -128,7 +223,7 @@ function go() {
 
 // ---------------------------------------------------------------- a slot's 'Mech
 const same = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
-const edited = () => draft && pilot && !same({ ...draft, nickname: (draft.nickname || "").trim() }, pilot.mechs[sel] || null)
+const edited = () => bay === "firestorm" && draft && pilot && !same({ ...draft, nickname: (draft.nickname || "").trim() }, pilot.mechs[sel] || null)
   && !(pilot.mechs[sel] == null && same(draft, newMech(cat)));
 function leaveOk() {
   return !route.startsWith("slot=") || !edited() || confirm("Leave slot " + (sel + 1) + " without saving its changes?");
@@ -226,6 +321,7 @@ async function showPilot() {
   $("#pl-msg").textContent = ""; $("#pl-msg").className = "msg";
   $("#pl-career").innerHTML = '<div class="hint">Loading your stats...</div>';
   $("#hs-list").innerHTML = "";
+  if (bay !== "firestorm") return showGameStats();
   let d;
   try { d = await api("GET", "career"); } catch (e) { $("#pl-career").innerHTML = `<div class="msg">${esc(e.message)}</div>`; return; }
   const c = d.me;
@@ -255,6 +351,22 @@ async function showPilot() {
   if (c && !c.matches) html += `<div class="hint hs-note">You're not on the list yet: it counts pilots once they've flown a match.</div>`;
   $("#hs-list").innerHTML = html || '<div class="hint">No matches flown yet.</div>';
 }
+async function showGameStats() {
+  const g = gameOf(bay);
+  let d;
+  try { d = await api("GET", "stats?game=" + bay); } catch (e) { $("#pl-career").innerHTML = `<div class="msg">${esc(e.message)}</div>`; return; }
+  const c = d.me || {}, cell = (v, k) => `<div><b>${v}</b><span>${k}</span></div>`;
+  $("#pl-career").innerHTML = `<div class="ed-head"><span>${esc(g.name)}</span></div>` + (c.matches
+    ? `<div class="cr-grid">${cell(num(c.matches), "matches")}${cell(num(c.wins), "wins")}${cell(num(c.podiums), "top three")}
+       ${cell(c.best == null ? "-" : num(c.best), "best score")}${cell(num(c.score), "total score")}${cell(num(Math.round(c.score / c.matches)), "average")}
+       ${cell(num(c.kills), g.id === "bt3" ? "kills" : "wrecked")}${cell(num(c.deaths), g.id === "bt3" ? "deaths" : "wrecks")}</div>`
+    : `<div class="hint">No ${esc(g.name)} matches yet.</div>`);
+  $("#hs-count").textContent = d.pilots ? d.pilots + (d.pilots === 1 ? " pilot" : " pilots") : "";
+  $("#hs-list").innerHTML = (d.board || []).map((r) => `<div class="hs-row${r.me ? " me" : ""}"><span class="hs-pos">${r.place}</span>
+    <span class="hs-who"><b>${esc(r.name)}</b><small>${num(r.matches)} matches</small></span>
+    <span class="hs-xp"><b>${num(r.wins)}</b><small>wins</small></span></div>`).join("") || '<div class="hint">No matches flown yet.</div>';
+}
+
 $("#pl-save").onclick = async () => {
   const name = $("#pl-name").value.trim();
   if (name === pilot.name) { $("#pl-msg").className = "msg"; $("#pl-msg").textContent = "That's your name already"; return; }

@@ -40,8 +40,8 @@ def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--child":
         return child(sys.argv[2])
     role = sys.argv[1] if len(sys.argv) > 1 else "pod"
-    if role not in ("pod", "console"):
-        sys.exit("boot.py pod|console")
+    if role not in ("pod", "console", "server"):
+        sys.exit("boot.py pod|console|server")
     py = sys.executable
     args = [py, os.path.abspath(__file__), "--child", role] + sys.argv[2:]
     pause = 1.0
