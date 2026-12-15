@@ -1,0 +1,35 @@
+/* The spectator's screen in the console's 1990s look (retro.css): steel,
+   phosphor, a CRT - big enough to read across a room. */
+:root {
+  --steel: #3a4038; --steel-hi: #8b9486; --steel-mid: #596155; --steel-lo: #12150f;
+  --panel-face: #232822; --well: #070908; --amber: #ffb12e; --phosphor: #7dff6a; --phosphor-dim: #3e8f35;
+  --mono: "Lucida Console", "Consolas", monospace; --stencil: "Bahnschrift", "Arial Narrow", sans-serif;
+  --raised: inset 2px 2px 0 var(--steel-hi), inset -2px -2px 0 var(--steel-lo), inset 4px 4px 0 var(--steel-mid), inset -4px -4px 0 #1d211b;
+  --sunken: inset 2px 2px 0 var(--steel-lo), inset -2px -2px 0 var(--steel-hi), inset 4px 4px 0 #050605, inset -4px -4px 0 var(--steel-mid);
+}
+* { border-radius: 0 !important; }
+body::before { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 50;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,.22) 0 2px, transparent 2px 5px),
+              radial-gradient(ellipse at 50% 50%, transparent 55%, rgba(0,0,0,.75) 100%); }
+#bg { background: radial-gradient(ellipse at 30% 110%, rgba(var(--accent-rgb), .18), transparent 60%), #0b0d0b; }
+header { left: 0; right: 0; top: 0; padding: 1.6vh 4vw; background: linear-gradient(180deg, #2c3229, #1c201a); box-shadow: var(--raised); }
+#game { font-family: var(--stencil); font-stretch: 75%; text-transform: uppercase; color: #eef2e6; text-shadow: 4px 4px 0 #000; }
+#sub { font-family: var(--mono); color: var(--phosphor); text-shadow: 0 0 8px rgba(125,255,106,.6); }
+#sub::before { content: "> "; }
+#left { background: var(--well); box-shadow: var(--sunken); }
+#hero .big { font-family: var(--stencil); font-stretch: 75%; color: var(--amber); text-shadow: 6px 6px 0 #000, 0 0 30px rgba(255,177,46,.45); }
+#hero .small { font-family: var(--mono); color: var(--phosphor); text-shadow: 0 0 8px rgba(125,255,106,.6); }
+#hero .small::after { content: "_"; animation: blink 1s steps(2) infinite; }
+#hero .bar { background: repeating-linear-gradient(90deg, var(--amber) 0 3vh, transparent 3vh 3.6vh); height: 1.2vh; }
+#clock { font-family: var(--mono); color: var(--amber); background: var(--well); box-shadow: var(--sunken); padding: 1.5vh 2.5vh;
+  text-shadow: 0 0 24px rgba(255,177,46,.75); font-size: 13vh; }
+#phase { font-family: var(--mono); color: var(--phosphor); text-shadow: 0 0 8px rgba(125,255,106,.6); }
+#phase::before { content: "// "; }
+#board li { background: var(--panel-face); border: 0; box-shadow: var(--raised); }
+#board li.first { background: #2b3128; box-shadow: var(--raised), 0 0 0 .4vh var(--amber); }
+#board .pl { font-family: var(--mono); color: var(--amber); text-shadow: 0 0 10px rgba(255,177,46,.6); }
+#board .name { font-family: var(--stencil); font-stretch: 75%; text-transform: uppercase; }
+#board .ride, #board .pod { font-family: var(--mono); color: var(--phosphor-dim); }
+#board .score { font-family: var(--mono); color: var(--phosphor); text-shadow: 0 0 10px rgba(125,255,106,.55); }
+#map { image-rendering: pixelated; }
+@keyframes blink { 50% { opacity: 0; } }

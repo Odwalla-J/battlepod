@@ -54,6 +54,20 @@ function confirmBox(title, text, yes, danger) {
   });
 }
 
+// The start: a few lines of a boot sequence while the first state arrives.
+(function boot() {
+  const el = document.getElementById("boot");
+  const lines = ["BIOS SHADOW .......... OK", "MEMORY TEST  640K ..... OK", "LOADING COMMAND CONSOLE",
+    "POD LINK ............. SCANNING", "TACTICAL DISPLAY ..... ONLINE", "", "READY."];
+  let i = 0;
+  const step = () => {
+    if (i < lines.length) { el.textContent += lines[i++] + "\n"; setTimeout(step, 110); }
+    else setTimeout(() => { el.classList.add("gone"); setTimeout(() => el.remove(), 400); }, 250);
+  };
+  el.addEventListener("click", () => (i = lines.length));
+  step();
+})();
+
 const es = new EventSource("/api/events");
 es.onmessage = e => { const first = !S; S = JSON.parse(e.data); if (first) start(); render(); };
 
@@ -110,7 +124,7 @@ function render() {
 function renderHome() {
   const ol = $("#games");
   if (ol.children.length !== S.games.length) {
-    ol.innerHTML = S.games.map((g, i) => `<li class="game" data-i="${i}" style="--c: rgb(${rgb(g)}); --crgb: ${rgb(g)}">
+    ol.innerHTML = S.games.map((g, i) => `<li class="game" data-i="${i}" data-n="${String(i + 1).padStart(2, "0")}" style="--c: rgb(${rgb(g)}); --crgb: ${rgb(g)}">
       <div class="name">${esc(g.name)}</div><div class="kind">${g.kind === "race" ? "Racing" : "'Mech combat"}</div>
       <div class="more"><p>${esc(BLURB[g.id] || "")}</p><button class="big primary" data-play="${g.id}">Play ${esc(g.name)}</button></div></li>`).join("");
     $$(".game", ol).forEach(li => {

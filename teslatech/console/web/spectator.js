@@ -79,7 +79,7 @@ function drawMap(positions) {
   cv.width = r.width * dpr; cv.height = r.height * dpr;
   const g = cv.getContext("2d");
   g.scale(dpr, dpr);
-  g.fillStyle = "rgba(8, 11, 15, .85)"; g.fillRect(0, 0, r.width, r.height);
+  g.fillStyle = "#070908"; g.fillRect(0, 0, r.width, r.height);
   let [x0, y0, x1, y1] = (mapData && mapData.bounds) || [-1000, -1000, 1000, 1000];
   const pad = Math.max(x1 - x0, y1 - y0) * .04;
   x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
@@ -87,14 +87,14 @@ function drawMap(positions) {
   const ox = (r.width - (x1 - x0) * scale) / 2, oy = (r.height - (y1 - y0) * scale) / 2;
   const sx = x => ox + (x - x0) * scale, sy = y => oy + (y - y0) * scale;
   // grid
-  g.strokeStyle = "rgba(255,255,255,.05)"; g.lineWidth = 1;
+  g.strokeStyle = "rgba(125,255,106,.08)"; g.lineWidth = 1;
   const step = Math.pow(10, Math.floor(Math.log10((x1 - x0) / 4)));
   for (let x = Math.ceil(x0 / step) * step; x < x1; x += step) { g.beginPath(); g.moveTo(sx(x), sy(y0)); g.lineTo(sx(x), sy(y1)); g.stroke(); }
   for (let y = Math.ceil(y0 / step) * step; y < y1; y += step) { g.beginPath(); g.moveTo(sx(x0), sy(y)); g.lineTo(sx(x1), sy(y)); g.stroke(); }
   // the map's objects
   const ro = Math.max(1.5, Math.min(5, 3 * scale));
   for (const [x, y, c] of (mapData && mapData.objects) || []) {
-    g.fillStyle = c === 2 ? "rgba(150,160,172,.55)" : "rgba(120,128,138,.4)";
+    g.fillStyle = c === 2 ? "rgba(125,255,106,.55)" : "rgba(125,255,106,.3)";
     g.fillRect(sx(x) - ro, sy(y) - ro, ro * 2, ro * 2);
   }
   // everyone
@@ -110,7 +110,7 @@ function drawMap(positions) {
       g.beginPath(); g.moveTo(0, -16); g.lineTo(11, 12); g.lineTo(0, 6); g.lineTo(-11, 12); g.closePath(); g.fill();
       g.restore();
     }
-    g.font = "600 18px Bahnschrift, Segoe UI, sans-serif"; g.fillStyle = "#eef1f5"; g.textAlign = "left";
+    g.font = "18px Lucida Console, Consolas, monospace"; g.fillStyle = "#ffb12e"; g.textAlign = "left";
     g.fillText(p.name || "", x + 16, y - 12);
   }
 }

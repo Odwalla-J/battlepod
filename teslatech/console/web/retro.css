@@ -1,0 +1,226 @@
+/* The console's look: 1990s software - Windows 95 chrome, the steel menus
+   of the MechWarrior games of the time - over app.css's layout. Bevelled
+   steel, title bars, amber and green phosphor, no rounded corners, and a CRT
+   over it all. */
+:root {
+  --steel: #3a4038;
+  --steel-hi: #8b9486;
+  --steel-mid: #596155;
+  --steel-lo: #12150f;
+  --panel-face: #232822;
+  --well: #070908;
+  --amber: #ffb12e;
+  --amber-dim: #a8701a;
+  --phosphor: #7dff6a;
+  --phosphor-dim: #3e8f35;
+  --alert: #ff4a35;
+  --title-a: #1c3a1a;
+  --title-b: #0e1a0c;
+  --mono: "Lucida Console", "Consolas", "Courier New", monospace;
+  --chrome: "Tahoma", "Microsoft Sans Serif", "Segoe UI", sans-serif;
+  --stencil: "Bahnschrift", "Arial Narrow", sans-serif;
+  --text: #d7dccf;
+  --muted: #8f9a86;
+  --dim: #5b6455;
+  --ok: var(--phosphor);
+  --warn: var(--amber);
+  --bad: var(--alert);
+  --radius: 0;
+  /* the bevels: raised (a button, a panel) and sunken (a field, a well) */
+  --raised: inset 1px 1px 0 var(--steel-hi), inset -1px -1px 0 var(--steel-lo),
+            inset 2px 2px 0 var(--steel-mid), inset -2px -2px 0 #1d211b;
+  --sunken: inset 1px 1px 0 var(--steel-lo), inset -1px -1px 0 var(--steel-hi),
+            inset 2px 2px 0 #050605, inset -2px -2px 0 var(--steel-mid);
+}
+
+html, body { font-family: var(--chrome); background: #0b0d0b; }
+body { letter-spacing: 0; }
+* { border-radius: 0 !important; }
+::selection { background: var(--amber); color: #000; }
+
+/* ---- the CRT: scanlines, a little flicker of light, the tube's dark corners */
+#vignette {                 /* behind the screens: the tube's dark corners, the right side's shade */
+  background:
+    radial-gradient(ellipse at 40% 50%, transparent 50%, rgba(0,0,0,.7) 100%),
+    linear-gradient(90deg, transparent 40%, rgba(5,7,5,.7) 66%, rgba(5,7,5,.85) 100%) !important;
+}
+body.dim #vignette { background: radial-gradient(ellipse at 50% 50%, transparent 50%, rgba(0,0,0,.7) 100%), rgba(5,7,5,.8) !important; }
+body::before {              /* over everything: the scanlines, faint */
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 45;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,.18) 0 1px, transparent 1px 3px);
+}
+#stage { image-rendering: pixelated; filter: saturate(.85) contrast(1.08); }
+body::after {               /* the phosphor's faint breathing */
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 40;
+  background: rgba(125, 255, 106, .015); animation: crt 6s infinite steps(60);
+}
+@keyframes crt { 50% { background: rgba(125, 255, 106, .03); } }
+
+/* ---- the top: a menu bar */
+#top { height: 64px; background: linear-gradient(180deg, #2c3229, #1c201a); box-shadow: var(--raised); padding: 0 18px; gap: 18px; }
+#now-game { font-family: var(--mono); font-size: 17px; letter-spacing: .08em; color: var(--phosphor);
+  text-shadow: 0 0 6px rgba(125,255,106,.55); }
+#now-game::before { content: "> "; color: var(--phosphor-dim); }
+#now-game b { color: var(--amber); text-shadow: 0 0 8px rgba(255,177,46,.6); }
+#nav { background: none; border: 0; padding: 0; gap: 4px; border-radius: 0; }
+#nav button { font-family: var(--chrome); font-weight: 700; font-size: 15px; letter-spacing: .04em; color: var(--text);
+  background: var(--steel); box-shadow: var(--raised); padding: 9px 18px; text-transform: uppercase; }
+#nav button:hover { color: #fff; }
+#nav button.on { background: #2a3127; box-shadow: var(--sunken); color: var(--amber); text-shadow: 0 0 6px rgba(255,177,46,.5); }
+#nav-pods-warn { background: var(--amber); width: 16px; height: 16px; font-size: 11px; }
+#clock { font-family: var(--mono); font-size: 18px; color: var(--phosphor); background: var(--well); box-shadow: var(--sunken);
+  padding: 8px 12px; min-width: 110px; text-align: center; text-shadow: 0 0 6px rgba(125,255,106,.55); }
+
+/* ---- type */
+main { inset: 64px 0 118px 0; }
+.eyebrow { font-family: var(--mono); font-size: 14px; letter-spacing: .18em; color: var(--amber); text-shadow: 0 0 6px rgba(255,177,46,.45); }
+.eyebrow::before { content: "// "; color: var(--amber-dim); }
+h1 { font-family: var(--stencil); font-stretch: 75%; text-transform: uppercase; letter-spacing: .04em; font-size: 70px;
+  color: #eef2e6; text-shadow: 3px 3px 0 #000, 0 0 18px rgba(255,177,46,.18); }
+p, .note { font-family: var(--chrome); }
+
+/* ---- panels: steel windows with a title bar (their first h2) */
+.panel { background: var(--panel-face); border: 0; box-shadow: var(--raised), 6px 6px 0 rgba(0,0,0,.45); backdrop-filter: none;
+  padding: 0 18px 16px; }
+.panel > h2:first-child, .podcard > .head, .modal-box > h3:first-of-type {
+  position: relative; margin: 3px -15px 14px; padding: 6px 70px 6px 10px; background: linear-gradient(90deg, var(--title-a), var(--title-b));
+  color: var(--amber); font-family: var(--chrome); font-size: 13px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
+  text-shadow: 0 0 6px rgba(255,177,46,.45); }
+.panel > h2:first-child::after, .modal-box > h3:first-of-type::after {    /* the window's buttons: for the look */
+  content: ""; position: absolute; right: 6px; top: 5px; width: 54px; height: 14px;
+  background:
+    linear-gradient(var(--steel), var(--steel)) 0 0 / 16px 14px no-repeat,
+    linear-gradient(var(--steel), var(--steel)) 19px 0 / 16px 14px no-repeat,
+    linear-gradient(var(--steel), var(--steel)) 38px 0 / 16px 14px no-repeat;
+  box-shadow: inset 0 0 0 1px #000; opacity: .9; }
+.muted-panel { opacity: .8; }
+
+/* ---- buttons: bevelled, pressed in when pressed */
+button.big, button.small { font-family: var(--chrome); font-weight: 700; text-transform: uppercase; letter-spacing: .06em;
+  color: var(--text); background: var(--steel); border: 0; box-shadow: var(--raised); transition: none; }
+button.big { font-size: 15px; padding: 13px 22px; }
+button.small { font-size: 12px; padding: 7px 11px; }
+button.big:hover, button.small:hover { background: #454c42; color: #fff; }
+button.big:active, button.small:active { box-shadow: var(--sunken); transform: none; padding-top: 14px; padding-bottom: 12px; }
+button.big.primary { background: var(--amber); color: #120c00; text-shadow: none;
+  box-shadow: inset 1px 1px 0 #ffe2a0, inset -1px -1px 0 #4a2f00, inset 2px 2px 0 #ffc760, inset -2px -2px 0 #8a5a10; }
+button.big.primary:hover { background: #ffc24f; filter: none; }
+button.big.danger, button.small.danger { color: #ff9a8c; }
+button.big.ghost { background: #2c3229; }
+button:disabled { opacity: .45; }
+button.small.on { background: #2a3127; box-shadow: var(--sunken); color: var(--amber); }
+
+/* ---- the five games: a list of programs */
+.game { background: var(--panel-face); border: 0; box-shadow: var(--raised); padding: 14px 18px 14px 64px; transition: none; }
+.game::before { left: 12px; top: 50%; bottom: auto; width: 38px; height: 38px; transform: translateY(-50%) !important;
+  background: var(--well); box-shadow: var(--sunken); }
+.game::after { content: attr(data-n); position: absolute; left: 12px; top: 50%; width: 38px; transform: translateY(-50%);
+  text-align: center; font-family: var(--mono); font-size: 16px; color: var(--c); text-shadow: 0 0 8px var(--c); }
+.game .name { font-family: var(--stencil); font-stretch: 75%; text-transform: uppercase; font-size: 30px; letter-spacing: .03em; }
+.game .kind { font-family: var(--mono); font-size: 12px; letter-spacing: .12em; color: var(--phosphor-dim); }
+.game .more p { font-family: var(--chrome); font-size: 16px; color: var(--text); }
+.game.focus { background: #2b3128; box-shadow: var(--sunken), 0 0 0 2px var(--amber); transform: none; padding: 16px 18px 16px 64px; }
+.game.focus .name::before { content: "\25B6  "; color: var(--amber); font-size: .7em; vertical-align: middle; animation: blink 1s steps(2) infinite; }
+.game.current .name::after { font-family: var(--mono); background: var(--well); box-shadow: var(--sunken); color: var(--phosphor);
+  letter-spacing: .1em; padding: 4px 8px; }
+@keyframes blink { 50% { opacity: 0; } }
+
+/* ---- the chosen game, the match */
+#game-blurb { font-family: var(--chrome); color: var(--text); font-size: 17px; }
+#game-pods li { font-family: var(--mono); font-size: 16px; }
+#game-pods .n { color: var(--amber); }
+.match-seats { font-family: var(--mono); font-size: 16px; }
+.match-seats b { color: var(--amber); }
+.countdown { font-family: var(--mono); font-size: 88px; color: var(--amber); background: var(--well); box-shadow: var(--sunken);
+  padding: 10px 18px; display: inline-block; text-shadow: 0 0 14px rgba(255,177,46,.7); letter-spacing: .04em; }
+.phase { font-family: var(--mono); color: var(--phosphor); text-shadow: 0 0 6px rgba(125,255,106,.5); font-size: 24px; }
+.phase::after { content: "_"; animation: blink 1s steps(2) infinite; }
+table.board { font-family: var(--mono); font-size: 16px; background: var(--well); box-shadow: var(--sunken); }
+table.board th { font-family: var(--chrome); font-size: 11px; color: var(--amber); padding: 8px; background: #141813; }
+table.board td { border-top: 1px solid #1c211a; color: var(--phosphor); text-shadow: 0 0 5px rgba(125,255,106,.35); }
+table.board td.place { color: var(--amber); font-size: 22px; }
+table.board tr.first td { background: rgba(255,177,46,.12); }
+table.board tr.cpu td { color: var(--phosphor-dim); }
+.runlog { font-family: var(--mono); background: var(--well); box-shadow: var(--sunken); color: var(--phosphor-dim); padding: 8px 10px; }
+.err { font-family: var(--mono); color: var(--alert); }
+
+/* ---- fields: sunken, monospace */
+select, input[type=text] { font-family: var(--mono); font-size: 16px; color: var(--phosphor); background: var(--well); border: 0;
+  box-shadow: var(--sunken); padding: 10px 12px; text-shadow: 0 0 5px rgba(125,255,106,.35); }
+select:focus, input[type=text]:focus { background: #0b100a; box-shadow: var(--sunken), 0 0 0 2px var(--amber); }
+select option { background: #0b0d0b; color: var(--phosphor); }
+.field > span { font-family: var(--chrome); font-weight: 700; color: var(--amber); font-size: 12px; letter-spacing: .12em; }
+.field small { font-family: var(--chrome); color: var(--muted); }
+.toggle { font-family: var(--chrome); }
+.slider { font-family: var(--mono); color: var(--phosphor); }
+.map-frame { background: var(--well); box-shadow: var(--sunken); padding: 6px; }
+.map-pic { filter: invert(1) sepia(1) saturate(3) hue-rotate(50deg) brightness(.9); }     /* green phosphor plots */
+.ride-pic { box-shadow: var(--sunken); filter: sepia(.4) saturate(.8); }
+.suggest { background: #0b0d0b; box-shadow: var(--raised), 4px 4px 0 rgba(0,0,0,.5); border: 0; }
+.suggest div { font-family: var(--mono); color: var(--phosphor); font-size: 16px; }
+.suggest div:hover, .suggest div.on { background: var(--amber); color: #120c00; text-shadow: none; }
+.suggest .guest { color: var(--muted); }
+.seat { background: var(--panel-face); border: 0; box-shadow: var(--raised); }
+.seat-head .num { font-family: var(--mono); color: var(--amber); font-size: 26px; }
+.seat-head .podstate { font-family: var(--mono); }
+.pilot-pick .clear { color: var(--amber); }
+
+/* ---- pods */
+.podcard { background: var(--panel-face); border: 0; box-shadow: var(--raised), 6px 6px 0 rgba(0,0,0,.45); padding: 0 16px 14px; }
+.podcard.warn { box-shadow: var(--raised), 0 0 0 2px var(--amber), 6px 6px 0 rgba(0,0,0,.45); }
+.podcard.empty { box-shadow: var(--sunken); background: #141813; color: var(--dim); font-family: var(--mono); }
+.podcard > .head { margin: 3px -13px 12px; display: flex; padding-right: 10px; }
+.podcard .head .num { font-family: var(--mono); font-size: 15px; color: var(--amber); }
+.podcard .head .num::before { content: "POD "; }
+.podcard .state { font-family: var(--mono); color: var(--phosphor); text-shadow: 0 0 5px rgba(125,255,106,.4); font-size: 17px; }
+.podcard .meta { font-family: var(--chrome); }
+.podcard ul.warnings { font-family: var(--mono); }
+.pill { font-family: var(--mono); background: var(--well); box-shadow: var(--sunken); border-radius: 0; letter-spacing: .1em; font-size: 11px; }
+.pill.ok { background: var(--well); }
+.pill.warn { background: var(--well); }
+.pill.bad { background: var(--well); }
+#pod-extra .panel { padding-top: 14px; }
+
+/* ---- the LEDs */
+.dot { width: 12px; height: 12px; background: #262b24; box-shadow: inset 1px 1px 0 #000, inset -1px -1px 0 #4a5246; }
+.dot.ok { background: var(--phosphor); box-shadow: 0 0 8px var(--phosphor), inset -1px -1px 0 #2a6a22; }
+.dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber), inset -1px -1px 0 #7a5410; }
+.dot.bad { background: var(--alert); box-shadow: 0 0 8px var(--alert), inset -1px -1px 0 #7a1e14; }
+.dot.ok.pulse { animation: led 2s steps(2) infinite; }
+@keyframes led { 50% { box-shadow: 0 0 2px var(--phosphor), inset -1px -1px 0 #2a6a22; } }
+
+/* ---- the pods along the bottom: a taskbar */
+#podbar { height: 118px; background: linear-gradient(180deg, #2c3229, #1c201a); box-shadow: var(--raised); padding: 12px 16px; gap: 10px; }
+.podtab { background: #1a1e18; border: 0; box-shadow: var(--sunken); padding: 10px 14px; transition: none; }
+.podtab:hover { background: #20251e; }
+.podtab .num { font-family: var(--mono); color: var(--amber); font-size: 30px; text-shadow: 0 0 8px rgba(255,177,46,.5); }
+.podtab .st { font-family: var(--mono); color: var(--phosphor); font-size: 15px; text-shadow: 0 0 5px rgba(125,255,106,.45); }
+.podtab .sub { font-family: var(--chrome); font-size: 12px; }
+
+/* ---- dialogs: a 95 dialog box */
+#modal { background: rgba(0,0,0,.55); backdrop-filter: none; }
+.modal-box { background: var(--panel-face); border: 0; box-shadow: var(--raised), 8px 8px 0 rgba(0,0,0,.6); padding: 0 22px 20px; }
+.modal-box > h3:first-of-type { margin: 3px -19px 16px; font-size: 14px; }
+.modal-box .x { top: 6px; right: 8px; width: 20px; height: 18px; font-size: 14px; line-height: 14px; color: #000; background: var(--steel-hi);
+  box-shadow: var(--raised); z-index: 2; padding: 0; }
+.modal-box p { font-family: var(--chrome); color: var(--text); font-size: 16px; }
+.modal-box pre { font-family: var(--mono); background: var(--well); box-shadow: var(--sunken); color: var(--phosphor); padding: 10px; }
+.kv { font-family: var(--mono); font-size: 14px; }
+.kv dt { color: var(--amber); }
+#toast { font-family: var(--mono); background: #141813; border: 0; box-shadow: var(--raised), 4px 4px 0 rgba(0,0,0,.5); color: var(--phosphor); }
+#toast.bad { color: var(--alert); }
+.bar { background: var(--well); box-shadow: var(--sunken); height: 14px; }
+.bar i { background: repeating-linear-gradient(90deg, var(--phosphor) 0 8px, transparent 8px 10px); }
+.buttons span { font-family: var(--mono); background: var(--well); box-shadow: var(--sunken); }
+.buttons span.on { background: var(--amber); color: #000; box-shadow: none; }
+
+/* ---- chunky scrollbars */
+::-webkit-scrollbar { width: 16px; height: 16px; background: #1a1e18; }
+::-webkit-scrollbar-thumb { background: var(--steel); box-shadow: var(--raised); }
+::-webkit-scrollbar-button { height: 16px; background: var(--steel); box-shadow: var(--raised); }
+
+/* ---- the start: a boot sequence */
+#boot { position: fixed; inset: 0; z-index: 60; background: #050605; color: var(--phosphor); font-family: var(--mono);
+  font-size: 18px; line-height: 1.6; padding: 6vh 6vw; text-shadow: 0 0 6px rgba(125,255,106,.6); white-space: pre; }
+#boot::after { content: "_"; animation: blink 1s steps(2) infinite; }
+#boot.gone { opacity: 0; transition: opacity .35s steps(4); pointer-events: none; }
