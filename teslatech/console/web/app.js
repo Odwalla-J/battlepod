@@ -249,7 +249,8 @@ function renderMatch(g) {
   } else if (m.status === "running") {
     const r = m.run || {};
     countdownAt = r.remaining != null ? [r.remaining, Date.now()] : null;
-    html = `<div class="panel"><h2>Racing</h2><div class="countdown" id="countdown">${r.remaining != null ? fmtTime(r.remaining) : ""}</div>
+    html = `<div class="panel"><h2>${(game(m.game) || {}).kind === "race" ? "Racing" : "In battle"}</h2><div class="countdown" id="countdown">${r.remaining != null ? fmtTime(r.remaining) : ""}</div>
+      ${r.live_scores === false ? `<p class="note" style="margin:0 0 10px">This game gives its scores when the match ends: the line-up until then.</p>` : ""}
       ${board(r.standings || [], false, m.columns)}<button class="big danger" data-m="end">End match</button></div>`;
   } else {
     const res = m.results || {};

@@ -392,7 +392,8 @@ class MW4Match:
 
     def state(self):
         return {"phase": self.phase, "length": self.length, "remaining": self.remaining(),
-                "standings": self.standings(), "error": self.error, "log": self.log_lines[-12:]}
+                "standings": self.standings(), "error": self.error, "log": self.log_lines[-12:],
+                "live_scores": False}           # (the pods write their record as the match ends)
 
 
 # ------------------------------------------------------------ the pod's side

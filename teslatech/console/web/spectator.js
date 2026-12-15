@@ -48,8 +48,8 @@ function render() {
   // the right: the clock, and the standings (or the line-up before a match)
   clockAt = status === "running" && run.remaining != null ? [run.remaining, Date.now()] : null;
   $("#clock").textContent = clockAt ? fmt(run.remaining) : "";
-  $("#phase").textContent = { setup: "The line-up", launching: "The line-up", running: "Live standings",
-    ended: "Final results" }[status] || "";
+  $("#phase").textContent = { setup: "The line-up", launching: "The line-up",
+    running: run.live_scores === false ? "Scores at the end" : "Live standings", ended: "Final results" }[status] || "";
   let rows = [];
   if (status === "running") rows = run.standings || [];
   else if (status === "ended") rows = (m.results || {}).standings || [];
