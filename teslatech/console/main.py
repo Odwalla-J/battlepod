@@ -43,7 +43,7 @@ from urllib.parse import unquote, urlparse
 from ..common import conf, proto
 from ..common.games import GAMES, game
 from .. import games
-from . import pilots
+from . import pilots, updater
 
 log = logging.getLogger("console")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -88,6 +88,7 @@ class Console:
         self.setups = st.get("setups") or {}     # game -> its last setup {"settings", "seats"}
         self.match = None               # the match being set up, run, or just over
         self.uploads = pilots.Uploads(self.s)       # results on their way to the server
+        self.updater = updater.Updater(self)         # updates from a USB stick, to the pods
         # Firestorm's pods and console have played a match since they were started: started afresh
         # for the next (the shim's DirectDraw table fills after a few missions in one run of MW4).
         self.mw4_played = self._mw4_console_up()
@@ -199,7 +200,7 @@ class Console:
             out.append({"key": ip, "address": ip, "num": n, "name": b.get("name"), "online": online,
                         "seen": int(now - p["seen"]), "state": b.get("state"), "game": b.get("game"),
                         "service": b.get("service", True), "pilot": b.get("pilot"), "version": b.get("version"),
-                        "game_running": bool(b.get("game_running")),
+                        "game_running": bool(b.get("game_running")), "updating": b.get("updating"),
                         "warnings": warn, "errors": h.get("errors", 0), "controllers": h.get("controllers", 0),
                         "screens": h.get("screens", 0)})
         out.sort(key=lambda p: (p["num"] or 99, p["address"]))
@@ -208,7 +209,8 @@ class Console:
     def snapshot(self):
         return {"version": conf.version(), "game": self.game, "games": GAMES, "pods": self.pod_list(),
                 "models": self.models(), "windowed": self.windowed, "seq": self.seq,
-                "playable": sorted(games.ADAPTERS), "match": self.match_state(), "server": self.uploads.status()}
+                "playable": sorted(games.ADAPTERS), "match": self.match_state(), "server": self.uploads.status(),
+                "updates": self.updater.state()}
 
     # ------------------------------------------------------------ what the operator does
     def select(self, gid):
@@ -792,6 +794,12 @@ class Console:
                     if p == "/api/select":
                         con.select(body.get("game"))
                         return self.reply(200, {"ok": True, "game": con.game})
+                    if p == "/api/update/install":
+                        return self.reply(200, dict({"ok": True}, **con.updater.install()))
+                    if p.startswith("/api/pod/") and p.endswith("/update"):
+                        out = con.updater.push(p.split("/")[3])
+                        con.bump()
+                        return self.reply(200, out)
                     if p.startswith("/api/pod/"):
                         parts = p.split("/")
                         if len(parts) == 5 and parts[4] in POD_POST:
@@ -896,6 +904,16 @@ class Console:
             return True
         user32.EnumWindows(PROC(cb), 0)
         return found
+
+    def restart_server_for_update(self):
+        """The pilots server on this PC restarts into the update with the console."""
+        from urllib.parse import urlparse as up
+        url = pilots.server_url(self.s)
+        if up(url).hostname in ("127.0.0.1", "localhost"):
+            try:
+                pilots._post(url + "/api/exit", {"code": 5}, timeout=3)
+            except (OSError, ValueError):
+                pass
 
     def start_server(self):
         """The pilots server on this PC ([server] url on 127.0.0.1/localhost,

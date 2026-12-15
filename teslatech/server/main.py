@@ -287,6 +287,13 @@ class Server:
                             return self.send(200, srv.roster())
                         if u.path == "/api/results" and method == "POST":
                             return self.send(200, srv.take_results(body))
+                        if u.path == "/api/exit" and method == "POST":     # the console's: an update to put in
+                            if self.client_address[0] != "127.0.0.1":
+                                return self.send(403, {"error": "the console's own"})
+                            code = 5 if body.get("code") == 5 else 4
+                            self.send(200, {"ok": True})
+                            threading.Timer(0.5, lambda: os._exit(code)).start()
+                            return
                         if u.path == "/api/ping":
                             return self.send(200, {"ok": True, "version": conf.version()})
                         return self.send(404, {"error": "no such call"})

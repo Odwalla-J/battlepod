@@ -108,6 +108,7 @@ function render() {
   if (screen === "pods") renderPods();
   if (screen === "settings") {
     $("#version").textContent = S.version;
+    renderUpdates();
     const sv = S.server || {}, ro = sv.roster || {};
     const since = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
     const ok = ro.source === "server";
@@ -427,6 +428,7 @@ function renderPods() {
         <button class="small" data-a="details">Details</button>
         <button class="small" data-a="log">Log</button>
         <button class="small" data-a="service">${p.service ? "Take out of service" : "Put in service"}</button>
+        ${p.version && S.updates && S.updates.version && p.version !== S.updates.version ? `<button class="small" data-a="update">Update to ${esc(S.updates.version)}</button>` : ""}
         <button class="small" data-a="restart-app">Restart app</button>
         <button class="small danger" data-a="restart-pc">Restart PC</button>
         <button class="small danger" data-a="shutdown-pc">Shut down</button>
@@ -452,6 +454,7 @@ async function podAction(key, a) {
   if (a === "identify") return act(`/api/pod/${k}/identify`, { seconds: 8 }, name + " shows its number on every screen");
   if (a === "service") return act(`/api/pod/${k}/service`, { in: !p.service });
   if (a === "restart-app") return act(`/api/pod/${k}/app`, { action: "restart" }, name + " is restarting TeslaTech");
+  if (a === "update") return act(`/api/pod/${k}/update`, {}, name + " is updating");
   if (a === "restart-pc") {
     if (await confirmBox("Restart " + name, "The PC restarts and comes back in TeslaTech in a minute or two.", "Restart", true))
       act(`/api/pod/${k}/power`, { action: "restart" }, name + " is restarting");
@@ -516,6 +519,34 @@ const vol = $("#vol-all");
 try { vol.value = localStorage.getItem("vol-all") ?? 80; } catch { }
 $("#vol-all-v").textContent = vol.value;
 vol.oninput = () => { $("#vol-all-v").textContent = vol.value; try { localStorage.setItem("vol-all", vol.value); } catch { } };
+// Updates: a package on a USB stick; the pods first, then this console.
+function renderUpdates() {
+  const u = S.updates || {}, j = u.job || {}, f = u.found;
+  const pods = S.pods.filter(p => p.num).map(p => {
+    const st = j.pods && j.pods[p.num];
+    const up = p.updating && p.updating.step;
+    return `<div>Pod ${p.num}: <b>${esc(p.version || "?")}</b>${!p.online ? " (offline)" : ""}${st ? " &middot; " + esc(st) : up ? " &middot; " + esc(up) : ""}</div>`;
+  }).join("");
+  const busy = ["copying", "pods", "console"].includes(j.step);
+  const step = { copying: "Copying it onto the console", pods: "The pods are updating", console: "The console restarts into it",
+    done: "Done", failed: "Failed: " + (j.error || "") }[j.step] || "";
+  const html = `<div style="font-family:var(--mono);font-size:15px;line-height:1.6">
+      <div>This console: <b>${esc(u.version || S.version)}</b></div>${pods}</div>
+    ${f ? `<p style="margin:12px 0 6px">Version <b>${esc(f.version)}</b> on the USB stick${f.notes ? ": " + esc(f.notes) : ""}</p>
+      <button class="big primary" id="update-install" ${busy ? "disabled" : ""}>Install version ${esc(f.version)}</button>`
+      : `<p class="note">Plug in a USB stick with an update to install it here and on the pods.</p>`}
+    ${step ? `<p class="${j.step === "failed" ? "err" : ""}" style="margin-top:10px">${esc(step)}${busy ? "&hellip;" : ""}</p>` : ""}`;
+  const el = $("#updates");
+  if (el.dataset.html !== html) {
+    el.dataset.html = html; el.innerHTML = html;
+    const b = $("#update-install");
+    if (b) b.onclick = async () => {
+      if (await confirmBox("Install version " + f.version, "The pods update first (each restarts, about a minute), then this console restarts into it. Not during a match.", "Install", false))
+        act("/api/update/install", {});
+    };
+  }
+}
+
 async function loadPrinters() {
   const pr = await api("/api/printers").catch(() => ({ printers: [] }));
   $("#printer").innerHTML = `<option value="">None</option>` + (pr.printers || []).map(n =>

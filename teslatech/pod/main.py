@@ -28,6 +28,7 @@ Commands (TCP 8895, HTTP, JSON; only from the centre's own network):
     POST /config            {"number": 1-4, "name": "..."}
     POST /app               {"action": "restart" | "exit"}     (exit: to Windows)
     POST /power             {"action": "restart" | "shutdown"}
+    POST /update            {"url", "version", "sha256"} - fetched, checked, put in (not during a match)
 
     python -m teslatech.pod.main [--windowed]
 """
@@ -61,7 +62,7 @@ DEFAULTS = {
     "dev": {"windowed": "0"},
 }
 
-EXIT_TO_WINDOWS, EXIT_RESTART = 3, 4        # what boot.py does with this program's exit code
+EXIT_TO_WINDOWS, EXIT_RESTART, EXIT_INSTALL = 3, 4, 5        # what boot.py does with this program's exit code
 
 
 def setup_logging():
@@ -106,6 +107,7 @@ class Pod:
         self.changed = threading.Event()
         self.beacon_now = threading.Event()
         self.health = {}
+        self.updating = None            # {"version", "step", "error"} while an update comes in
         self.sign = plasma.Sign(self.s)
         self.proc = None                # the game, while this pod runs one
         self.game_ad = None             # its adapter
@@ -393,9 +395,52 @@ class Pod:
             return {"message": "not done (TESLATECH_NO_POWER)"}
         subprocess.Popen(["shutdown", flag, "/t", "2"], creationflags=0x08000000)
 
+    def cmd_update(self, b):
+        from ..common import updates
+        url, version, digest = b.get("url"), str(b.get("version") or ""), str(b.get("sha256") or "").lower()
+        if not url or not version or len(digest) != 64:
+            raise ValueError("url, version and sha256")
+        if self.v["state"] in (proto.LAUNCHING, proto.INGAME):
+            raise ValueError("not during a match")
+        if not updates.newer(version, conf.version()):
+            return {"message": "already %s" % conf.version()}
+        if self.updating and self.updating.get("step") not in ("failed",):
+            return {"message": "already updating"}
+        self.updating = {"version": version, "step": "downloading", "error": ""}
+        threading.Thread(target=self._update, args=(url, version, digest), name="update", daemon=True).start()
+        return {"message": "updating to %s" % version}
+
+    def _update(self, url, version, digest):
+        import urllib.request
+        from ..common import updates
+        path = conf.data_path("updates", "%s%s.zip" % (updates.PREFIX, version))
+        try:
+            log.info("update %s: downloading %s", version, url)
+            with urllib.request.urlopen(url, timeout=30) as r, open(path + ".part", "wb") as f:
+                while True:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            os.replace(path + ".part", path)
+            if updates.sha256(path) != digest:
+                raise ValueError("the download does not match the console's copy")
+            self.updating["step"] = "installing"
+            self.beacon_now.set()
+            updates.stage(path)
+            log.info("update %s: unpacked; restarting to put it in", version)
+            self.stop_game()
+            time.sleep(1)
+            os._exit(EXIT_INSTALL)
+        except Exception as e:
+            log.error("update %s failed: %s", version, e)
+            self.updating = {"version": version, "step": "failed", "error": str(e)}
+            self.beacon_now.set()
+
     COMMANDS = {"select": "cmd_select", "setup": "cmd_setup", "launch": "cmd_launch", "ingame": "cmd_ingame",
                 "end": "cmd_end", "reset": "cmd_reset", "service": "cmd_service", "identify": "cmd_identify",
-                "test": "cmd_test", "config": "cmd_config", "app": "cmd_app", "power": "cmd_power"}
+                "test": "cmd_test", "config": "cmd_config", "app": "cmd_app", "power": "cmd_power",
+                "update": "cmd_update"}
 
     # ------------------------------------------------------------ health
     def check_health(self):
@@ -446,6 +491,7 @@ class Pod:
         return {"t": "tt-pod", "v": proto.PROTO, "num": v["num"], "name": self.name(), "version": conf.version(),
                 "port": proto.POD_PORT, "state": v["state"], "game": v["game"], "service": self.service,
                 "pilot": (v["seat"] or {}).get("pilot"), "game_running": self.game_running(),
+                "updating": self.updating,
                 "health": {"warnings": h.get("warnings", []), "errors": h.get("errors", 0),
                            "controllers": len(h.get("controllers", [])), "screens": len(self.layout)}}
 
