@@ -299,11 +299,12 @@ Decisions taken on the way:
 - **Firestorm's scores** come from each pod's match record, written as the
   match ends - only if something happened in it (a hit, a kill); during a
   match its scoreboard is the line-up.
-- **A Firestorm pod's third mission in one run of MW4 crashes** (the
-  shim's table of DirectDraw objects, 16, is never freed): TeslaTech starts
-  the pods' game and the game's console afresh before each match after the
-  first. The fix belongs in the shim and reaches stock Firestorm: waiting
-  on the owner.
+- **A Firestorm pod's third mission in one run of MW4 crashed** (the
+  shim's table of DirectDraw objects, 16, was never freed). Fixed in the
+  shim with the owner's approval (2026-12-15): MW4 now runs match after
+  match. `[mw4] restart_between = 1` in the console's settings restarts the
+  pods' game and the game's console before each match after the first, as
+  before the fix, should it be wanted.
 - **The Black Speck** is left out of Red Planet 4.0: the Tesla Console
   lists it, the release has no such racer, and an egg with it crashes.
 

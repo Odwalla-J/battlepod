@@ -90,8 +90,9 @@ class Console:
         self.match = None               # the match being set up, run, or just over
         self.uploads = pilots.Uploads(self.s)       # results on their way to the server
         self.updater = updater.Updater(self)         # updates from a USB stick, to the pods
-        # Firestorm's pods and console have played a match since they were started: started afresh
-        # for the next (the shim's DirectDraw table fills after a few missions in one run of MW4).
+        # Firestorm's pods and console have played a match since they were started. The shim lets go
+        # of each mission's DirectDraw objects, so MW4 carries on from match to match; [mw4]
+        # restart_between = 1 starts it afresh before each match after the first all the same.
         self.mw4_played = self._mw4_console_up()
         self.browser = None
         log.info("TeslaTech console, version %s, game %s", conf.version(), self.game)
@@ -385,7 +386,7 @@ class Console:
             return
         m["launched"] = seats
         m["runner"] = ad.Match(m["settings"], seats, on_change=self._match_changed)
-        fresh = self.mw4_played
+        fresh = self.mw4_restart()
         if fresh:
             self.stop_mw4_console()
             self.mw4_played = False
@@ -426,9 +427,13 @@ class Console:
                 continue
             seat = m["seats"].get(str(p["num"]))
             shown = dict(ad.describe_seat(seat), pilot=seat["pilot"]) if seat else None
-            fresh = bool(getattr(ad, "MW4", False) and self.mw4_played)
+            fresh = bool(getattr(ad, "MW4", False) and self.mw4_restart())
             self.pool.submit(self._pod_call, p["address"], "/setup", {"game": m["game"], "seat": shown,
                                                                      "match": m["settings"], "fresh": fresh})
+
+    def mw4_restart(self):
+        """Firestorm's pods and console started afresh for this match: only if asked to."""
+        return self.mw4_played and self.s.get("mw4", "restart_between", "0").strip() == "1"
 
     def _pod_call(self, ip, path, body):
         try:
