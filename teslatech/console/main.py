@@ -564,7 +564,7 @@ class Console:
         r = m.get("runner")
         return {"game": m["game"], "status": m["status"], "settings": m["settings"], "seats": m["seats"],
                 "run": r.state() if r else None, "results": m.get("results"), "columns": m.get("columns"),
-                "map_name": m.get("map_name", "")}
+                "map_name": m.get("map_name", ""), "prep_error": m.get("prep_error")}
 
     # ------------------------------------------------------------ receipts
     def receipt(self, i):

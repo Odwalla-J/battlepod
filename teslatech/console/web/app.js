@@ -233,7 +233,7 @@ function renderMatch(g) {
     html = `<div class="panel"><h2>Next match</h2><p style="color:#b9c3cd;font-size:18px;margin:0 0 16px">Seat the pilots and set the race up.</p>
       <button class="big primary" data-m="setup">Set up a match</button></div>`;
   else if (m.status === "setup") {
-    const r = m.run, prep = r && r.phase !== "ready" ? r : null;
+    const r = m.run || (m.prep_error ? { phase: "failed", error: m.prep_error, log: [] } : null), prep = r && r.phase !== "ready" ? r : null;
     const head = !r || r.phase === "ready" ? "Ready to launch" : r.phase === "failed" ? "Not ready" : "Getting the pods ready";
     html = `<div class="panel"><h2>${head}</h2>${seatsList(m)}
       ${prep ? (prep.error ? `<p class="err">${esc(prep.error)}</p>` : `<div class="phase">Starting the game on the pods&hellip;</div>`)
