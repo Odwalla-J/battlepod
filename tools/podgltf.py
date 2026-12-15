@@ -250,6 +250,96 @@ def evaluate(data, var, lib=None, dist=0.0, depth=0):
     return m
 
 
+def evaluate_near(data, var):
+    """A model seen close up and whole, the way the emulator draws a 'Mech's
+    arms (src/mesh.h MESH_NEAR): every face-facing group drawn both ways
+    (`$300`/`$340` - the forearm and its gun sit behind them), a test of the
+    distance taking the near level of detail, a bare variable test - a
+    weapon pod's intact value - taken as intact; any other predicate (the
+    paint scheme's) evaluated. Calls carry on past themselves; a position is
+    walked once. No sub-models (`$460`)."""
+    w = words(data)
+    n = len(w)
+    m = Mesh()
+    if n < STREAM:
+        return m
+    seen = set()
+    work = [STREAM]
+    guard = 0
+    while work:
+        at = work.pop()
+        while at < n and guard < 400000:
+            guard += 1
+            if at in seen:
+                break
+            seen.add(at)
+            op = w[at]
+            at += 1
+            if op == 0x000:
+                break
+            if op == 0x020:
+                work.append(w[at] // 32)
+                at += 1
+            elif op == 0x2C0:
+                at = w[at] // 32
+            elif op in (0x320, 0x360):
+                end = pred_end(w, at)
+                prog = w[at:end]
+                if 0x0A0 in prog or 0x080 in prog[::2]:
+                    take = False                                # the near level of detail
+                elif end - at == 3 and w[at] == 0x020:
+                    take = True                                 # intact
+                else:
+                    take = pred_eval(w, at, var, 0.0)
+                    if op == 0x360:
+                        take = not take
+                at = w[end] // 32 if take else end + 1
+            elif op == 0x420:
+                at = pred_end(w, at) + 1
+            elif op in (0x300, 0x340):
+                work.append(w[at + 1] // 32)                    # both ways
+                at += 2
+            elif op == 0x0A0:
+                m.vert[w[at]] = (f32(w[at + 1]), f32(w[at + 2]), f32(w[at + 3]))
+                at += 4
+            elif op == 0x0C0:
+                base, cnt = w[at], w[at + 1]
+                for k in range(cnt):
+                    o = at + 2 + k * 3
+                    m.vert[base + k] = (f32(w[o]), f32(w[o + 1]), f32(w[o + 2]))
+                at += 2 + cnt * 3
+            elif op in (0x240, 0x260):
+                nv = w[at + 1]
+                if nv < 3 or nv > 64:
+                    break
+                m.poly.append((w[at + 2:at + 2 + nv], w[at + 2 + nv]))
+                at += 3 + nv
+            elif op in (0x4C0, 0x4E0):
+                m.mat[w[at]] = (0 if op == 0x4C0 else 1, f32(w[at + 1]), f32(w[at + 2]), f32(w[at + 3]))
+                at += 5
+            elif op in (0x520, 0x540):
+                if w[at + 3] in m.mat:
+                    m.mat[w[at]] = m.mat[w[at + 3]]
+                at += 5
+            elif op == 0x460:
+                at += 3
+            elif op == 0x160:
+                at += 2 + 3 * w[at + 1]
+            elif op == 0x1A0:
+                at += 2 + 2 * w[at + 1]
+            elif op in (0x560, 0x580):
+                at += 3 + w[at + 2]
+            elif op == 0x480:
+                at += 4
+            elif op == 0x4A0:
+                pass
+            elif op in FIXED:
+                at += FIXED[op]
+            else:
+                break
+    return m
+
+
 def run(data, vars_, lib):
     var = [0] * VARMAX
     for k, v in vars_.items():
@@ -400,6 +490,7 @@ def colour(c):
 # ------------------------------------------------------------------ the games
 
 ARMS = (516, 517)                   # every 'Mech's right and left arm assemblies
+HANG = ((1.38, 1.80, -1.50), (-1.38, 1.80, -1.50))     # where they hang off the root (516/517's node)
 CHASSIS_NAME = {451: "Loki", 452: "MadCat", 453: "Vulture", 454: "Thor", 455: "Sunder", 456: "Avatar"}
 
 
@@ -413,8 +504,13 @@ def bt3_mech(lib, parts, scheme, right, left):
     out = Mesh()
     for _node, rid, at in parts:
         out.merge(run(lib[rid], {1: scheme}, lib), at)
-    for rid in ARMS:
-        out.merge(run(lib[rid], {1: scheme, 4: right, 6: left, 44: 1, 46: 1}, lib))
+    for side, (rid, v) in enumerate(zip(ARMS, (right, left))):
+        if not 1 <= v <= 5:
+            continue
+        var = [0] * VARMAX
+        var[1] = scheme
+        out.merge(evaluate_near(lib[rid], var))                               # the shoulder
+        out.merge(evaluate_near(lib[500 + side * 10 + v], var), HANG[side])  # the arm it chose
     return out
 
 
