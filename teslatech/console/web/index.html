@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console</title>
+<link rel="stylesheet" href="app.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.min.js" } }</script>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="vignette"></div>
+
+<header id="top">
+  <div id="now-game"></div>
+  <nav id="nav">
+    <button data-go="home">Games</button>
+    <button data-go="pods">Pods <span id="nav-pods-warn" hidden>!</span></button>
+    <button data-go="settings">Settings</button>
+  </nav>
+  <div id="clock"></div>
+</header>
+
+<main>
+  <!-- the five games -->
+  <section id="home" class="screen">
+    <div class="home-side">
+      <div class="eyebrow">Choose a game</div>
+      <ol id="games"></ol>
+    </div>
+  </section>
+
+  <!-- the chosen game: the pods show it, waiting for a match -->
+  <section id="game" class="screen">
+    <div class="game-side">
+      <div class="eyebrow">Now playing</div>
+      <h1 id="game-name"></h1>
+      <p id="game-blurb"></p>
+      <div class="panel">
+        <h2>Pods</h2>
+        <ul id="game-pods"></ul>
+      </div>
+      <div class="panel muted-panel">
+        <h2>Match setup</h2>
+        <p>Pilots, ships and the game's settings are set here next (build step 3). The pods are showing this game's splash, awaiting setup.</p>
+      </div>
+      <div class="row">
+        <button class="big ghost" id="change-game">Change game</button>
+        <button class="big ghost" id="clear-game">No game</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- the pods' health -->
+  <section id="pods" class="screen">
+    <div class="eyebrow">Pods</div>
+    <div id="pod-grid"></div>
+    <div id="pod-extra"></div>
+  </section>
+
+  <!-- settings -->
+  <section id="settings" class="screen">
+    <div class="eyebrow">Settings</div>
+    <div class="settings-grid">
+      <div class="panel">
+        <h2>Volume</h2>
+        <label class="slider">Centre <input type="range" id="vol-all" min="0" max="100" value="80"><b id="vol-all-v">80</b></label>
+        <p class="note">Takes effect once the games are started from here (build step 3).</p>
+      </div>
+      <div class="panel">
+        <h2>Closing time</h2>
+        <p>Shuts every pod down, then this console.</p>
+        <button class="big danger" id="shutdown-centre">Shut down the centre</button>
+      </div>
+      <div class="panel" id="service-panel" hidden>
+        <h2>Service</h2>
+        <button class="big ghost" id="restart-console">Restart the console</button>
+        <button class="big danger" id="exit-windows">Exit to Windows</button>
+      </div>
+      <div class="panel">
+        <h2>About</h2>
+        <p>Version <b id="version"></b></p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer id="podbar"></footer>
+
+<div id="modal" hidden><div class="modal-box"><button class="x" id="modal-x">&times;</button><div id="modal-body"></div></div></div>
+<div id="toast" hidden></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
