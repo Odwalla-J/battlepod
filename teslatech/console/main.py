@@ -12,6 +12,12 @@ API (JSON):
     GET  /api/state                 the centre: game, games, pods, models
     GET  /api/events                the same, pushed (server-sent events) on every change
     POST /api/select                {"game": id or null} - every in-service pod follows
+    GET  /api/setup/<game>          the game's match setup: its settings and seats, and the last used
+    GET  /api/pilots                the pilots who can be seated
+    POST /api/match/setup           {"settings", "seats": {"1": {"pilot", ...} or null, ...}} - to the pods
+    POST /api/match/launch          the set-up match starts on the seated pods
+    POST /api/match/end             ends the running match early
+    POST /api/match/again           back to the setup (the pods: stand by), for the next match
     GET  /api/pod/<key>/<what>      status | inputs | log - asked of the pod
     POST /api/pod/<key>/<command>   identify | test | service | config | app | power | reset
     POST /api/centre/shutdown       every pod, then this PC
@@ -36,6 +42,8 @@ from urllib.parse import unquote, urlparse
 
 from ..common import conf, proto
 from ..common.games import GAMES, game
+from .. import games
+from . import pilots
 
 log = logging.getLogger("console")
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -73,7 +81,10 @@ class Console:
         self.pods = {}                  # address -> {"beacon": {...}, "seen": t}
         self.pushed = {}                # address -> when its game was last pushed
         self.pool = ThreadPoolExecutor(8)
-        self.game = self.load_state().get("game")
+        st = self.load_state()
+        self.game = st.get("game")
+        self.setups = st.get("setups") or {}     # game -> its last setup {"settings", "seats"}
+        self.match = None               # the match being set up, run, or just over
         self.browser = None
         log.info("TeslaTech console, version %s, game %s", conf.version(), self.game)
 
@@ -88,7 +99,7 @@ class Console:
     def save_state(self):
         tmp = conf.data_path("console-state.json.new")
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"game": self.game}, f)
+            json.dump({"game": self.game, "setups": self.setups}, f)
         os.replace(tmp, conf.data_path("console-state.json"))
 
     def bump(self):
@@ -189,13 +200,17 @@ class Console:
 
     def snapshot(self):
         return {"version": conf.version(), "game": self.game, "games": GAMES, "pods": self.pod_list(),
-                "models": self.models(), "windowed": self.windowed, "seq": self.seq}
+                "models": self.models(), "windowed": self.windowed, "seq": self.seq,
+                "playable": sorted(games.ADAPTERS), "match": self.match_state()}
 
     # ------------------------------------------------------------ what the operator does
     def select(self, gid):
         if gid and not game(gid):
             raise ValueError("no such game: %s" % gid)
+        if self.match and self.match["status"] in ("launching", "running"):
+            raise ValueError("a match is running: end it first")
         self.game = gid or None
+        self.match = None
         self.save_state()
         log.info("game: %s", self.game)
         self.pushed.clear()
@@ -204,6 +219,165 @@ class Console:
         for ip, b in targets:
             self.reconcile(ip, b)
         self.bump()
+
+    # ------------------------------------------------------------ matches
+    def setup_for(self, gid):
+        ad = games.adapter(gid)
+        if not ad:
+            raise ValueError("%s cannot be set up from here yet" % (game(gid) or {}).get("name", gid))
+        sc = ad.schema()
+        last = self.setups.get(gid) or {}
+        settings = {f["key"]: f["default"] for f in sc["settings"]}
+        settings.update({k: v for k, v in (last.get("settings") or {}).items() if k in settings})
+        seats = {}
+        for n in range(1, 5):
+            d = {f["key"]: f["default"] for f in sc["seat"]}
+            d.update(sc.get("seat_defaults", [{}] * 4)[n - 1])
+            seats[str(n)] = {"defaults": d, "last": (last.get("seats") or {}).get(str(n))}
+        return {"game": gid, "schema": sc, "settings": settings, "seats": seats}
+
+    def match_setup(self, body):
+        gid = self.game
+        ad = games.adapter(gid)
+        if not ad:
+            raise ValueError("choose a game that can be set up")
+        if self.match and self.match["status"] in ("launching", "running"):
+            raise ValueError("a match is running")
+        sc = ad.schema()
+        settings = {}
+        for f in sc["settings"]:
+            v = str((body.get("settings") or {}).get(f["key"], f["default"]))
+            if f["type"] == "choice" and v not in [o[0] for o in f["options"]]:
+                raise ValueError("%s: no such choice %s" % (f["label"], v))
+            settings[f["key"]] = v
+        seats, names = {}, set()
+        for n in range(1, 5):
+            raw = (body.get("seats") or {}).get(str(n))
+            if not raw or not str(raw.get("pilot") or "").strip():
+                seats[str(n)] = None
+                continue
+            name = " ".join(str(raw["pilot"]).split())[:20]
+            if name.lower() in names:
+                raise ValueError("%s is in two pods" % name)
+            names.add(name.lower())
+            seat = {"pilot": name, "pilot_id": raw.get("pilot_id")}
+            for f in sc["seat"]:
+                v = str(raw.get(f["key"], f["default"]))
+                if f["type"] == "choice" and v not in [o[0] for o in f["options"]]:
+                    raise ValueError("pod %d, %s: no such choice %s" % (n, f["label"], v))
+                seat[f["key"]] = v
+            seats[str(n)] = seat
+        if not names:
+            raise ValueError("seat at least one pilot")
+        self.setups[gid] = {"settings": settings, "seats": seats}
+        self.save_state()
+        self.match = {"game": gid, "status": "setup", "settings": settings, "seats": seats, "runner": None,
+                      "results": None}
+        self.push_setup()
+        self.bump()
+        return {"message": "Sent to the pods"}
+
+    def push_setup(self):
+        """Each pod its seat: its pilot and ride on its splash, or none."""
+        m = self.match
+        ad = games.adapter(m["game"])
+        for p in self.pod_list():
+            if not p["num"] or not p["online"] or not p["service"]:
+                continue
+            seat = m["seats"].get(str(p["num"]))
+            shown = dict(ad.describe_seat(seat), pilot=seat["pilot"]) if seat else None
+            self.pool.submit(self._pod_call, p["address"], "/setup", {"game": m["game"], "seat": shown,
+                                                                     "match": m["settings"]})
+
+    def _pod_call(self, ip, path, body):
+        try:
+            return proto.call(ip, path, body, timeout=15)
+        except (OSError, ValueError) as e:
+            log.warning("pod at %s: %s: %s", ip, path, e)
+
+    def match_launch(self):
+        m = self.match
+        if not m or m["status"] not in ("setup", "ended"):
+            raise ValueError("send a setup to the pods first")
+        ad = games.adapter(m["game"])
+        pods = {p["num"]: p for p in self.pod_list() if p["num"] and p["online"] and p["service"]}
+        seats = []
+        for n in range(1, 5):
+            seat = m["seats"].get(str(n))
+            if not seat:
+                continue
+            p = pods.get(n)
+            if not p:
+                raise ValueError("pod %d (%s) is not ready: offline or out of service" % (n, seat["pilot"]))
+            seats.append(dict(seat, pod=n, address=p["address"]))
+        for s in seats:
+            proto.call(s["address"], "/launch", {}, timeout=20)
+        m["status"] = "launching"
+        m["launched"] = seats
+        m["results"] = None
+        m["runner"] = ad.Match(m["settings"], seats, on_change=self._match_changed)
+        m["runner"].start()
+        log.info("launched %s: %s", m["game"], ", ".join("%d %s" % (s["pod"], s["pilot"]) for s in seats))
+        self.bump()
+        return {"message": "Launching"}
+
+    def _match_changed(self):
+        m = self.match
+        r = m and m.get("runner")
+        if not r:
+            return
+        if r.phase == "running" and m["status"] == "launching":
+            m["status"] = "running"
+            for s in m["launched"]:
+                self.pool.submit(self._pod_call, s["address"], "/ingame", {})
+        if r.phase == "ended" and m["status"] in ("launching", "running"):
+            m["status"] = "ended"
+            self.finish(m)
+        self.bump()
+
+    def finish(self, m):
+        """The match is over: every racer's place and score to its pod, and
+        the results kept (for the server, and the receipts)."""
+        r = m["runner"]
+        standings = r.standings()
+        of = len(standings)
+        m["results"] = {"game": m["game"], "settings": m["settings"], "ended": time.strftime("%Y-%m-%d %H:%M:%S"),
+                        "error": r.error, "standings": standings}
+        for s in m["launched"]:
+            row = next((x for x in standings if x["pod"] == s["pod"]), None)
+            body = {"place": row["place"], "of": of, "score": row["score"]} if row and not r.error else {}
+            self.pool.submit(self._pod_call, s["address"], "/end", body)
+        try:
+            path = conf.data_path("results", time.strftime("%Y%m%d-%H%M%S-") + m["game"] + ".json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(m["results"], f, indent=1)
+            log.info("results: %s", path)
+        except OSError as e:
+            log.warning("could not keep the results: %s", e)
+
+    def match_end(self):
+        m = self.match
+        if not m or m["status"] not in ("launching", "running"):
+            raise ValueError("no match is running")
+        m["runner"].end()
+        return {"message": "Ending the match"}
+
+    def match_again(self):
+        m = self.match
+        if not m or m["status"] in ("launching", "running"):
+            raise ValueError("no match to set up again")
+        m["status"], m["runner"], m["results"] = "setup", None, None
+        self.push_setup()
+        self.bump()
+        return {}
+
+    def match_state(self):
+        m = self.match
+        if not m:
+            return None
+        r = m.get("runner")
+        return {"game": m["game"], "status": m["status"], "settings": m["settings"], "seats": m["seats"],
+                "run": r.state() if r else None, "results": m.get("results")}
 
     def pod_address(self, key):
         with self.lock:
@@ -414,6 +588,18 @@ class Console:
                         except (OSError, ValueError) as e:
                             return self.reply(502, {"error": str(e)})
                     return self.reply(404, {"error": "no such thing"})
+                if p == "/api/pilots":
+                    return self.reply(200, {"pilots": pilots.load()})
+                if p.startswith("/api/setup/"):
+                    try:
+                        return self.reply(200, con.setup_for(p.split("/")[3]))
+                    except ValueError as e:
+                        return self.reply(400, {"error": str(e)})
+                if p.startswith("/art/"):           # the games' pictures: <root>/<game>/art/...
+                    parts = [x for x in p.split("/")[2:] if x not in ("", ".", "..")]
+                    if len(parts) >= 2 and parts[0] in games.ADAPTERS:
+                        return self.file(os.path.join(conf.find_dir(parts[0], "art"), *parts[1:]))
+                    return self.reply(404, {"error": "not found"})
                 if p.startswith("/models/"):
                     name = os.path.basename(p)
                     return self.file(os.path.join(con.models_dir(), name))
@@ -438,6 +624,14 @@ class Console:
                             out = proto.call(ip, "/" + parts[4], body, timeout=5)
                             con.bump()
                             return self.reply(200, out)
+                    if p == "/api/match/setup":
+                        return self.reply(200, dict({"ok": True}, **con.match_setup(body)))
+                    if p == "/api/match/launch":
+                        return self.reply(200, dict({"ok": True}, **con.match_launch()))
+                    if p == "/api/match/end":
+                        return self.reply(200, dict({"ok": True}, **con.match_end()))
+                    if p == "/api/match/again":
+                        return self.reply(200, dict({"ok": True}, **con.match_again()))
                     if p == "/api/centre/shutdown":
                         return self.reply(200, dict({"ok": True}, **con.centre_shutdown()))
                     if p == "/api/console/app":

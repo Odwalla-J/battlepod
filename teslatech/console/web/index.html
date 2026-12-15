@@ -40,14 +40,26 @@
         <h2>Pods</h2>
         <ul id="game-pods"></ul>
       </div>
-      <div class="panel muted-panel">
-        <h2>Match setup</h2>
-        <p>Pilots, ships and the game's settings are set here next (build step 3). The pods are showing this game's splash, awaiting setup.</p>
-      </div>
-      <div class="row">
+      <div id="match-panel"></div>
+      <div class="row" id="game-nav">
         <button class="big ghost" id="change-game">Change game</button>
         <button class="big ghost" id="clear-game">No game</button>
       </div>
+    </div>
+  </section>
+
+  <!-- setting up a match: the game's settings, and who sits where -->
+  <section id="setup" class="screen">
+    <div class="setup-head">
+      <div><div class="eyebrow">Match setup</div><h1 id="setup-title"></h1></div>
+      <div class="row">
+        <button class="big ghost" id="setup-cancel">Cancel</button>
+        <button class="big primary" id="setup-send">Send to the pods</button>
+      </div>
+    </div>
+    <div class="setup-body">
+      <div class="panel setup-settings"><h2>The match</h2><div id="setup-fields"></div></div>
+      <div class="setup-seats" id="setup-seats"></div>
     </div>
   </section>
 

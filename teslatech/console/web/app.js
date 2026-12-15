@@ -61,9 +61,9 @@ es.onmessage = e => { const first = !S; S = JSON.parse(e.data); if (first) start
 function go(name) {
   screen = name;
   $$(".screen").forEach(s => s.classList.toggle("on", s.id === name));
-  $$("#nav button").forEach(b => b.classList.toggle("on", b.dataset.go === name || (name === "game" && b.dataset.go === "home")));
+  $$("#nav button").forEach(b => b.classList.toggle("on", b.dataset.go === name || ((name === "game" || name === "setup") && b.dataset.go === "home")));
   stage.place(name === "home" || name === "game" ? 0.3 : 0.5);
-  document.body.classList.toggle("dim", name === "pods" || name === "settings");
+  document.body.classList.toggle("dim", name === "pods" || name === "settings" || name === "setup");
   render();
 }
 $$("#nav button").forEach(b => (b.onclick = () => go(b.dataset.go === "home" && S && S.game ? "game" : b.dataset.go)));
@@ -76,6 +76,7 @@ function start() {
   focus = Math.max(0, S.games.findIndex(g => g.id === S.game));
   const h = location.hash.slice(1);         // #pods, #settings: a screen to open on (for testing)
   go(["home", "game", "pods", "settings"].includes(h) ? h : S.game ? "game" : "home");
+  if (h === "setup" && S.game) openSetup();
 }
 
 function render() {
@@ -135,6 +136,7 @@ function renderGame() {
   if (!g) { go("home"); return; }
   $("#game-name").textContent = g.name;
   $("#game-blurb").textContent = BLURB[g.id] || "";
+  renderMatch(g);
   $("#game-pods").innerHTML = [1, 2, 3, 4].map(n => {
     const p = S.pods.find(p => p.num === n);
     const [cls, txt] = podLook(p, g);
@@ -146,6 +148,172 @@ $("#clear-game").onclick = async () => {
   if (await confirmBox("No game", "Every pod goes back to its idle screen.", "No game")) {
     await act("/api/select", { game: null }); S.game = null; go("home");
   }
+};
+
+// ---- the match on the game screen: set up, launch, follow, results
+const PHASE = { starting: "Starting the games", connecting: "Starting the games", loading: "Loading the track",
+  launching: "Launching", running: "Racing", ended: "Over" };
+let countdownAt = null;     // [seconds left, when the engine said so]
+function fmtTime(s) { return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
+
+function seatsList(m) {
+  const sc = SETUP && SETUP.game === m.game ? SETUP.schema : null;
+  const name = (key, v) => {
+    const f = sc && sc.seat.find(f => f.key === key);
+    const o = f && f.options.find(o => o[0] === v);
+    return o ? o[1] : v;
+  };
+  return `<ul class="match-seats">${[1, 2, 3, 4].map(n => {
+    const s = m.seats[n];
+    return `<li><b>POD ${n}</b>${s ? `${esc(s.pilot)} &middot; <span style="color:var(--muted)">${esc(name("vehicle", s.vehicle))}, ${esc(s.color || "")}</span>` : `<span style="color:var(--dim)">empty</span>`}</li>`;
+  }).join("")}</ul>`;
+}
+function board(rows, final) {
+  return `<table class="board"><tr><th>${final ? "Place" : "#"}</th><th>Pod</th><th>Pilot</th><th>Racer</th><th style="text-align:right">Score</th><th style="text-align:right">Zones</th><th style="text-align:right">Kills</th>${final ? "<th></th>" : ""}</tr>
+    ${rows.map(r => `<tr class="${r.place === 1 ? "first" : ""}"><td class="place">${r.place}</td><td>${r.pod}</td><td>${esc(r.pilot)}</td><td>${esc(r.vehicle)}</td>
+      <td class="num">${r.score}</td><td class="num">${r.scored}</td><td class="num">${r.kills}</td>
+      ${final ? `<td><button class="small" disabled title="Receipts come with the printer (build step 4)">Print</button></td>` : ""}</tr>`).join("")}</table>`;
+}
+function renderMatch(g) {
+  const el = $("#match-panel"), m = S.match && S.match.game === g.id ? S.match : null;
+  const busy = m && (m.status === "launching" || m.status === "running");
+  $("#game-nav").hidden = !!busy;
+  let html;
+  if (!S.playable.includes(g.id))
+    html = `<div class="panel muted-panel"><h2>Match setup</h2><p>The pods show ${esc(g.name)}'s splash. Setting its matches up from here comes next.</p></div>`;
+  else if (!m)
+    html = `<div class="panel"><h2>Next match</h2><p style="color:#b9c3cd;font-size:18px;margin:0 0 16px">Seat the pilots and set the race up.</p>
+      <button class="big primary" data-m="setup">Set up a match</button></div>`;
+  else if (m.status === "setup")
+    html = `<div class="panel"><h2>Ready to launch</h2>${seatsList(m)}
+      <div class="row"><button class="big primary" data-m="launch">Launch</button><button class="big ghost" data-m="setup">Change setup</button></div></div>`;
+  else if (m.status === "launching") {
+    const r = m.run || {};
+    html = `<div class="panel"><h2>Launching</h2><div class="phase">${esc(PHASE[r.phase] || "Starting")}&hellip;</div>
+      ${r.error ? `<p class="err">${esc(r.error)}</p>` : ""}<pre class="runlog">${esc((r.log || []).join("\n"))}</pre>
+      <button class="big danger" data-m="end">Stop</button></div>`;
+  } else if (m.status === "running") {
+    const r = m.run || {};
+    countdownAt = r.remaining != null ? [r.remaining, Date.now()] : null;
+    html = `<div class="panel"><h2>Racing</h2><div class="countdown" id="countdown">${r.remaining != null ? fmtTime(r.remaining) : ""}</div>
+      ${board(r.standings || [], false)}<button class="big danger" data-m="end">End match</button></div>`;
+  } else {
+    const res = m.results || {};
+    html = `<div class="panel"><h2>Results</h2>${res.error ? `<p class="err">${esc(res.error)}</p>` : ""}
+      ${board(res.standings || [], true)}
+      <div class="row"><button class="big primary" data-m="again">New match</button><button class="big ghost" data-m="setup">Change setup</button></div></div>`;
+  }
+  if (el.dataset.html !== html) {
+    el.dataset.html = html; el.innerHTML = html;
+    $$("[data-m]", el).forEach(b => (b.onclick = () => matchAction(b.dataset.m)));
+  }
+}
+setInterval(() => {
+  const c = $("#countdown");
+  if (c && countdownAt) c.textContent = fmtTime(Math.max(0, Math.round(countdownAt[0] - (Date.now() - countdownAt[1]) / 1000)));
+}, 500);
+
+async function matchAction(a) {
+  if (a === "setup") return openSetup();
+  if (a === "launch") return act("/api/match/launch", {});
+  if (a === "again") return act("/api/match/again", {});
+  if (a === "end" && await confirmBox("End the match", "The race stops now, and the results are what the scores are.", "End the match", true))
+    act("/api/match/end", {});
+}
+
+// ---- the setup screen
+let SETUP = null, ROSTER = [];
+async function openSetup() {
+  let su, pl;
+  try { [su, pl] = await Promise.all([api("/api/setup/" + S.game), api("/api/pilots")]); }
+  catch (e) { toast(e.message, true); return; }
+  SETUP = su; ROSTER = pl.pilots || [];
+  const cur = S.match && S.match.game === S.game ? S.match : null;
+  SETUP.draft = { settings: Object.assign({}, cur ? cur.settings : su.settings), seats: {} };
+  for (const n of [1, 2, 3, 4]) {
+    const d = su.seats[n].defaults, prev = cur ? cur.seats[n] : su.seats[n].last;
+    SETUP.draft.seats[n] = Object.assign({}, d, prev || {}, prev ? {} : { pilot: "" });
+  }
+  buildSetup();
+  go("setup");
+}
+function choiceSelect(f, v, attrs) {
+  return `<select ${attrs}>${f.options.map(o => `<option value="${esc(o[0])}" ${String(o[0]) === String(v) ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select>`;
+}
+function picOf(f, v) { const o = f.options.find(o => o[0] === v); return o && o[2] ? o[2] : ""; }
+function buildSetup() {
+  const sc = SETUP.schema, d = SETUP.draft, g = game(S.game);
+  $("#setup-title").textContent = g.name;
+  $("#setup-fields").innerHTML = sc.settings.map(f => {
+    const v = d.settings[f.key];
+    if (f.type === "toggle")
+      return `<label class="field toggle"><input type="checkbox" data-set="${f.key}" ${v === "1" ? "checked" : ""}> ${esc(f.label)}${f.help ? ` <small>- ${esc(f.help)}</small>` : ""}</label>`;
+    const pic = picOf(f, v);
+    return `<label class="field"><span>${esc(f.label)}</span>${choiceSelect(f, v, `data-set="${f.key}"`)}
+      ${f.options.some(o => o[2]) ? `<div class="map-frame"><img class="map-pic" data-pic="${f.key}" src="${esc(pic)}" ${pic ? "" : "hidden"} onerror="this.hidden=true"></div>` : ""}</label>`;
+  }).join("");
+  $$("[data-set]").forEach(el => el.addEventListener("change", () => {
+    d.settings[el.dataset.set] = el.type === "checkbox" ? (el.checked ? "1" : "0") : el.value;
+    const img = $(`[data-pic="${el.dataset.set}"]`);
+    if (img) { const p = picOf(sc.settings.find(f => f.key === el.dataset.set), el.value); img.hidden = !p; if (p) img.src = p; }
+  }));
+  $("#setup-seats").innerHTML = [1, 2, 3, 4].map(n => {
+    const st = d.seats[n], p = S.pods.find(p => p.num === n), [cls, txt] = podLook(p, g);
+    const vf = sc.seat.find(f => f.key === "vehicle"), others = sc.seat.filter(f => f.key !== "vehicle");
+    return `<div class="seat ${st.pilot ? "" : "empty"}" data-n="${n}">
+      <div class="seat-head"><span class="num">${n}</span><span class="dot ${cls}"></span><span class="podstate">${esc(txt)}</span></div>
+      <div class="pilot-pick"><input type="text" placeholder="Pilot: search, or type a guest's name" value="${esc(st.pilot)}" spellcheck="false" autocomplete="off">
+        <button class="clear" title="Empty this pod">&times;</button><div class="suggest" hidden></div></div>
+      <div class="seat-fields">
+        ${vf ? `<div class="ride"><label class="field"><span>${esc(vf.label)}</span>${choiceSelect(vf, st.vehicle, `data-seat="vehicle"`)}</label>
+          <img class="ride-pic" src="${esc(picOf(vf, st.vehicle))}" onerror="this.style.visibility='hidden'" onload="this.style.visibility=''"></div>` : ""}
+        ${others.map(f => `<label class="field"><span>${esc(f.label)}</span>${choiceSelect(f, st[f.key], `data-seat="${f.key}"`)}</label>`).join("")}
+      </div></div>`;
+  }).join("");
+  $$("#setup-seats .seat").forEach(card => wireSeat(card, +card.dataset.n));
+}
+function wireSeat(card, n) {
+  const d = SETUP.draft, st = d.seats[n], input = $("input", card), box = $(".suggest", card), sc = SETUP.schema;
+  const setPilot = (name, pilot) => {
+    st.pilot = name; st.pilot_id = pilot ? pilot.id : null;
+    const prim = pilot && pilot.garages && pilot.garages[S.game];
+    if (prim) for (const f of sc.seat) if (prim[f.key] !== undefined) st[f.key] = prim[f.key];
+    input.value = name; box.hidden = true; card.classList.toggle("empty", !name);
+    if (prim) buildSetup();
+  };
+  const show = () => {
+    const q = input.value.trim().toLowerCase();
+    const taken = new Set(Object.entries(d.seats).filter(([k, v]) => +k !== n && v.pilot).map(([k, v]) => v.pilot.toLowerCase()));
+    const hits = ROSTER.filter(p => !taken.has(p.name.toLowerCase()) && (!q || p.name.toLowerCase().includes(q))).slice(0, 8);
+    const exact = ROSTER.some(p => p.name.toLowerCase() === q);
+    box.innerHTML = hits.map((p, i) => `<div data-i="${ROSTER.indexOf(p)}" class="${i === 0 ? "on" : ""}">${esc(p.name)}</div>`).join("")
+      + (q && !exact ? `<div data-guest="1" class="guest">Seat &ldquo;${esc(input.value.trim())}&rdquo; as a guest</div>` : "");
+    box.hidden = !box.children.length;
+    $$("div", box).forEach(el => el.addEventListener("pointerdown", e => {
+      e.preventDefault();
+      if (el.dataset.guest) setPilot(input.value.trim().slice(0, 20), null);
+      else setPilot(ROSTER[+el.dataset.i].name, ROSTER[+el.dataset.i]);
+    }));
+  };
+  input.addEventListener("focus", show);
+  input.addEventListener("input", () => { st.pilot = input.value.trim(); st.pilot_id = null; card.classList.toggle("empty", !st.pilot); show(); });
+  input.addEventListener("blur", () => setTimeout(() => (box.hidden = true), 120));
+  input.addEventListener("keydown", e => {
+    if (e.key === "Enter") { const f = $("div", box); if (f) f.dispatchEvent(new Event("pointerdown")); input.blur(); }
+    if (e.key === "Escape") { box.hidden = true; input.blur(); }
+  });
+  $(".clear", card).onclick = () => setPilot("", null);
+  $$("[data-seat]", card).forEach(el => el.addEventListener("change", () => {
+    st[el.dataset.seat] = el.value;
+    if (el.dataset.seat === "vehicle") $(".ride-pic", card).src = picOf(sc.seat.find(f => f.key === "vehicle"), el.value);
+  }));
+}
+$("#setup-cancel").onclick = () => go("game");
+$("#setup-send").onclick = async () => {
+  const d = SETUP.draft, seats = {};
+  for (const n of [1, 2, 3, 4]) seats[n] = d.seats[n].pilot ? d.seats[n] : null;
+  const r = await act("/api/match/setup", { settings: d.settings, seats });
+  if (r) go("game");
 };
 
 // A pod's dot and words.
@@ -304,6 +472,7 @@ addEventListener("keydown", e => {
     service = !service; $("#service-panel").hidden = !service; go("settings"); e.preventDefault(); return;
   }
   if (!$("#modal").hidden) { if (e.key === "Escape") closeModal(); return; }
+  if (screen === "setup") { if (e.key === "Escape" && document.activeElement.tagName !== "INPUT") go("game"); return; }
   if (screen === "home") {
     if (e.key === "ArrowDown") setFocus(focus + 1);
     else if (e.key === "ArrowUp") setFocus(focus - 1);

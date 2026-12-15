@@ -66,3 +66,45 @@ class Settings:
             with open(tmp, "w", encoding="utf-8", newline="\r\n") as f:
                 self.c.write(f)
             os.replace(tmp, self.path)
+
+
+def find_dir(*rel):
+    """A folder of the release, beside the teslatech folder (rp4/game, game/...): in
+    development (the battlepod repo), the release folder beside the repo."""
+    p = os.path.join(ROOT, *rel)
+    if os.path.isdir(p):
+        return p
+    dev = os.path.join(os.path.dirname(ROOT), "FirestormPlay", *rel)
+    return dev if os.path.isdir(dev) else p
+
+
+def set_ini(path, sec, key, value):
+    """Set one key of a Windows ini file in place, the rest left as it is."""
+    try:
+        with open(path, encoding="latin-1") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = []
+    start = end = None
+    for i, l in enumerate(lines):
+        t = l.strip()
+        if t.startswith("[") and t.endswith("]"):
+            if start is not None and end is None:
+                end = i
+            if t[1:-1].strip().lower() == sec.lower():
+                start, end = i, None
+    if start is None:
+        lines += ["", "[%s]" % sec, "%s=%s" % (key, value)]
+    else:
+        end = len(lines) if end is None else end
+        for i in range(start + 1, end):
+            k = lines[i].split("=", 1)[0].strip()
+            if "=" in lines[i] and k.lower() == key.lower():
+                lines[i] = "%s=%s" % (key, value)
+                break
+        else:
+            while end > start + 1 and not lines[end - 1].strip():
+                end -= 1
+            lines.insert(end, "%s=%s" % (key, value))
+    with open(path, "w", encoding="latin-1", newline="\r\n") as f:
+        f.write("\n".join(lines).strip("\n") + "\n")

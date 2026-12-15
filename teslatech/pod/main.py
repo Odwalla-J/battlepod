@@ -45,6 +45,7 @@ from urllib.parse import parse_qs, urlparse
 
 from ..common import conf, proto, sysinfo
 from ..common.games import game
+from .. import games
 from . import plasma, render
 from .display import Screens
 
@@ -106,6 +107,7 @@ class Pod:
         self.beacon_now = threading.Event()
         self.health = {}
         self.sign = plasma.Sign(self.s)
+        self.proc = None                # the game, while this pod runs one
         self.layout = self.screen_layout()
         self.screens = Screens([dict(l) for l in self.layout], windowed=windowed,
                                on_close=lambda: os._exit(0))
@@ -252,12 +254,44 @@ class Pod:
         self.changed.set()
         self.beacon_now.set()
 
+    # ------------------------------------------------------------ the game itself
+    def game_running(self):
+        return bool(self.proc and self.proc.poll() is None)
+
+    def start_game(self):
+        """The game of this match, started for the console to drive (the
+        pod's seat taken: a pod nobody sits in keeps its splash)."""
+        if self.game_running():
+            return
+        ad = games.adapter(self.v["game"])
+        if not ad:
+            raise ValueError("%s cannot be launched from TeslaTech yet" % (game(self.v["game"]) or {}).get("name"))
+        self.sign.release()             # the game drives the sign now
+        self.proc = ad.pod_start(self.s, self.windowed)
+        threading.Thread(target=self._watch_game, args=(self.proc,), daemon=True).start()
+
+    def _watch_game(self, proc):
+        code = proc.wait()
+        log.info("the game stopped (exit %s)", code)
+        self.beacon_now.set()
+
+    def stop_game(self):
+        p, self.proc = self.proc, None
+        if p and p.poll() is None:
+            log.info("stopping the game")
+            p.terminate()
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        self.sign.reclaim()
+
     # ------------------------------------------------------------ commands
     def cmd_select(self, b):
         gid = b.get("game")
         if gid and not game(gid):
             raise ValueError("no such game: %s" % gid)
-        self.sign.reclaim()
+        self.stop_game()
         self.set_view(state=proto.SELECTED if gid else proto.IDLE, game=gid or None, seat=None, match=None,
                       result=None)
 
@@ -268,27 +302,27 @@ class Pod:
         seat = b.get("seat") or None
         if seat is not None and not isinstance(seat, dict):
             raise ValueError("seat: an object or null")
-        self.sign.reclaim()
+        self.stop_game()
         self.set_view(state=proto.SETUP, game=gid, seat=seat, match=b.get("match"), result=None)
 
     def cmd_launch(self, b):
         if self.v["state"] not in (proto.SETUP, proto.ENDED, proto.LAUNCHING):
             raise ValueError("nothing set up to launch")
+        if self.v["seat"]:
+            self.start_game()
         self.set_view(state=proto.LAUNCHING)
 
     def cmd_ingame(self, b):
-        if self.v["seat"]:
-            self.sign.release()         # the game drives the sign now
         self.set_view(state=proto.INGAME)
 
     def cmd_end(self, b):
-        self.sign.reclaim()
+        self.stop_game()
         res = {k: b.get(k) for k in ("place", "of", "score") if k in b}
         res.update(b.get("extra") or {})
         self.set_view(state=proto.ENDED, result=res)
 
     def cmd_reset(self, b):
-        self.sign.reclaim()
+        self.stop_game()
         self.set_view(state=proto.SELECTED if self.v["game"] else proto.IDLE, seat=None, match=None, result=None)
 
     def cmd_service(self, b):
@@ -366,6 +400,7 @@ class Pod:
             "plasma": self.sign.status(),
             "disk_free_gb": sysinfo.disk_free_gb(conf.ROOT),
             "errors": len(self.recent.items),
+            "game_running": self.game_running(),
         }
         # Problems in a word or two each, for the console's board.
         warn = []
@@ -395,7 +430,7 @@ class Pod:
         h = self.health or {}
         return {"t": "tt-pod", "v": proto.PROTO, "num": v["num"], "name": self.name(), "version": conf.version(),
                 "port": proto.POD_PORT, "state": v["state"], "game": v["game"], "service": self.service,
-                "pilot": (v["seat"] or {}).get("pilot"),
+                "pilot": (v["seat"] or {}).get("pilot"), "game_running": self.game_running(),
                 "health": {"warnings": h.get("warnings", []), "errors": h.get("errors", 0),
                            "controllers": len(h.get("controllers", [])), "screens": len(self.layout)}}
 
