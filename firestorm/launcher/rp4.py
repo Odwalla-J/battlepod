@@ -12,9 +12,12 @@ choices are rp4launch.ini, both beside the game.
 """
 import configparser
 import os
+import socket
 import subprocess
 import threading
 import time
+
+import rp4net
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -32,7 +35,10 @@ BADGES = ["None", "Celtic", "Desert", "Giraffe", "Hawaii", "Korean", "Lightning"
           "Razzle Dazzle", "Rising Sun", "Tiger Stripe"]
 
 RACE = [("map", "wise"), ("vehicle", "speck"), ("pilot", "Pilot"), ("color", "Blue"),
-        ("badge", "Celtic"), ("time", "day"), ("minutes", "0"), ("windowed", "1")]
+        ("badge", "Celtic"), ("time", "day"), ("minutes", "0"), ("windowed", "1"),
+        # a network race: the other pods' addresses, comma separated, and
+        # whether this PC answers a console (rpl4opt -net 1501, restarted)
+        ("pods", ""), ("pod", "0")]
 # The shim's bindings the page shows ([joy] in rp4shim.ini), and what each is.
 BINDINGS = [("throttle", "Throttle lever", "axis"), ("stick_x", "Steering (stick left and right)", "axis"),
             ("stick_y", "Stick forward and back", "axis"), ("pedal_left", "Left pedal", "axis"),
@@ -87,6 +93,10 @@ class RP4:
         self.proc = None
         self.started = None
         self.lock = threading.Lock()
+        self.pod_on = False             # this PC a pod: rpl4opt -net 1501, again as each race ends
+        self.pod_proc = None
+        self.race = None                # a network race this PC runs (rp4net.Race)
+        self.net_log = []
 
     # ---- files
     def path(self, name):
@@ -214,6 +224,89 @@ class RP4:
         subprocess.run(["taskkill", "/F", "/IM", "rpl4opt.exe"], capture_output=True,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
+    # ---- network races
+    def net_say(self, line):
+        self.net_log = (self.net_log + [time.strftime("%H:%M:%S ") + line])[-60:]
+
+    def write_environ(self, s):
+        with open(self.path("environ.ini"), "w", encoding="latin-1", newline="") as f:
+            f.write("L4CONTROLS=RIO\r\nDPLARG=1\r\nL4DPLCFG=RPDPL.INI\r\nTARGETFPS=20\r\n")
+
+    def pod_start(self):
+        """This PC as a pod: the game waits on port 1501 for a console's egg,
+        races, and exits; it is started again, as the pods' RPLoop.bat did."""
+        if self.pod_on:
+            return
+        self.pod_on = True
+
+        def loop():
+            while self.pod_on:
+                s = self.settings()
+                self.write_environ(s)
+                argv = [self.path("rpl4opt.exe"), "-net", "1501"]
+                if s["race.windowed"] != "0":
+                    argv.append("-windowed")
+                self.pod_proc = subprocess.Popen(argv, cwd=self.home)
+                self.net_say("pod: waiting for a console's race")
+                self.pod_proc.wait()
+                time.sleep(2)
+        threading.Thread(target=loop, daemon=True).start()
+
+    def pod_stop(self):
+        self.pod_on = False
+        if self.pod_proc and self.pod_proc.poll() is None:
+            self.pod_proc.terminate()
+
+    def net_egg(self, s, addresses):
+        """The race's egg as the Tesla Console wrote one (RPMission.ToEggString):
+        a [ADDRESS] section for each pod's racer."""
+        minutes = float(s["race.minutes"] or 0) or 5
+        lines = ["[mission]", "adventure=Red Planet", "map=" + s["race.map"], "scenario=race",
+                 "time=" + ("night" if s["race.time"] == "night" else "day"), "weather=soup",
+                 "temperature=0", "compression=0", "length=%d" % int(minutes * 60), "[pilots]"]
+        lines += ["pilot=" + a for a in addresses]
+        for i, a in enumerate(addresses):
+            own = i == 0
+            lines += ["[%s]" % a, "hostType=0", "dropzone=one",
+                      "name=" + ((s["race.pilot"] or "Pilot") if own else "Pod %d" % (i + 1)),
+                      "bitmapindex=%d" % (i + 1), "loadzones=1",
+                      "vehicle=" + (s["race.vehicle"] if own else VEHICLES[(VEHICLES.index(s["race.vehicle"]) + i) % len(VEHICLES)]),
+                      "color=" + (s["race.color"] if own else COLOURS[(COLOURS.index(s["race.color"]) + i) % len(COLOURS)]),
+                      "badge=" + s["race.badge"]]
+        # the release's own ordinal bitmaps (TEST.EGG's [ordinals] on)
+        try:
+            with open(self.path("TEST.EGG"), "r", encoding="latin-1") as f:
+                t = f.read().splitlines()
+            lines += t[next(i for i, l in enumerate(t) if l.strip() == "[ordinals]"):]
+        except (OSError, StopIteration):
+            pass
+        return "\r\n".join(lines) + "\r\n"
+
+    def start_net(self, body=None):
+        """A race over the network: this PC's pod and the others in race.pods."""
+        if body:
+            self.save(body)
+        s = self.settings()
+        others = [a.strip() for a in s["race.pods"].replace(";", ",").split(",") if a.strip()]
+        self.stop()
+        if self.race:
+            self.race.stop()
+        self.pod_start()
+        me = socket.gethostbyname(socket.gethostname())
+        addresses = [me] + others
+        egg = self.net_egg(s, addresses)
+        self.race = rp4net.Race(["127.0.0.1"] + others, egg, log=self.net_say)
+        minutes = float(s["race.minutes"] or 0) or 5
+        race = self.race
+        threading.Thread(target=lambda: race.run(length=minutes * 60 + 5), daemon=True).start()
+        return "A network race on %s: %d pod%s. Each pod's game takes the egg, loads and starts together." % (
+            dict(MAPS).get(s["race.map"], s["race.map"]), len(addresses), "" if len(addresses) == 1 else "s")
+
+    def stop_net(self):
+        if self.race:
+            self.race.stop()
+            self.race = None
+
     def view(self):
         if not self.available:
             return {"available": False}
@@ -222,4 +315,6 @@ class RP4:
                 "vehicles": VEHICLES, "colours": COLOURS, "badges": BADGES,
                 "bindings": [{"key": k, "label": l, "kind": t} for k, l, t in BINDINGS],
                 "shim": os.path.isfile(self.path("dinput8.dll")),
-                "log": _tail(self.path("rpl4.log")), "shim_log": _tail(self.path("rp4shim.log"), 20)}
+                "log": _tail(self.path("rpl4.log")), "shim_log": _tail(self.path("rp4shim.log"), 20),
+                "pod": self.pod_on, "net_log": self.net_log[-25:],
+                "net_running": bool(self.race and not self.race.stop_flag)}

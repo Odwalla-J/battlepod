@@ -34,6 +34,9 @@ function renderRp4() {
   $("#rp4-time").value = s["race.time"] || "day";
   $("#rp4-minutes").value = s["race.minutes"] || "0";
   $("#rp4-windowed").checked = s["race.windowed"] !== "0";
+  if (document.activeElement !== $("#rp4-pods")) $("#rp4-pods").value = s["race.pods"] || "";
+  $("#rp4-pod").checked = !!R4.pod;
+  $("#rp4-netlog").textContent = (R4.net_log || []).join("\n");
   $("#rp4-start").textContent = R4.running ? "Race again" : "Race";
   $("#rp4-stop").disabled = !R4.running;
   $("#rp4-state").textContent = R4.running ? "The game is running." : "";
@@ -53,6 +56,19 @@ for (const [id, key, ev] of [["rp4-vehicle", "race.vehicle", "change"], ["rp4-co
   $("#" + id).addEventListener(ev, e => setRp4({ [key]: e.target.value }));
 }
 $("#rp4-windowed").addEventListener("change", e => setRp4({ "race.windowed": e.target.checked ? "1" : "0" }));
+$("#rp4-pods").addEventListener("change", e => setRp4({ "race.pods": e.target.value }));
+$("#rp4-pod").addEventListener("change", async e => {
+  const r = await api("/api/rp4/pod", { on: e.target.checked ? "1" : "0" });
+  status(r.error || r.message, !!r.error);
+});
+$("#rp4-net").addEventListener("click", async () => {
+  const r = await api("/api/rp4/net", { "race.pods": $("#rp4-pods").value });
+  status(r.error || r.message, !!r.error);
+});
+$("#rp4-netstop").addEventListener("click", async () => {
+  const r = await api("/api/rp4/netstop", {});
+  status(r.error || r.message, !!r.error);
+});
 $("#rp4-start").addEventListener("click", async () => {
   const r = await api("/api/rp4/start", {});
   status(r.error || r.message, !!r.error);
@@ -69,6 +85,9 @@ async function pollRp4() {
   const r = await api("/api/rp4");
   if (!r.available) return;
   R4.running = r.running; R4.log = r.log; R4.shim_log = r.shim_log; R4.shim = r.shim;
+  R4.pod = r.pod; R4.net_log = r.net_log;
+  $("#rp4-pod").checked = !!r.pod;
+  $("#rp4-netlog").textContent = (r.net_log || []).join("\n");
   $("#rp4-start").textContent = R4.running ? "Race again" : "Race";
   $("#rp4-stop").disabled = !R4.running;
   $("#rp4-state").textContent = R4.running ? "The game is running." : "";

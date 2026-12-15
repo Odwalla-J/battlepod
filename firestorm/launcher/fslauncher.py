@@ -3338,6 +3338,16 @@ def make_handler(app):
                     if self.path == "/api/rp4/stop":
                         b.stop()
                         return self.send(200, {"ok": True, "message": "The race is over."})
+                    if self.path == "/api/rp4/net":
+                        return self.send(200, {"ok": True, "message": b.start_net(body)})
+                    if self.path == "/api/rp4/netstop":
+                        b.stop_net()
+                        return self.send(200, {"ok": True, "message": "The network race is stopped."})
+                    if self.path == "/api/rp4/pod":
+                        on = str((body or {}).get("on", "0")) == "1"
+                        b.save({"race.pod": "1" if on else "0"})
+                        (b.pod_start if on else b.pod_stop)()
+                        return self.send(200, {"ok": True, "message": "This PC waits for a console's race." if on else "This PC is no longer a pod."})
                     return self.send(404, {"error": "not found"})
                 elif self.path.startswith("/api/rp/"):
                     # Red Planet (rp.py): this PC's cockpit and CPU racers, or a

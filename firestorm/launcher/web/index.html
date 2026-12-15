@@ -645,6 +645,17 @@
           <p class="hint" id="rp4-state"></p>
         </div>
       </div>
+      <div class="card">
+        <h3>Network race</h3>
+        <p class="hint">Racing other PCs, as the Tesla pods did: each PC is a pod (tick the box on each), and this PC sends the race to them all and starts it. Your racer is this PC's; the others race as Pod 2, Pod 3... in the next racers and colours.</p>
+        <div class="row"><label>Other pods</label><input id="rp4-pods" class="wide" placeholder="e.g. 192.168.1.50, 192.168.1.51"></div>
+        <div class="row"><label>This PC</label><label class="check"><input type="checkbox" id="rp4-pod"> Is a pod: waits for a console's race</label></div>
+        <div class="launchers bt3-go">
+          <button class="big" id="rp4-net">Race over the network</button>
+          <button class="big ghost" id="rp4-netstop">Stop</button>
+        </div>
+        <pre id="rp4-netlog" class="hint"></pre>
+      </div>
       <div class="grid2">
         <div class="card">
           <h3>Controls: keyboard</h3>
