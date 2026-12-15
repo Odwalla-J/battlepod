@@ -39,6 +39,7 @@ log = logging.getLogger("mw4")
 NO_WINDOW = 0x08000000
 FOLDERS = {"firestorm": "game", "ultimate": "game-combined"}
 TIMES = [3, 5, 8, 10, 15, 20, 30]
+PREP_LOCK = threading.Lock()        # one preparation at a time starts the game's console
 
 
 def launcher_module(name):
@@ -199,10 +200,37 @@ class MW4Match:
             until = time.time() + 90
             while time.time() < until and not all(pod_ready(s) for s in self.seats):
                 time.sleep(1)
+            if self.stop_flag:
+                return
             if not all(pod_ready(s) for s in self.seats):
                 raise RuntimeError("pod %s did not start the game" % ", ".join(
                     str(s["pod"]) for s in self.seats if not pod_ready(s)))
             time.sleep(3)               # their MW4 listening
+            PREP_LOCK.acquire()
+            try:
+                if self.stop_flag:      # a newer setup took over
+                    return
+                self._start_console()
+            finally:
+                PREP_LOCK.release()
+            until = time.time() + 120
+            while time.time() < until and not self.stop_flag:
+                for p in console_procs():
+                    move_off_screen(p["pid"])
+                if self.linked():
+                    self.phase = "ready"
+                    self._log("every pod is linked to the console")
+                    return
+                time.sleep(1.5)
+            if self.stop_flag:
+                return
+            raise RuntimeError("the pods did not link to the game's console")
+        except Exception as e:
+            self.error = str(e)
+            self.phase = "failed"
+            self._log("not ready: %s" % e)
+
+    def _start_console(self):
             changed = write_teslas(self.edition, self.seats)
             procs = console_procs()
             if procs and changed:
@@ -229,20 +257,7 @@ class MW4Match:
                 si.wShowWindow = 4          # SW_SHOWNOACTIVATE: never taking the kiosk's front
                 subprocess.Popen([os.path.join(game, "fsrun.exe"), "-ctcltype", "1", "/gosnoblade"], cwd=game,
                                  startupinfo=si, creationflags=NO_WINDOW)
-            until = time.time() + 120
-            while time.time() < until and not self.stop_flag:
-                for p in console_procs():
-                    move_off_screen(p["pid"])
-                if self.linked():
-                    self.phase = "ready"
-                    self._log("every pod is linked to the console")
-                    return
-                time.sleep(1.5)
-            raise RuntimeError("the pods did not link to the game's console")
-        except Exception as e:
-            self.error = str(e)
-            self.phase = "failed"
-            self._log("not ready: %s" % e)
+                time.sleep(5)           # its process up before another preparation looks for it
 
     def console_pods(self):
         try:
@@ -260,9 +275,31 @@ class MW4Match:
     def pod_run(self, seat):
         return {}
 
+    def clear_assignments(self):
+        """The Firestorm shim on this console puts a pilot assigned to a pod
+        (profiles\assign.ini, from the launcher's sign-in) into that pod's
+        slot, whatever the slot says. TeslaTech seats every pilot itself:
+        those for the pods it seats are taken out."""
+        fsl = launcher_module("fslauncher")
+        path = os.path.join(folder(self.edition), "profiles", "assign.ini")
+        if not os.path.exists(path):
+            return
+        ini = fsl.Ini(path)
+        ctcl = fsl.Ini(os.path.join(folder(self.edition), "ctcl.ini"))
+        ips = {ip for ip, v in ctcl.items("teslas")}
+        cut = [ip for ip in ips if ini._find(ip)]
+        if not cut:
+            return
+        for ip in cut:
+            r = ini._find(ip)
+            del ini.lines[r[0]:r[1]]
+        ini.save()
+        self._log("seats taken over from the launcher's sign-ins: %s" % ", ".join(sorted(cut)))
+
     def start(self):
         if self.phase != "ready":
             raise ValueError("the pods are not ready yet: %s" % (self.error or "still starting"))
+        self.clear_assignments()
         pods = self.console_pods()
         idx = {n: p["i"] for n, p in pods.items()}
         lines = [{"kind": "pod", "pod": idx[pod_name(s["pod"])], "pilot": s["pilot"], "mech": int(s["vehicle"]),

@@ -277,6 +277,7 @@ class Console:
             raise ValueError("seat at least one pilot")
         self.setups[gid] = {"settings": settings, "seats": seats}
         self.save_state()
+        self.cancel_prepare()
         self.match = {"game": gid, "status": "setup", "settings": settings, "seats": seats, "runner": None,
                       "results": None, "columns": sc.get("scoreboard") or {"score": "Score"}}
         self.push_setup()
@@ -328,6 +329,13 @@ class Console:
             return bool(mw4.console_procs())
         except Exception:
             return False
+
+    def cancel_prepare(self):
+        """A preparation still going (the pods' game, the game's console)
+        stands down for a newer setup."""
+        r = self.match and self.match.get("runner")
+        if r and self.match["status"] == "setup" and hasattr(r, "prepare"):
+            r.stop_flag = True
 
     def stop_mw4_console(self):
         from ..games import mw4
@@ -397,15 +405,20 @@ class Console:
             self.take_record(m, since)
             time.sleep(4)
 
-    def take_record(self, m, since):
+    def take_record(self, m, since, final=False):
+        """A seated pod's match record to the scoreboard; True once one is
+        found (final: one written since the match ended)."""
+        r = m["runner"]
         for s in m["launched"]:
             try:
                 rec = proto.call(s["address"], "/record?since=%d" % since, timeout=5).get("record")
             except (OSError, ValueError):
                 continue
-            if rec:
-                m["runner"].take_record(rec)
-                return
+            if rec and (not final or rec.get("id") != getattr(r, "record_id", None)):
+                r.take_record(rec)
+                r.record_id = rec.get("id")
+                return True
+        return False
 
     def _match_changed(self):
         m = self.match
@@ -425,8 +438,12 @@ class Console:
         """The match is over: every racer's place and score to its pod, and
         the results kept (for the server, and the receipts)."""
         r = m["runner"]
-        if getattr(r, "launched_at", None):             # the last of Firestorm's record
-            self.take_record(m, r.launched_at - 5)
+        if getattr(r, "launched_at", None):
+            # Firestorm's: the pods write their match record as the match ends - a second or so
+            # after the console says it is over. (A match with no hit at all writes none.)
+            until = time.time() + 25
+            while time.time() < until and not self.take_record(m, r.launched_at - 5, final=True):
+                time.sleep(1.5)
         standings = r.standings()
         of = len(standings)
         m["results"] = {"game": m["game"], "settings": m["settings"], "ended": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -454,6 +471,7 @@ class Console:
         m = self.match
         if not m or m["status"] in ("launching", "running"):
             raise ValueError("no match to set up again")
+        self.cancel_prepare()
         m["status"], m["runner"], m["results"] = "setup", None, None
         self.push_setup()
         self.prepare()
