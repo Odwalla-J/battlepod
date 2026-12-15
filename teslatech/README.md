@@ -95,3 +95,17 @@ Settings: its name, what each monitor shows, the radar's turn, the MFDs on the c
 plasma sign's port and kind, the RIO board's port - saved on the pod, which restarts its
 program to use them. For testing on a PC in use: `TESLATECH_NO_AUDIO=1` (the pod records the
 volume without setting it) and `TESLATECH_NO_POWER=1` (no restarts or shut-downs).
+
+## A full house on one PC
+
+```
+..\FirestormPlay\python\python.exe teslatech\tools\simpods.py start 4
+..\FirestormPlay\python\python.exe teslatech\tools\simpods.py stop
+```
+
+starts four simulated pods beside a console on this PC: the real pod program, each on its own
+loopback address (127.0.0.11 to .14) with its own data folder (`%TEMP%\teslatech-sim\podN`,
+numbered and named already), drawing no screens and starting a stand-in for the game (no audio,
+no power commands). Everything the console does with four pods can be tried - seating, setup,
+launch, end, results, settings, volume, a pod dropping out, the console restarted mid-match -
+except the games themselves, which never join.

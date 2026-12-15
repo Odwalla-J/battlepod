@@ -277,6 +277,11 @@ class Pod:
         if not ad:
             raise ValueError("%s cannot be launched from TeslaTech yet" % (game(self.v["game"]) or {}).get("name"))
         self.sign.release()             # the game drives the sign now
+        if os.environ.get("TESLATECH_SIM_NOGAME"):     # a simulated pod: a stand-in for the game
+            log.info("(simulated) the game starts")
+            self.game_ad, self.proc = None, subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(86400)"], creationflags=0x08000000)
+            return
         self.game_ad = ad
         self.proc = ad.pod_start(self.s, self.windowed, run)
         if not getattr(ad, "MW4", False):
@@ -567,6 +572,8 @@ class Pod:
     # ------------------------------------------------------------ network
     def beacon_loop(self):
         s = proto.udp_socket()
+        if SIM_ADDR:
+            s.bind((SIM_ADDR, 0))           # (heard from its own address)
         last_health = 0
         while True:
             if time.time() - last_health > 5:
@@ -576,7 +583,8 @@ class Pod:
                     log.exception("health check")
                 last_health = time.time()
             data = proto.pack(self.beacon_msg())
-            for to in [("255.255.255.255", proto.BEACON_PORT)] + ([self.console] if self.console else []):
+            for to in ([(SIM_CONSOLE, proto.BEACON_PORT)] if SIM_ADDR else
+                       [("255.255.255.255", proto.BEACON_PORT)] + ([self.console] if self.console else [])):
                 try:
                     s.sendto(data, to)
                 except OSError:
@@ -585,6 +593,9 @@ class Pod:
             self.beacon_now.clear()
 
     def who_loop(self):
+        if SIM_ADDR:                        # (a simulated pod knows its console)
+            self.console = (SIM_CONSOLE, proto.BEACON_PORT)
+            return
         try:
             s = proto.udp_socket(proto.WHO_PORT)
         except OSError as e:
@@ -665,7 +676,7 @@ class Pod:
                     log.exception("command %s", name)
                     self.reply(500, {"error": str(e)})
 
-        srv = ThreadingHTTPServer(("0.0.0.0", proto.POD_PORT), H)
+        srv = ThreadingHTTPServer((SIM_ADDR or "0.0.0.0", proto.POD_PORT), H)
         log.info("commands on TCP %d", proto.POD_PORT)
         srv.serve_forever()
 
@@ -677,10 +688,19 @@ class Pod:
                 audio.set(v)
             except OSError:
                 pass
-        for target in (self.render_loop, self.beacon_loop, self.who_loop):
+        for target in ((self.beacon_loop, self.who_loop) if os.environ.get("TESLATECH_SIM_HEADLESS")
+                       else (self.render_loop, self.beacon_loop, self.who_loop)):
             threading.Thread(target=target, name=target.__name__, daemon=True).start()
         self.changed.set()
         self.serve()
+
+
+# Several pods on one PC, for testing the console with a full house (tools/simpods.py):
+# TESLATECH_SIM_ADDR binds this pod to its own loopback address (127.0.0.2 ...) and sends its
+# beacons to TESLATECH_SIM_CONSOLE; TESLATECH_SIM_HEADLESS draws no screens; TESLATECH_SIM_NOGAME
+# starts a stand-in instead of the game. None of them is set on a real pod.
+SIM_ADDR = os.environ.get("TESLATECH_SIM_ADDR", "")
+SIM_CONSOLE = os.environ.get("TESLATECH_SIM_CONSOLE", "127.0.0.1")
 
 
 def main():

@@ -218,7 +218,7 @@ function board(rows, final, columns) {
   const cols = Object.entries(columns || { score: "Score" });
   const ride = (game(S.game) || {}).kind === "race" ? "Racer" : "'Mech";
   return `<table class="board"><tr><th>${final ? "Place" : "#"}</th><th>Pod</th><th>Pilot</th><th>${ride}</th>${cols.map(([k, l]) => `<th style="text-align:right">${esc(l)}</th>`).join("")}${final ? "<th></th>" : ""}</tr>
-    ${rows.map(r => `<tr class="${r.place === 1 ? "first" : ""} ${r.cpu ? "cpu" : ""}"><td class="place">${r.place}</td><td>${esc(r.pod)}</td><td>${esc(r.pilot)}</td><td>${esc(r.vehicle)}</td>
+    ${rows.map(r => `<tr class="${r.place === 1 ? "first" : ""} ${r.cpu ? "cpu" : ""}"><td class="place">${r.place ?? ""}</td><td>${esc(r.pod)}</td><td>${esc(r.pilot)}</td><td>${esc(r.vehicle)}</td>
       ${cols.map(([k]) => `<td class="num">${r[k] ?? ""}</td>`).join("")}
       ${final ? (r.cpu ? "<td></td>" : `<td><button class="small" data-print="${rows.indexOf(r)}">Print</button></td>`) : ""}</tr>`).join("")}</table>`;
 }
@@ -255,7 +255,8 @@ function renderMatch(g) {
   } else {
     const res = m.results || {};
     html = `<div class="panel"><h2>Results</h2>${res.error ? `<p class="err">${esc(res.error)}</p>` : ""}
-      ${board(res.standings || [], true, m.columns)}
+      ${res.error ? board((res.standings || []).map(x => ({ pod: x.pod, pilot: x.pilot, vehicle: x.vehicle, cpu: x.cpu })), false, m.columns)
+        : board(res.standings || [], true, m.columns)}
       <div class="row"><button class="big primary" data-m="again">New match</button><button class="big ghost" data-m="setup">Change setup</button></div></div>`;
   }
   if (el.dataset.html !== html) {

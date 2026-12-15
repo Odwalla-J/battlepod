@@ -178,6 +178,11 @@ class HubMatch:
         self.proc = subprocess.Popen(argv, cwd=home, env=env, stdout=out, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
         out.close()
+        try:                                # (for a console started again: stop_left_hub)
+            with open(conf.data_path("hub.pid"), "w") as f:
+                f.write(str(self.proc.pid))
+        except OSError:
+            pass
         self._log("the hub is up on port %d: %s, %d CPU pilot%s" % (
             g.PORT, ", ".join(names[:len(self.seats)]), self.bots, "" if self.bots == 1 else "s"))
         self.phase = "connecting"
@@ -225,6 +230,10 @@ class HubMatch:
         self.on_change()
 
     def end(self):
+        try:
+            os.remove(conf.data_path("hub.pid"))
+        except OSError:
+            pass
         self._log("ended by the operator")
         self.stop_flag = True
         if self.proc and self.proc.poll() is None:
@@ -264,3 +273,32 @@ class HubMatch:
         return {"phase": self.phase, "length": self.length, "remaining": self.remaining(),
                 "standings": self.standings(), "error": self.error, "log": self.log_lines[-12:],
                 "positions": self.positions() if self.phase == "running" else []}
+
+
+def stop_left_hub():
+    """A hub this console started and lost - the console stopped or restarted
+    mid-match - still holds the game's port, and the next match's hub could
+    not start. Its process id was kept (hub.pid in data): stopped, with its CPU
+    pilots, if that process is still a hub. (Not any hub: the launcher's own
+    BattleTech 3.0 page uses the same port.)"""
+    path = conf.data_path("hub.pid")
+    try:
+        with open(path) as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        return False
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    ps = "(Get-CimInstance Win32_Process -Filter \"ProcessId=%d\").CommandLine" % pid
+    try:
+        cmd = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True,
+                             timeout=20, creationflags=NO_WINDOW).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if "hub.py" not in cmd:
+        return False
+    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, creationflags=NO_WINDOW)
+    log.info("stopped the hub left from before (pid %d)", pid)
+    return True

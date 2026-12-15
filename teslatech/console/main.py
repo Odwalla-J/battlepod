@@ -94,6 +94,8 @@ class Console:
         # of each mission's DirectDraw objects, so MW4 carries on from match to match; [mw4]
         # restart_between = 1 starts it afresh before each match after the first all the same.
         self.mw4_played = self._mw4_console_up()
+        from ..games import hubgame
+        hubgame.stop_left_hub()            # (a hub a console before this one started and lost)
         self.browser = None
         log.info("TeslaTech console, version %s, game %s", conf.version(), self.game)
 
@@ -268,6 +270,8 @@ class Console:
                 self.match["runner"].end()
             except Exception:
                 pass
+        from ..games import hubgame
+        hubgame.stop_left_hub()
         log.info("every pod reset")
         return {"message": "%d pod%s back to the splash" % (n, "" if n == 1 else "s")}
 
@@ -507,15 +511,19 @@ class Console:
             for s in m["launched"]:
                 self.pool.submit(self._pod_call, s["address"], "/ingame", {})
         if r.phase == "ended" and m["status"] in ("launching", "running"):
+            ran = m["status"] == "running"
             m["status"] = "ended"
-            self.finish(m)
+            self.finish(m, ran)
         self.bump()
 
-    def finish(self, m):
+    def finish(self, m, ran=True):
         """The match is over: every racer's place and score to its pod, and
-        the results kept (for the server, and the receipts)."""
+        the results kept (for the server, and the receipts). A match ended
+        before it ever ran (the pods' game never joined) has no results: no
+        places, nothing for the server - every pilot would have 'won' it."""
         r = m["runner"]
-        if getattr(r, "launched_at", None):
+        error = r.error or (None if ran else "The match ended before it started")
+        if ran and getattr(r, "launched_at", None):
             # Firestorm's: the pods write their match record as the match ends - a second or so
             # after the console says it is over. (A match with no hit at all writes none.)
             until = time.time() + 25
@@ -529,12 +537,12 @@ class Console:
                 row["pilot_id"] = seat["pilot_id"]
         m["results"] = {"id": "%s-%x" % (m["game"], int(time.time() * 1000)), "game": m["game"],
                         "settings": m["settings"], "map_name": m.get("map_name", ""),
-                        "ended": time.strftime("%Y-%m-%d %H:%M:%S"), "error": r.error, "standings": standings}
-        if not r.error and any(not row.get("cpu") for row in standings):
+                        "ended": time.strftime("%Y-%m-%d %H:%M:%S"), "error": error, "standings": standings}
+        if not error and any(not row.get("cpu") for row in standings):
             self.uploads.add(m["results"])      # to the server, now or when it answers
         for s in m["launched"]:
             row = next((x for x in standings if x["pod"] == s["pod"]), None)
-            body = {"place": row["place"], "of": of, "score": row["score"]} if row and not r.error else {}
+            body = {"place": row["place"], "of": of, "score": row["score"]} if row and not error else {}
             self.pool.submit(self._pod_call, s["address"], "/end", body)
         try:
             path = conf.data_path("results", time.strftime("%Y%m%d-%H%M%S-") + m["game"] + ".json")
