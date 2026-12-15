@@ -227,3 +227,7 @@ select option { background: #0b0d0b; color: var(--phosphor); }
 
 /* a dialog has its own close button: no dummy ones on its title bar */
 #modal-body > h3:first-child::after { display: none; }
+
+/* pods left in a game the console is not running */
+.stray { position: fixed; left: 50%; top: 84px; transform: translateX(-50%); z-index: 30; width: min(640px, 90vw); }
+.stray p { font-family: var(--mono); color: var(--amber); margin: 0 0 12px; }

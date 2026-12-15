@@ -248,11 +248,34 @@ class Console:
         out.sort(key=lambda p: (p["num"] or 99, p["address"]))
         return out
 
+    def stray(self):
+        """Pods in a game this console is not running (the console restarted
+        during a match, or a pod was left behind): their numbers."""
+        busy = self.match and self.match["status"] in ("launching", "running")
+        return [] if busy else [p["num"] for p in self.pod_list()
+                                if p["online"] and p["num"] and p["state"] in (proto.LAUNCHING, proto.INGAME)]
+
+    def reset_pods(self):
+        """Every pod out of its game and back to the chosen game's splash."""
+        n = 0
+        for p in self.pod_list():
+            if p["online"] and p["num"]:
+                self.pool.submit(self._pod_call, p["address"], "/reset", {})
+                n += 1
+        if self.match and self.match["status"] in ("launching", "running"):
+            try:
+                self.match["runner"].end()
+            except Exception:
+                pass
+        log.info("every pod reset")
+        return {"message": "%d pod%s back to the splash" % (n, "" if n == 1 else "s")}
+
     def snapshot(self):
         return {"version": conf.version(), "game": self.game, "games": GAMES, "pods": self.pod_list(),
                 "models": self.models(), "windowed": self.windowed, "seq": self.seq,
                 "playable": sorted(games.ADAPTERS), "match": self.match_state(), "server": self.uploads.status(),
-                "updates": self.updater.state(), "volume": self.volumes()}
+                "updates": self.updater.state(), "volume": self.volumes(),
+                "stray": self.stray()}
 
     # ------------------------------------------------------------ what the operator does
     def select(self, gid):
@@ -836,6 +859,8 @@ class Console:
                     if p == "/api/select":
                         con.select(body.get("game"))
                         return self.reply(200, {"ok": True, "game": con.game})
+                    if p == "/api/pods/reset":
+                        return self.reply(200, dict({"ok": True}, **con.reset_pods()))
                     if p == "/api/volume":
                         return self.reply(200, dict({"ok": True}, **con.set_volume(body)))
                     if p == "/api/update/install":

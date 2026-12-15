@@ -244,3 +244,5 @@ table.board tr.first td { background: rgba(var(--accent-rgb), .12); }
 table.board tr.cpu td { color: var(--muted); }
 .runlog { font-family: Consolas, monospace; font-size: 13px; color: var(--dim); white-space: pre-wrap; max-height: 150px; overflow: auto; margin: 0 0 14px; }
 .err { color: #ffb3b3; font-size: 17px; margin: 0 0 12px; }
+
+.stray { position: fixed; left: 50%; top: 90px; transform: translateX(-50%); z-index: 30; width: min(640px, 90vw); }

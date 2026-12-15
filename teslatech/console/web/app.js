@@ -118,8 +118,28 @@ function render() {
       <div style="color:var(--muted);font-size:15px">${esc(sv.url || "")}</div>
       <div>${sv.queue ? `<b style="color:var(--warn)">${sv.queue} match result${sv.queue === 1 ? "" : "s"} waiting to upload</b>` : "Every result uploaded"}</div>`;
   }
+  renderStray();
   const anyWarn = S.pods.some(p => !p.online || p.warnings.length);
   $("#nav-pods-warn").hidden = !anyWarn;
+}
+
+// Pods in a game the console is not running (it restarted mid-match): one button puts them right.
+function renderStray() {
+  let bar = $("#stray");
+  const st = S.stray || [];
+  if (!st.length) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "stray";
+    bar.className = "panel stray";
+    document.body.appendChild(bar);
+  }
+  const html = `<h2>Attention</h2><p>Pod${st.length > 1 ? "s" : ""} ${st.join(", ")} ${st.length > 1 ? "are" : "is"} still in a game this console is not running.</p>
+    <button class="big primary" id="stray-reset">Back to the splash</button>`;
+  if (bar.dataset.html !== html) {
+    bar.dataset.html = html; bar.innerHTML = html;
+    $("#stray-reset").onclick = () => act("/api/pods/reset", {});
+  }
 }
 
 // ---- home: the five games
