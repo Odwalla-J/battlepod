@@ -1,0 +1,45 @@
+# TeslaTech
+
+The pod centre's software: four pod PCs and a console PC that boot straight into
+it. Design: [docs/TESLATECH-DESIGN.md](../docs/TESLATECH-DESIGN.md).
+
+## Layout
+
+| Path | What |
+|---|---|
+| `boot.py` | What Windows starts instead of the desktop: `boot.py pod` or `boot.py console`, restarted if it stops |
+| `pod/` | The pod program: splash screens on every screen, the plasma sign, health, commands from the console |
+| `common/` | Shared by both: the games, the network protocol, settings, system checks |
+| `tools/ttctl.py` | Drives pods from a command line (the console's side of the protocol, for testing) |
+| `tools/vendor.py` | Puts Pillow into `vendor/` for the bundled Python 3.13 |
+| `install/setup-kiosk.ps1` | Makes a PC boot into TeslaTech (dry run unless `-Apply`; `-Undo` reverses it) |
+
+Each PC's own settings and logs go in `data\` beside `teslatech\` (never touched
+by an update): `data\pod.ini`, `data\pod-state.json`, `data\logs\`.
+
+## Running a pod in development
+
+```
+python teslatech/tools/vendor.py                       # once
+..\FirestormPlay\python\python.exe teslatech\boot.py --child pod --windowed
+python -m teslatech.tools.ttctl list
+python -m teslatech.tools.ttctl number 127.0.0.1 2
+python -m teslatech.tools.ttctl select rp4
+python -m teslatech.tools.ttctl setup 2 Odwalla "Black Speck" Blue Flames
+python -m teslatech.tools.ttctl end 2 2 4 1520
+```
+
+`--windowed` shows the pod's screens as ordinary windows side by side: the main
+screen, the five MFDs, the radar and the plasma sign. Set `TESLATECH_NO_POWER=1`
+so a test can't restart or shut down the PC.
+
+## Pod settings (`data\pod.ini`)
+
+| Section | Keys |
+|---|---|
+| `[pod]` | `number` (1-4, set from the console), `name` |
+| `[screens]` | `monitorN = main / mfd / radar / aux / off` (default: monitor 1 main, 1280x480 the MFD card, 640x480 the radar) |
+| `[mfd]` | `tiles` - which head and channel each MFD is (`L:R,L:G,L:B,R:R,R:G`) |
+| `[radar]` | `rotate` = 0, 90 or 270 |
+| `[plasma]` | `port` = auto / COMn / 0, `kind` = auto / bitmap / rects, `baud`, `preview` |
+| `[controls]` | `rio` - the RIO board's COM port, checked by the health report |

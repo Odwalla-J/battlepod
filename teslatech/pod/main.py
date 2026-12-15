@@ -1,0 +1,517 @@
+"""TeslaTech on a pod PC.
+
+It owns the pod's screens and follows the console. The pod's state, as the
+console moves it through a match (common/proto.py):
+
+    idle        nothing chosen: the pod's number, nothing else
+    selected    the console chose a game: its logo, "awaiting match setup"
+    setup       the match is set up: this pod's pilot and ride, "stand by"
+                (a pod with no pilot keeps showing the logo)
+    launching   the game is starting
+    ingame      the game has the screens (the pod's windows step aside)
+    ended       the match is over: place and score, kept on the plasma sign
+
+Commands (TCP 8895, HTTP, JSON; only from the centre's own network):
+
+    GET  /status            the pod: state, health, settings
+    GET  /inputs            every controller, live (for the input test)
+    GET  /log?n=200         the end of the pod's log
+    POST /select            {"game": id or null}
+    POST /setup             {"game", "seat": {"pilot", "vehicle", ...} or null, "match": {...}}
+    POST /launch            {}
+    POST /ingame            {}           (until the games are driven from here)
+    POST /end               {"place", "of", "score", ...}
+    POST /reset             {}           back to selected (or idle without a game)
+    POST /service           {"in": true | false}
+    POST /identify          {"seconds": 8}
+    POST /test              {"pattern": "bars" | "grid" | "white" | ... | "off", "seconds": 30}
+    POST /config            {"number": 1-4, "name": "..."}
+    POST /app               {"action": "restart" | "exit"}     (exit: to Windows)
+    POST /power             {"action": "restart" | "shutdown"}
+
+    python -m teslatech.pod.main [--windowed]
+"""
+import json
+import logging
+import logging.handlers
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from ..common import conf, proto, sysinfo
+from ..common.games import game
+from . import plasma, render
+from .display import Screens
+
+log = logging.getLogger("pod")
+
+DEFAULTS = {
+    "pod": {"number": "0", "name": ""},
+    "screens": {},                  # monitorN = main | mfd | radar | aux | off (default: by size)
+    "mfd": {"tiles": "L:R,L:G,L:B,R:R,R:G"},
+    "radar": {"rotate": "0"},
+    "plasma": {"port": "auto", "kind": "auto", "baud": "9600", "preview": "0"},
+    "controls": {"rio": ""},        # the RIO board's port, COMn, on pods that have one
+    "dev": {"windowed": "0"},
+}
+
+EXIT_TO_WINDOWS, EXIT_RESTART = 3, 4        # what boot.py does with this program's exit code
+
+
+def setup_logging():
+    path = conf.data_path("logs", "pod.log")
+    h = logging.handlers.RotatingFileHandler(path, maxBytes=1 << 20, backupCount=3, encoding="utf-8")
+    h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.addHandler(h)
+    if sys.stderr:
+        root.addHandler(logging.StreamHandler())
+    return path
+
+
+class Recent(logging.Handler):
+    """The last warnings and errors, for the console's health view."""
+
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.items = []
+
+    def emit(self, r):
+        self.items = (self.items + [{"t": int(r.created), "level": r.levelname, "msg": r.getMessage()}])[-30:]
+
+
+class Pod:
+    def __init__(self, windowed=None):
+        self.log_path = setup_logging()
+        self.recent = Recent()
+        logging.getLogger().addHandler(self.recent)
+        self.s = conf.Settings("pod.ini", DEFAULTS)
+        if windowed is None:
+            windowed = self.s.int("dev", "windowed", 0) == 1
+        self.windowed = windowed
+        self.lock = threading.RLock()
+        self.v = {"state": proto.IDLE, "game": None, "seat": None, "match": None, "result": None}
+        self.service = True
+        self.restore()
+        self.identify_until = 0.0
+        self.test, self.test_until = None, 0.0
+        self.console = None             # (address, port) once a console has asked who is there
+        self.changed = threading.Event()
+        self.beacon_now = threading.Event()
+        self.health = {}
+        self.sign = plasma.Sign(self.s)
+        self.layout = self.screen_layout()
+        self.screens = Screens([dict(l) for l in self.layout], windowed=windowed,
+                               on_close=lambda: os._exit(0))
+        log.info("TeslaTech pod %s, version %s, %d screen(s)%s", self.num() or "(no number)", conf.version(),
+                 len(self.layout), ", windowed" if windowed else "")
+
+    # ------------------------------------------------------------ settings
+    def num(self):
+        n = self.s.int("pod", "number", 0)
+        return n if 1 <= n <= 4 else 0
+
+    def name(self):
+        return self.s.get("pod", "name") or sysinfo.computer_name()
+
+    def screen_layout(self):
+        """Each screen: its window, what it shows, and the size it is drawn
+        at. Pods: a window over each monitor, its role by [screens] or its
+        size. Development: one of each kind, side by side."""
+        if self.windowed:
+            out = [{"key": "main", "role": "main", "title": "Pod - main screen", "x": 20, "y": 40, "w": 960, "h": 540,
+                    "draw": (960, 540), "label": "MAIN SCREEN"},
+                   {"key": "mfd", "role": "mfdstrip", "title": "Pod - MFDs 1-5", "x": 1000, "y": 40, "w": 900,
+                    "h": 138, "draw": (3296, 480), "label": "MFDS"},
+                   {"key": "radar", "role": "radar", "title": "Pod - radar", "x": 1000, "y": 230, "w": 320, "h": 240,
+                    "draw": (640, 480), "label": "RADAR"}]
+        else:
+            out = []
+            for m in sysinfo.monitors():
+                role = (self.s.get("screens", "monitor%d" % m["n"]) or "").lower()
+                if not role:
+                    if m["n"] == 1:
+                        role = "main"
+                    elif (m["w"], m["h"]) == (1280, 480):
+                        role = "mfd"
+                    elif (m["w"], m["h"]) in ((640, 480), (480, 640)):
+                        role = "radar"
+                    else:
+                        role = "aux"
+                if role == "off":
+                    continue
+                draw = {"mfd": (1280, 480), "radar": (640, 480)}.get(role, (m["w"], m["h"]))
+                label = {"main": "MAIN SCREEN", "mfd": "MFDS", "radar": "RADAR"}.get(role, "SCREEN %d" % m["n"])
+                out.append({"key": "mon%d" % m["n"], "role": role, "title": "TeslaTech", "x": m["x"], "y": m["y"],
+                            "w": m["w"], "h": m["h"], "draw": draw, "label": label, "monitor": m["n"]})
+        if self.windowed or self.s.int("plasma", "preview", 0):
+            out.append({"key": "plasma", "role": "plasma", "title": "Pod - plasma sign", "x": 20, "y": 620,
+                        "w": 768, "h": 192, "draw": (768, 192), "label": "PLASMA"})
+        return out
+
+    # ------------------------------------------------------------ kept across restarts
+    STATE_FILE = "pod-state.json"
+    KEEP_FOR = 12 * 3600
+
+    def restore(self):
+        """What the pod showed before a restart (if recent), so a pod that
+        restarts mid-session comes back as it was. A game that was starting
+        or running did not survive: that is "set up" again."""
+        try:
+            with open(conf.data_path(self.STATE_FILE), encoding="utf-8") as f:
+                saved = json.load(f)
+        except (OSError, ValueError):
+            return
+        if time.time() - saved.get("saved", 0) > self.KEEP_FOR:
+            return
+        v = saved.get("view") or {}
+        if v.get("state") in (proto.LAUNCHING, proto.INGAME):
+            v["state"] = proto.SETUP
+        if v.get("state") in proto.STATES:
+            self.v.update({k: v.get(k) for k in self.v})
+        self.service = bool(saved.get("service", True))
+        log.info("restored: %s, %s", self.v["state"], self.v["game"])
+
+    def save_state(self):
+        try:
+            tmp = conf.data_path(self.STATE_FILE + ".new")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"saved": time.time(), "view": self.v, "service": self.service}, f)
+            os.replace(tmp, conf.data_path(self.STATE_FILE))
+        except OSError as e:
+            log.warning("could not save the pod's state: %s", e)
+
+    # ------------------------------------------------------------ the view
+    def view(self):
+        now = time.time()
+        with self.lock:
+            v = dict(self.v)
+            v["num"] = self.num()
+            v["service"] = self.service
+            v["identify"] = now < self.identify_until
+            v["test"] = self.test if now < self.test_until else None
+            return v
+
+    def render_loop(self):
+        last_timed = False
+        while True:
+            self.changed.wait(1.0)
+            self.changed.clear()
+            v = self.view()
+            timed = v["identify"] or bool(v["test"])
+            # The game has the screens while it runs; a test or identify shows over it.
+            if v["state"] == proto.INGAME and not timed and not self.windowed:
+                self.screens.hide()
+                last_timed = timed
+                continue
+            if not timed and not last_timed and getattr(self, "_drawn", None) == self._key(v):
+                continue
+            last_timed = timed
+            self._drawn = self._key(v)
+            try:
+                rot = self.s.int("radar", "rotate", 0)
+                tiles = self.s.get("mfd", "tiles", DEFAULTS["mfd"]["tiles"])
+                for l in self.layout:
+                    w, h = l["draw"]
+                    vv = dict(v, label=l["label"])
+                    if l["role"] == "main":
+                        im = render.main_screen(vv, w, h)
+                    elif l["role"] == "mfd":
+                        im = render.mfd_screen(vv, w, h, tiles)
+                    elif l["role"] == "mfdstrip":
+                        im = render.mfd_strip(vv)
+                    elif l["role"] == "radar":
+                        im = render.radar_screen(vv, w, h, rot if not self.windowed else 0)
+                    elif l["role"] == "plasma":
+                        im = render.plasma_preview(render.plasma(vv))
+                    else:
+                        im = render.aux_screen(vv, w, h)
+                    self.screens.set(l["key"], im)
+                if v["state"] != proto.INGAME and v["state"] != proto.LAUNCHING:
+                    self.sign.show(render.plasma(v))
+                self.screens.show()
+            except Exception:
+                log.exception("drawing the screens")
+
+    @staticmethod
+    def _key(v):
+        return json.dumps(v, sort_keys=True, default=str)
+
+    def set_view(self, **kw):
+        with self.lock:
+            self.v.update(kw)
+            self.save_state()
+        log.info("state %s, game %s%s", self.v["state"], self.v["game"],
+                 (", pilot %s" % self.v["seat"].get("pilot")) if self.v.get("seat") else "")
+        self.changed.set()
+        self.beacon_now.set()
+
+    # ------------------------------------------------------------ commands
+    def cmd_select(self, b):
+        gid = b.get("game")
+        if gid and not game(gid):
+            raise ValueError("no such game: %s" % gid)
+        self.sign.reclaim()
+        self.set_view(state=proto.SELECTED if gid else proto.IDLE, game=gid or None, seat=None, match=None,
+                      result=None)
+
+    def cmd_setup(self, b):
+        gid = b.get("game") or self.v["game"]
+        if not gid or not game(gid):
+            raise ValueError("a game first")
+        seat = b.get("seat") or None
+        if seat is not None and not isinstance(seat, dict):
+            raise ValueError("seat: an object or null")
+        self.sign.reclaim()
+        self.set_view(state=proto.SETUP, game=gid, seat=seat, match=b.get("match"), result=None)
+
+    def cmd_launch(self, b):
+        if self.v["state"] not in (proto.SETUP, proto.ENDED, proto.LAUNCHING):
+            raise ValueError("nothing set up to launch")
+        self.set_view(state=proto.LAUNCHING)
+
+    def cmd_ingame(self, b):
+        if self.v["seat"]:
+            self.sign.release()         # the game drives the sign now
+        self.set_view(state=proto.INGAME)
+
+    def cmd_end(self, b):
+        self.sign.reclaim()
+        res = {k: b.get(k) for k in ("place", "of", "score") if k in b}
+        res.update(b.get("extra") or {})
+        self.set_view(state=proto.ENDED, result=res)
+
+    def cmd_reset(self, b):
+        self.sign.reclaim()
+        self.set_view(state=proto.SELECTED if self.v["game"] else proto.IDLE, seat=None, match=None, result=None)
+
+    def cmd_service(self, b):
+        self.service = bool(b.get("in", True))
+        self.save_state()
+        log.info("in service" if self.service else "out of service")
+        self.changed.set()
+        self.beacon_now.set()
+
+    def cmd_identify(self, b):
+        self.identify_until = time.time() + float(b.get("seconds", 8))
+        self.changed.set()
+        threading.Timer(float(b.get("seconds", 8)) + 0.2, self.changed.set).start()
+
+    def cmd_test(self, b):
+        pat = b.get("pattern", "bars")
+        if pat == "off":
+            self.test_until = 0
+        else:
+            secs = float(b.get("seconds", 30))
+            self.test, self.test_until = pat, time.time() + secs
+            self.identify_until = 0
+            threading.Timer(secs + 0.2, self.changed.set).start()
+        self.changed.set()
+
+    def cmd_config(self, b):
+        if "number" in b:
+            n = int(b["number"])
+            if not 1 <= n <= 4:
+                raise ValueError("a pod is number 1 to 4")
+            self.s.set("pod", "number", n)
+            log.info("pod number set to %d", n)
+        if "name" in b:
+            self.s.set("pod", "name", str(b["name"])[:40])
+        self.changed.set()
+        self.beacon_now.set()
+
+    def cmd_app(self, b):
+        action = b.get("action")
+        code = {"restart": EXIT_RESTART, "exit": EXIT_TO_WINDOWS}.get(action)
+        if code is None:
+            raise ValueError("restart or exit")
+        log.info("asked to %s", action)
+        threading.Timer(0.5, lambda: os._exit(code)).start()
+
+    def cmd_power(self, b):
+        action = b.get("action")
+        flag = {"restart": "/r", "shutdown": "/s"}.get(action)
+        if not flag:
+            raise ValueError("restart or shutdown")
+        log.info("asked to %s the PC", action)
+        if os.environ.get("TESLATECH_NO_POWER"):
+            return {"message": "not done (TESLATECH_NO_POWER)"}
+        subprocess.Popen(["shutdown", flag, "/t", "2"], creationflags=0x08000000)
+
+    COMMANDS = {"select": "cmd_select", "setup": "cmd_setup", "launch": "cmd_launch", "ingame": "cmd_ingame",
+                "end": "cmd_end", "reset": "cmd_reset", "service": "cmd_service", "identify": "cmd_identify",
+                "test": "cmd_test", "config": "cmd_config", "app": "cmd_app", "power": "cmd_power"}
+
+    # ------------------------------------------------------------ health
+    def check_health(self):
+        mons = sysinfo.monitors()
+        joys = sysinfo.joysticks()
+        ports = sysinfo.com_ports()
+        rio = self.s.get("controls", "rio")
+        h = {
+            "version": conf.version(),
+            "uptime": sysinfo.uptime_s(),
+            "app_uptime": sysinfo.app_uptime_s(),
+            "monitors": [{"n": m["n"], "w": m["w"], "h": m["h"]} for m in mons],
+            "screens": [{"key": l["key"], "role": l["role"]} for l in self.layout],
+            "controllers": [{"name": j["name"], "ids": j["ids"]} for j in joys],
+            "com_ports": sorted(ports),
+            "rio": {"port": rio, "present": rio.upper() in ports} if rio else None,
+            "plasma": self.sign.status(),
+            "disk_free_gb": sysinfo.disk_free_gb(conf.ROOT),
+            "errors": len(self.recent.items),
+        }
+        # Problems in a word or two each, for the console's board.
+        warn = []
+        if not self.num():
+            warn.append("no pod number")
+        if not joys and not (rio and h["rio"]["present"]):
+            warn.append("no controls")
+        if rio and not h["rio"]["present"]:
+            warn.append("RIO board missing (%s)" % rio)
+        if h["plasma"]["error"]:
+            warn.append("plasma: " + h["plasma"]["error"])
+        if h["disk_free_gb"] is not None and h["disk_free_gb"] < 5:
+            warn.append("disk nearly full")
+        h["warnings"] = warn
+        self.health = h
+        return h
+
+    def status(self):
+        v = self.view()
+        return {"num": v["num"], "name": self.name(), "version": conf.version(), "state": v["state"],
+                "game": v["game"], "seat": v["seat"], "match": v["match"], "result": v["result"],
+                "service": self.service, "identify": v["identify"], "test": v["test"],
+                "console": self.console[0] if self.console else None, "health": self.health or self.check_health()}
+
+    def beacon_msg(self):
+        v = self.view()
+        h = self.health or {}
+        return {"t": "tt-pod", "v": proto.PROTO, "num": v["num"], "name": self.name(), "version": conf.version(),
+                "port": proto.POD_PORT, "state": v["state"], "game": v["game"], "service": self.service,
+                "pilot": (v["seat"] or {}).get("pilot"),
+                "health": {"warnings": h.get("warnings", []), "errors": h.get("errors", 0),
+                           "controllers": len(h.get("controllers", [])), "screens": len(self.layout)}}
+
+    # ------------------------------------------------------------ network
+    def beacon_loop(self):
+        s = proto.udp_socket()
+        last_health = 0
+        while True:
+            if time.time() - last_health > 5:
+                try:
+                    self.check_health()
+                except Exception:
+                    log.exception("health check")
+                last_health = time.time()
+            data = proto.pack(self.beacon_msg())
+            for to in [("255.255.255.255", proto.BEACON_PORT)] + ([self.console] if self.console else []):
+                try:
+                    s.sendto(data, to)
+                except OSError:
+                    pass
+            self.beacon_now.wait(proto.BEACON_EVERY)
+            self.beacon_now.clear()
+
+    def who_loop(self):
+        try:
+            s = proto.udp_socket(proto.WHO_PORT)
+        except OSError as e:
+            log.error("cannot listen for the console on UDP %d: %s", proto.WHO_PORT, e)
+            return
+        while True:
+            data, (ip, _) = s.recvfrom(4096)
+            m = proto.unpack(data)
+            if not m or m.get("t") != "tt-who" or not proto.lan(ip):
+                continue
+            con = (ip, int(m.get("beacon", proto.BEACON_PORT)))
+            if con != self.console:
+                log.info("the console is at %s", ip)
+                self.console = con
+            self.beacon_now.set()
+
+    def serve(self):
+        pod = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, obj):
+                body = json.dumps(obj).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def allowed(self):
+                if proto.lan(self.client_address[0]):
+                    return True
+                self.reply(403, {"error": "not from the centre's network"})
+                return False
+
+            def do_GET(self):
+                if not self.allowed():
+                    return
+                u = urlparse(self.path)
+                if u.path == "/status":
+                    return self.reply(200, pod.status())
+                if u.path == "/inputs":
+                    return self.reply(200, {"controllers": sysinfo.joysticks()})
+                if u.path == "/log":
+                    n = int(parse_qs(u.query).get("n", ["200"])[0])
+                    try:
+                        with open(pod.log_path, encoding="utf-8", errors="replace") as f:
+                            lines = f.read().splitlines()[-n:]
+                    except OSError:
+                        lines = []
+                    return self.reply(200, {"lines": lines, "recent": pod.recent.items})
+                self.reply(404, {"error": "no such thing"})
+
+            def do_POST(self):
+                if not self.allowed():
+                    return
+                name = urlparse(self.path).path.strip("/")
+                fn = pod.COMMANDS.get(name)
+                if not fn:
+                    return self.reply(404, {"error": "no such command"})
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    body = json.loads(self.rfile.read(n).decode("utf-8") or "{}") if n else {}
+                    out = getattr(pod, fn)(body) or {}
+                    self.reply(200, dict({"ok": True, "state": pod.v["state"]}, **out))
+                except (ValueError, TypeError) as e:
+                    self.reply(400, {"error": str(e)})
+                except Exception as e:
+                    log.exception("command %s", name)
+                    self.reply(500, {"error": str(e)})
+
+        srv = ThreadingHTTPServer(("0.0.0.0", proto.POD_PORT), H)
+        log.info("commands on TCP %d", proto.POD_PORT)
+        srv.serve_forever()
+
+    def run(self):
+        for target in (self.render_loop, self.beacon_loop, self.who_loop):
+            threading.Thread(target=target, name=target.__name__, daemon=True).start()
+        self.changed.set()
+        self.serve()
+
+
+def main():
+    windowed = True if "--windowed" in sys.argv else None
+    try:
+        Pod(windowed).run()
+    except OSError as e:
+        log.error("could not start: %s", e)
+        raise
+
+
+if __name__ == "__main__":
+    main()

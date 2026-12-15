@@ -24,3 +24,7 @@ Play.cmd
 Cockpit.cmd
 /play
 Launcher.cmd
+
+# TeslaTech: libraries vendored by teslatech/tools/vendor.py, and a dev run's data
+teslatech/vendor/
+/data/
