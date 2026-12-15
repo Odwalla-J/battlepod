@@ -28,6 +28,7 @@ Commands (TCP 8895, HTTP, JSON; only from the centre's own network):
     POST /config            {"number": 1-4, "name": "..."}
     POST /app               {"action": "restart" | "exit"}     (exit: to Windows)
     POST /power             {"action": "restart" | "shutdown"}
+    POST /volume            {"volume": 0-100} - this PC's sound (Windows' master volume)
     POST /update            {"url", "version", "sha256"} - fetched, checked, put in (not during a match)
 
     python -m teslatech.pod.main [--windowed]
@@ -60,6 +61,7 @@ DEFAULTS = {
     "plasma": {"port": "auto", "kind": "auto", "baud": "9600", "preview": "0"},
     "controls": {"rio": ""},        # the RIO board's port, COMn, on pods that have one
     "dev": {"windowed": "0"},
+    "audio": {"volume": ""},        # what the console last set (empty: Windows' own until it does)
 }
 
 EXIT_TO_WINDOWS, EXIT_RESTART, EXIT_INSTALL = 3, 4, 5        # what boot.py does with this program's exit code
@@ -395,6 +397,24 @@ class Pod:
             return {"message": "not done (TESLATECH_NO_POWER)"}
         subprocess.Popen(["shutdown", flag, "/t", "2"], creationflags=0x08000000)
 
+    def cmd_volume(self, b):
+        from ..common import audio
+        v = int(b.get("volume"))
+        if not 0 <= v <= 100:
+            raise ValueError("a volume is 0 to 100")
+        if os.environ.get("TESLATECH_NO_AUDIO"):
+            log.info("volume %d (not applied: TESLATECH_NO_AUDIO)", v)
+        elif not audio.set(v):
+            raise ValueError("no sound device on this pod")
+        self.s.set("audio", "volume", v)
+        log.info("volume %d", v)
+        self.beacon_now.set()
+        return {"volume": v}
+
+    def volume(self):
+        v = self.s.get("audio", "volume")
+        return int(v) if v.isdigit() else None
+
     def cmd_update(self, b):
         from ..common import updates
         url, version, digest = b.get("url"), str(b.get("version") or ""), str(b.get("sha256") or "").lower()
@@ -440,7 +460,7 @@ class Pod:
     COMMANDS = {"select": "cmd_select", "setup": "cmd_setup", "launch": "cmd_launch", "ingame": "cmd_ingame",
                 "end": "cmd_end", "reset": "cmd_reset", "service": "cmd_service", "identify": "cmd_identify",
                 "test": "cmd_test", "config": "cmd_config", "app": "cmd_app", "power": "cmd_power",
-                "update": "cmd_update"}
+                "update": "cmd_update", "volume": "cmd_volume"}
 
     # ------------------------------------------------------------ health
     def check_health(self):
@@ -491,7 +511,7 @@ class Pod:
         return {"t": "tt-pod", "v": proto.PROTO, "num": v["num"], "name": self.name(), "version": conf.version(),
                 "port": proto.POD_PORT, "state": v["state"], "game": v["game"], "service": self.service,
                 "pilot": (v["seat"] or {}).get("pilot"), "game_running": self.game_running(),
-                "updating": self.updating,
+                "updating": self.updating, "volume": self.volume(),
                 "health": {"warnings": h.get("warnings", []), "errors": h.get("errors", 0),
                            "controllers": len(h.get("controllers", [])), "screens": len(self.layout)}}
 
@@ -599,6 +619,13 @@ class Pod:
         srv.serve_forever()
 
     def run(self):
+        v = self.volume()
+        if v is not None and not os.environ.get("TESLATECH_NO_AUDIO"):     # the console's last word, again after a restart
+            try:
+                from ..common import audio
+                audio.set(v)
+            except OSError:
+                pass
         for target in (self.render_loop, self.beacon_loop, self.who_loop):
             threading.Thread(target=target, name=target.__name__, daemon=True).start()
         self.changed.set()

@@ -108,12 +108,13 @@ function render() {
   if (screen === "pods") renderPods();
   if (screen === "settings") {
     $("#version").textContent = S.version;
+    if (S.volume && document.activeElement !== vol) { vol.value = S.volume.centre; $("#vol-all-v").textContent = S.volume.centre; }
     renderUpdates();
     const sv = S.server || {}, ro = sv.roster || {};
     const since = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
-    const ok = ro.source === "server";
+    const ok = sv.online === true || (sv.online == null && ro.source === "server");
     $("#server-status").innerHTML = `<div><span class="dot ${ok ? "ok" : "warn"}" style="display:inline-block;vertical-align:middle;margin-right:10px"></span>
-      ${ok ? "Connected" : ro.source === "cache" ? "Not answering: using the copy from " + esc(since(ro.at)) : ro.source ? "Not reached yet: the roster file" : "Not asked yet"}</div>
+      ${ok ? "Connected" : sv.online === false ? "Not answering" + (ro.at ? ": seating from the copy of " + esc(since(ro.at)) : "") : "Checking..."}</div>
       <div style="color:var(--muted);font-size:15px">${esc(sv.url || "")}</div>
       <div>${sv.queue ? `<b style="color:var(--warn)">${sv.queue} match result${sv.queue === 1 ? "" : "s"} waiting to upload</b>` : "Every result uploaded"}</div>`;
   }
@@ -410,6 +411,7 @@ function ago(s) { return s < 90 ? s + " s ago" : s < 5400 ? Math.round(s / 60) +
 // ---- the pods' health
 function renderPods() {
   const grid = $("#pod-grid");
+  if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.podvol) return;   // (a level being set)
   grid.innerHTML = [1, 2, 3, 4].map(n => {
     const p = S.pods.find(p => p.num === n);
     if (!p) return `<div class="podcard empty"><div>Pod ${n}<br><small>not found on the network</small></div></div>`;
@@ -421,6 +423,8 @@ function renderPods() {
       <div class="state">${esc(txt)}</div>
       <div class="meta">${esc(p.name)} &middot; ${esc(p.address)}<br>Version ${esc(p.version)} &middot; ${p.controllers} controller(s) &middot; ${p.screens} screen(s)${p.errors ? ` &middot; <b style="color:var(--warn)">${p.errors} error(s)</b>` : ""}</div>
       ${p.warnings.length ? `<ul class="warnings">${p.warnings.map(w => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
+      <label class="slider" style="font-size:15px">Volume <input type="range" min="0" max="100" data-podvol="${n}"
+        value="${S.volume ? S.volume.pods[n] : 100}"><b>${S.volume ? S.volume.pods[n] : 100}</b></label>
       <div class="acts">
         <button class="small" data-a="identify">Identify</button>
         <button class="small" data-a="tests">Display test</button>
@@ -435,6 +439,10 @@ function renderPods() {
       </div></div>`;
   }).join("");
   $$(".podcard[data-key]", grid).forEach(c => $$("[data-a]", c).forEach(b => (b.onclick = () => podAction(c.dataset.key, b.dataset.a))));
+  $$("[data-podvol]", grid).forEach(r => {
+    r.oninput = () => { r.nextElementSibling.textContent = r.value; };
+    r.onchange = () => act("/api/volume", { pod: +r.dataset.podvol, level: +r.value });
+  });
   // pods without a number (just installed), or numbered twice
   const extra = S.pods.filter(p => p.online && (!p.num || p.warnings.some(w => w.startsWith("two pods"))));
   $("#pod-extra").innerHTML = extra.map(p => `<div class="panel" data-key="${esc(p.key)}">
@@ -516,9 +524,12 @@ async function podAction(key, a) {
 
 // ---- settings
 const vol = $("#vol-all");
-try { vol.value = localStorage.getItem("vol-all") ?? 80; } catch { }
-$("#vol-all-v").textContent = vol.value;
-vol.oninput = () => { $("#vol-all-v").textContent = vol.value; try { localStorage.setItem("vol-all", vol.value); } catch { } };
+let volTimer = null;
+vol.oninput = () => {
+  $("#vol-all-v").textContent = vol.value;
+  clearTimeout(volTimer);
+  volTimer = setTimeout(() => act("/api/volume", { centre: +vol.value }), 250);    // (the pods follow)
+};
 // Updates: a package on a USB stick; the pods first, then this console.
 function renderUpdates() {
   const u = S.updates || {}, j = u.job || {}, f = u.found;

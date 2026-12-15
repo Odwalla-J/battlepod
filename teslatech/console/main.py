@@ -54,6 +54,7 @@ DEFAULTS = {
     "models": {"dir": "", "bt3": "atlas", "firestorm": "mad_cat", "ultimate": "daishi"},
     "printer": {"name": "", "width": "576", "cut": "1"},
     "server": {"url": "http://127.0.0.1:8770"},
+    "volume": {"centre": "80", "pod1": "100", "pod2": "100", "pod3": "100", "pod4": "100"},
 }
 EXIT_TO_WINDOWS, EXIT_RESTART = 3, 4
 POD_GET = {"status", "inputs", "log"}
@@ -150,6 +151,46 @@ class Console:
                     {k: m.get(k) for k in ("state", "game", "service", "num")}:
                 self.bump()
             self.reconcile(ip, m)
+            self.sync_volume(ip, m)
+
+    def pod_volume(self, num):
+        """A pod's volume: the centre's, times its own level."""
+        return round(self.s.int("volume", "centre", 80) * self.s.int("volume", "pod%d" % num, 100) / 100)
+
+    def volumes(self):
+        return {"centre": self.s.int("volume", "centre", 80),
+                "pods": {n: self.s.int("volume", "pod%d" % n, 100) for n in range(1, 5)}}
+
+    def set_volume(self, body):
+        if "centre" in body:
+            self.s.set("volume", "centre", max(0, min(100, int(body["centre"]))))
+        if "pod" in body:
+            n = int(body["pod"])
+            if not 1 <= n <= 4:
+                raise ValueError("pods are 1 to 4")
+            self.s.set("volume", "pod%d" % n, max(0, min(100, int(body.get("level", 100)))))
+        self.pushed_volume = {}
+        with self.lock:
+            targets = [(ip, p["beacon"]) for ip, p in self.pods.items()]
+        for ip, b in targets:
+            self.sync_volume(ip, b)
+        self.bump()
+        return self.volumes()
+
+    def sync_volume(self, ip, b):
+        """A pod at another volume than it should be is told (at most every 5 s)."""
+        n = b.get("num")
+        if not n:
+            return
+        want = self.pod_volume(n)
+        if b.get("volume") == want:
+            return
+        pv = getattr(self, "pushed_volume", {})
+        if time.time() - pv.get(ip, 0) < 5:
+            return
+        pv[ip] = time.time()
+        self.pushed_volume = pv
+        self.pool.submit(self._pod_call, ip, "/volume", {"volume": want})
 
     def reconcile(self, ip, b):
         """A pod not showing the console's game is told it (at most every
@@ -201,6 +242,7 @@ class Console:
                         "seen": int(now - p["seen"]), "state": b.get("state"), "game": b.get("game"),
                         "service": b.get("service", True), "pilot": b.get("pilot"), "version": b.get("version"),
                         "game_running": bool(b.get("game_running")), "updating": b.get("updating"),
+                        "volume": b.get("volume"),
                         "warnings": warn, "errors": h.get("errors", 0), "controllers": h.get("controllers", 0),
                         "screens": h.get("screens", 0)})
         out.sort(key=lambda p: (p["num"] or 99, p["address"]))
@@ -210,7 +252,7 @@ class Console:
         return {"version": conf.version(), "game": self.game, "games": GAMES, "pods": self.pod_list(),
                 "models": self.models(), "windowed": self.windowed, "seq": self.seq,
                 "playable": sorted(games.ADAPTERS), "match": self.match_state(), "server": self.uploads.status(),
-                "updates": self.updater.state()}
+                "updates": self.updater.state(), "volume": self.volumes()}
 
     # ------------------------------------------------------------ what the operator does
     def select(self, gid):
@@ -794,6 +836,8 @@ class Console:
                     if p == "/api/select":
                         con.select(body.get("game"))
                         return self.reply(200, {"ok": True, "game": con.game})
+                    if p == "/api/volume":
+                        return self.reply(200, dict({"ok": True}, **con.set_volume(body)))
                     if p == "/api/update/install":
                         return self.reply(200, dict({"ok": True}, **con.updater.install()))
                     if p.startswith("/api/pod/") and p.endswith("/update"):

@@ -85,6 +85,7 @@ class Uploads:
         self.wake = threading.Event()
         self.last_ok = 0
         self.last_error = ""
+        self.online = None              # the server answered the last ping
         threading.Thread(target=self._loop, name="uploads", daemon=True).start()
 
     def add(self, results):
@@ -103,8 +104,11 @@ class Uploads:
 
     def _loop(self):
         while True:
-            self.wake.wait(30)
-            self.wake.clear()
+            try:
+                _get(server_url(self.s) + "/api/ping", timeout=3)
+                self.online = True
+            except (OSError, ValueError):
+                self.online = False
             for name in self.waiting():
                 path = os.path.join(self.dir, name)
                 try:
@@ -117,7 +121,9 @@ class Uploads:
                 except (OSError, ValueError, urllib.error.URLError) as e:
                     self.last_error = str(getattr(e, "reason", e))
                     break               # the server is away: the rest wait their turn
+            self.wake.wait(30)
+            self.wake.clear()
 
     def status(self):
-        return {"queue": len(self.waiting()), "last_ok": self.last_ok, "error": self.last_error,
+        return {"queue": len(self.waiting()), "last_ok": self.last_ok, "error": self.last_error, "online": self.online,
                 "roster": dict(_state), "url": server_url(self.s)}
