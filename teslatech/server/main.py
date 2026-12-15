@@ -108,7 +108,8 @@ class Server:
         except (OSError, ValueError, AttributeError):
             return None
         return {"scheme": idx.get("scheme") or [], "vehicles": {
-            k: {"name": v.get("name", ""), "glb": "models/%s/%s" % (gid, v["glb"]),
+            k: {"name": v.get("name", ""), "chassis": v.get("chassis"), "variant": v.get("variant"),
+                "glb": "models/%s/%s" % (gid, v["glb"]),
                 "colours": "models/%s/%s" % (gid, v["colours"])} for k, v in idx.get("vehicles", {}).items()}}
 
     def clean_ride(self, gid, ride):

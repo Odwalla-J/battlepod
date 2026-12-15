@@ -641,7 +641,7 @@ class Console:
         return d
 
     # The game's own model shown for it when [models] names none (tools/podgltf.py's, in models\<game>\).
-    DEFAULT_MODELS = {"bt3": "bt3/madcat", "redplanet": "redplanet/racer05"}
+    DEFAULT_MODELS = {"bt3": "bt3/madcat-33", "redplanet": "redplanet/racer05", "rp4": "rp4/bu-flames"}
 
     def models(self):
         out = {}

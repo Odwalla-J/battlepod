@@ -104,14 +104,34 @@ function renderRide() {
   const g = gameOf(bay), r = garage.slots[sel];
   $("#g-slot").textContent = "Slot " + (sel + 1);
   $("#g-primary").hidden = !(r && garage.primary === sel);
-  $("#g-fields").innerHTML = g.fields.map((f) => `<label>${esc(f.label)}<select data-f="${f.key}">${f.options.map((o) =>
-    `<option value="${esc(o[0])}" ${String(o[0]) === String(gdraft[f.key]) ? "selected" : ""}>${esc(o[1])}</option>`).join("")}</select></label>`).join("");
-  for (const s of document.querySelectorAll("#g-fields select")) s.onchange = () => { gdraft[s.dataset.f] = s.value; showRide(); };
+  $("#g-fields").innerHTML = g.fields.map((f) => fieldHtml(g, f)).join("");
+  for (const s of document.querySelectorAll("#g-fields select[data-f]")) s.onchange = () => { gdraft[s.dataset.f] = s.value; showRide(); };
+  for (const s of document.querySelectorAll("#g-fields select[data-chassis]")) s.onchange = () => {
+    // another chassis: its Prime, or its first variant
+    const f = g.fields.find((x) => x.key === s.dataset.chassis), md = g.models.vehicles;
+    const mine = f.options.filter((o) => md[o[0]].chassis === s.value);
+    gdraft[f.key] = String((mine.find((o) => /prime/i.test(md[o[0]].variant)) || mine[0])[0]);
+    renderRide();
+  };
   if (document.activeElement !== $("#g-nick")) $("#g-nick").value = gdraft.nickname || "";
   $("#g-primary-btn").disabled = !r || garage.primary === sel;
   $("#g-clear").disabled = !r;
   $("#g-msg").textContent = ""; $("#g-msg").className = "msg";
   showRide();
+}
+// A field whose options the server's models group by chassis (BattleTech 3.0's 'Mechs): two lists, the
+// chassis and its variants, rather than all 38 in one.
+function fieldHtml(g, f) {
+  const md = g.models && f === g.fields[0] && g.models.vehicles;
+  const opt = (v, label, on) => `<option value="${esc(v)}" ${on ? "selected" : ""}>${esc(label)}</option>`;
+  if (!md || !f.options.every((o) => md[o[0]] && md[o[0]].chassis))
+    return `<label>${esc(f.label)}<select data-f="${f.key}">${f.options.map((o) =>
+      opt(o[0], o[1], String(o[0]) === String(gdraft[f.key]))).join("")}</select></label>`;
+  const cur = md[gdraft[f.key]] || md[f.options[0][0]];
+  const chassis = [...new Set(f.options.map((o) => md[o[0]].chassis))];
+  return `<label>${esc(f.label)}<select data-chassis="${f.key}">${chassis.map((c) => opt(c, c, c === cur.chassis)).join("")}</select></label>
+    <label>Variant<select data-f="${f.key}">${f.options.filter((o) => md[o[0]].chassis === cur.chassis).map((o) =>
+      opt(o[0], md[o[0]].variant, String(o[0]) === String(gdraft[f.key]))).join("")}</select></label>`;
 }
 function showRide() {
   const g = gameOf(bay), [t, sub] = rideTitle(g, gdraft), pic = optPic(g.fields[0], gdraft[g.fields[0].key]);
@@ -122,9 +142,11 @@ function showRide() {
   $("#g-img").hidden = !!md || !pic; if (pic && !md) $("#g-img").src = pic;
   if (!md) { gview.clear(); return; }
   gview.resize();
-  colours(md.colours).then((c) => {
+  // a model chosen by other fields too (Red Planet 4's badge): {field} in its name, the choice's letters
+  const fill = (u) => u.replace(/\{(\w+)\}/g, (_, k) => String(gdraft[k] || "").toLowerCase().replace(/[^a-z0-9]/g, ""));
+  colours(fill(md.colours)).then((c) => {
     const key = g.models.scheme.map((f) => gdraft[f] || "0").join("");
-    gview.showGlb(md.glb, c && key ? c.schemes[key] : null);
+    gview.showGlb(fill(md.glb), c && key ? c.schemes[key] : null);
   });
 }
 const gview = createViewer($("#g-view"), () => {}), colourCache = {};

@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Red Planet 4's racers in the Mech Bay, and better BT3 and Red Planet
+  models.** `tools/rp4gltf.py` builds each of RP4's nine racer bodies from
+  the release's DirectX .X files - body, engine pods at the skeleton's
+  joints (.SKL), textures embedded - in all eleven badges (the archive's
+  [badge] table: the body variant and the decal texture it swaps in), with
+  a colour table per model (the colours are a tint on the paint materials;
+  the release's own values are not in it, so these are close). The BT3
+  'Mechs now have their arms (516/517, the loadout per variant from the
+  vehicle record), one model per chassis and arm pair; the racers no longer
+  flicker (a sheet's two faces one-sided each, a repeat dropped, a decal
+  lifted a centimetre off what it lies on). The phone's BT3 and RP4 garages
+  pick the chassis and the variant in two lists.
 - **BattleTech 3.0's 'Mechs and Red Planet's racers in the Mech Bay**, from
   the pods' own model archives. `tools/podgltf.py` runs each model the way
   the pod's renderer does (src/mesh.h's evaluation, ported: one path, the

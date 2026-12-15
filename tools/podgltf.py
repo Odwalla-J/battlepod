@@ -271,20 +271,21 @@ def gltf(mesh, path, names=None):
         x, y, z = vs[v]
         return (-(x - cx), y - by, z - cz)      # (left-handed to right-handed: x negated)
 
+    polys = settle(mesh)
     groups = {}
-    for slots, mat in mesh.poly:
-        if mat not in mesh.mat or any(s not in vs for s in slots):
-            continue
-        groups.setdefault(mat, []).append(slots)
+    for slots, mat, single, lift in polys:
+        groups.setdefault((mat, single), []).append((slots, lift))
 
     bin_ = bytearray()
     views, accessors, prims, materials = [], [], [], []
-    for mat in sorted(groups):
+    for mat, single in sorted(groups):
         pos, nor = [], []
-        for slots in groups[mat]:
+        for slots, lift in groups[(mat, single)]:
             p = [place(s) for s in slots]
+            if lift:
+                p = [(q[0] + lift[0], q[1] + lift[1], q[2] + lift[2]) for q in p]
             for k in range(1, len(p) - 1):
-                a, b, c = p[0], p[k], p[k + 1]
+                a, c, b = p[0], p[k], p[k + 1]     # (x negated: the winding turns over with it)
                 u = [b[i] - a[i] for i in range(3)]
                 v = [c[i] - a[i] for i in range(3)]
                 nx, ny, nz = u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]
@@ -311,7 +312,7 @@ def gltf(mesh, path, names=None):
         kind, r, g, b = mesh.mat[mat]
         col = [max(0.0, min(1.0, c)) for c in (r, g, b)]
         lin = [c ** 2.2 for c in col]               # glTF colours are linear
-        mt = {"name": (names or {}).get(mat, "m%d" % mat), "doubleSided": True,
+        mt = {"name": (names or {}).get(mat, "m%d" % mat), "doubleSided": not single,
               "pbrMetallicRoughness": {"baseColorFactor": lin + [1.0], "metallicFactor": 0.15,
                                        "roughnessFactor": 0.75},
               "extras": {"slot": mat}}
@@ -333,48 +334,124 @@ def gltf(mesh, path, names=None):
     return sum(len(g) for g in groups.values())
 
 
+def settle(mesh, lift=0.01):
+    """The polygons, in drawing order, ready for a modern renderer: (slots,
+    material, single-sided, offset).
+
+    The pod draws a face from both sides unless it is in a face-facing group,
+    and where two faces lie in one plane the one drawn later wins (src/raster.h
+    gives it a depth tolerance). A z-buffer with two faces in one plane flickers
+    instead, so: a sheet's two faces - the same corners, wound both ways, each
+    its own colour - become one-sided each; a face drawn again exactly over
+    an earlier one replaces it; and a face laid over part of another (a stripe,
+    a lamp) is lifted a centimetre off it, along its own normal (outward: the
+    models wind their faces that way round)."""
+    vs = mesh.vert
+    out = []
+    for slots, mat in mesh.poly:
+        if mat not in mesh.mat or len(slots) < 3 or any(s not in vs for s in slots):
+            continue
+        p = [vs[s] for s in slots]
+        u = [p[1][i] - p[0][i] for i in range(3)]
+        w = [p[2][i] - p[0][i] for i in range(3)]
+        n = (u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0])
+        ln = math.sqrt(sum(x * x for x in n))
+        if ln < 1e-9:
+            continue
+        n = tuple(x / ln for x in n)
+        d = sum(n[i] * p[0][i] for i in range(3))
+        lo = [min(q[i] for q in p) for i in range(3)]
+        hi = [max(q[i] for q in p) for i in range(3)]
+        out.append({"slots": list(slots), "mat": mat, "n": n, "d": d, "lo": lo, "hi": hi,
+                    "key": tuple(sorted(slots)), "single": False, "lift": 0, "gone": False})
+    for j, b in enumerate(out):
+        for a in out[:j]:
+            if a["gone"]:
+                continue
+            dot = sum(a["n"][i] * b["n"][i] for i in range(3))
+            if abs(abs(dot) - 1) > 1e-4 or abs(a["d"] - b["d"] * (1 if dot > 0 else -1)) > 1e-3:
+                continue
+            if not all(a["lo"][i] < b["hi"][i] - 1e-4 and b["lo"][i] < a["hi"][i] - 1e-4
+                       or b["hi"][i] - b["lo"][i] < 1e-4 for i in range(3)):
+                continue
+            if a["key"] == b["key"]:
+                if dot < 0:
+                    a["single"] = b["single"] = True        # a sheet's two sides
+                else:
+                    a["gone"] = True                        # drawn again: the later wins
+            elif dot > 0:
+                b["lift"] = max(b["lift"], a["lift"] + 1)   # laid over it
+    res = []
+    for f in out:
+        if f["gone"]:
+            continue
+        off = None
+        if f["lift"]:
+            k = lift * f["lift"]
+            off = (-f["n"][0] * k, f["n"][1] * k, f["n"][2] * k)   # (in glTF's space: x negated)
+        res.append((f["slots"], f["mat"], f["single"], off))
+    return res
+
+
 def colour(c):
     return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(x * 255)))) for x in c[1:])
 
 
 # ------------------------------------------------------------------ the games
 
-def bt3_mech(blob, lib, skel, scheme):
-    import render as R
-    a = R.Assembly(blob, lib, skel)
+ARMS = (516, 517)                   # every 'Mech's right and left arm assemblies
+CHASSIS_NAME = {451: "Loki", 452: "MadCat", 453: "Vulture", 454: "Thor", 455: "Sunder", 456: "Avatar"}
+
+
+def bt3_mech(lib, parts, scheme, right, left):
+    """A whole 'Mech: the parts hung on its skeleton (render.py's Assembly
+    placed them), and its arms. The arms are not in the skeleton: every 'Mech
+    draws 516 and 517 at their own shoulder offsets, each choosing one of five
+    arms by var 4 / var 6 (the vehicle record's +0x2C / +0x2E) and drawing it
+    only while var 44 / var 46, the arm's intact value, is set
+    (docs/RENDERING.md, The arms)."""
     out = Mesh()
-    for _node, rid, at in a.parts:
+    for _node, rid, at in parts:
         out.merge(run(lib[rid], {1: scheme}, lib), at)
+    for rid in ARMS:
+        out.merge(run(lib[rid], {1: scheme, 4: right, 6: left, 44: 1, 46: 1}, lib))
     return out
 
 
 def bt3(ti, rom, outdir):
+    import render as R
     import vehicles as V
     blob = open(ti, "rb").read()
     lib = M.archive(blob)
     os.makedirs(outdir, exist_ok=True)
-    for skel, name in sorted(BT3_CHASSIS.items()):
-        base = bt3_mech(blob, lib, skel, 0)
-        shape = [(tuple(v), m) for v, m in base.poly]
-        schemes = {}
-        same = True
-        for p in range(BT3_PAINTS):
-            for t in range(BT3_TRIMS):
-                m = bt3_mech(blob, lib, skel, p * 10 + t)
-                if [(tuple(v), x) for v, x in m.poly] != shape:
-                    same = False
-                schemes["%d%d" % (p, t)] = {"m%d" % k: colour(c) for k, c in m.mat.items()}
-        polys = gltf(base, os.path.join(outdir, name + ".glb"))
-        with open(os.path.join(outdir, name + ".json"), "w") as fh:
-            json.dump({"chassis": name, "skeleton": skel, "scheme": "paint * 10 + trim, as 'PT'",
-                       "schemes": schemes}, fh, separators=(",", ":"))
-        print("%-8s skeleton %d: %d polygons, %d materials%s" % (name, skel, polys, len(base.mat),
-                                                                  "" if same else "  (geometry varies by scheme!)"))
-    index = {}
+    parts = {skel: R.Assembly(blob, lib, skel).parts for skel in BT3_CHASSIS}
+    index, made = {}, {}
     for k, v in enumerate(V.roster(open(rom, "rb").read())):
-        if v.skeleton in BT3_CHASSIS:
-            c = BT3_CHASSIS[v.skeleton]
-            index[str(k)] = {"name": v.name, "glb": c + ".glb", "colours": c + ".json"}
+        if v.skeleton not in BT3_CHASSIS:
+            continue
+        right, left = struct.unpack_from(">HH", v.rec, 0x2C)
+        name = "%s-%d%d" % (BT3_CHASSIS[v.skeleton], right, left)
+        if name not in made:
+            base = bt3_mech(lib, parts[v.skeleton], 0, right, left)
+            shape = [(tuple(x), m) for x, m in base.poly]
+            schemes, same = {}, True
+            for p in range(BT3_PAINTS):
+                for t in range(BT3_TRIMS):
+                    m = bt3_mech(lib, parts[v.skeleton], p * 10 + t, right, left)
+                    same &= [(tuple(x), y) for x, y in m.poly] == shape
+                    schemes["%d%d" % (p, t)] = {"m%d" % i: colour(c) for i, c in m.mat.items()}
+            polys = gltf(base, os.path.join(outdir, name + ".glb"))
+            with open(os.path.join(outdir, name + ".json"), "w") as fh:
+                json.dump({"model": name, "skeleton": v.skeleton, "arms": [right, left],
+                           "scheme": "paint * 10 + trim, as 'PT'", "schemes": schemes}, fh, separators=(",", ":"))
+            made[name] = polys
+            print("%-12s %d polygons%s" % (name, polys, "" if same else "  (geometry varies by scheme!)"))
+        chassis = CHASSIS_NAME[v.skeleton]
+        variant = v.name
+        for word in (chassis, chassis.upper(), chassis.capitalize(), chassis.lower()):
+            variant = variant.replace(word, "")
+        index[str(k)] = {"name": v.name, "chassis": chassis, "variant": variant.strip() or v.name,
+                         "glb": name + ".glb", "colours": name + ".json"}
     with open(os.path.join(outdir, "index.json"), "w") as fh:
         json.dump({"game": "bt3", "scheme": ["paint", "accent"], "vehicles": index}, fh, indent=1)
 
