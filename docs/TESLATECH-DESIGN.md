@@ -273,3 +273,41 @@ touched by an update.
 - How phones reach the Mech Bay server.
 - The exact receipt printer.
 - The Mech Bay server's hosting, accounts and backups.
+
+## 11. Where it stands (2026-12-15)
+
+Built in `teslatech/`, step by step, each tested on one PC (a pod and the
+console side by side; the pod's screens as windows):
+
+| Step | State |
+|---|---|
+| 1. Pod app | Done. Splash on every screen and the plasma sign, health, identify, display and input tests, pod number from the console, state kept across restarts. `install/setup-kiosk.ps1` (dry run unless `-Apply`). |
+| 2. Console shell | Done. Edge in kiosk mode over a three.js stage; the five games, the chosen game, the pods' health, settings; service panel behind Ctrl+Alt+Shift+F12. |
+| 3. The loop, every game | Done for all five. Red Planet 4.0 by the Tesla Console's protocol; Red Planet and BattleTech 3.0 by battlepod's hub; Firestorm and Ultimate by the game's own console, hidden and driven through its natives. Results with each game's own numbers. |
+| 4. Match screen and results | Done: countdown, live scoreboard, End match; the spectator's screen on the second monitor (the arena from above for the hub games); receipts (ESC/POS raster to a Windows printer, previewed first). Not yet: the games' own cameras (they know their hosts by address: a camera needs a PC of its own). |
+| 5. Pilots | Done: the pilots server (the Mech Bay's roster file, so the launcher and the pods' shims keep working) with a garage per game, stats, the console's roster and results; the phone Mech Bay with a bar of the games; the console's copy for when the server is away, and the results queued for it. |
+| 6. Service | Done: updates from a USB stick (console first copies, the pods update, then the console), the pods' volume (the centre's and each pod's share), each pod's own settings from the console, the kiosk lock-down, recovery from a console restarted mid-match. |
+
+Decisions taken on the way:
+
+- **The look** (owner, 2026-12-15): 1990s software - Windows 95 chrome and
+  the MechWarrior games' menus of the time (`console/web/retro.css`).
+- **The pilots server** stores pilots in the Mech Bay's roster file
+  (`game\profiles\profiles.json`) for now, adding `garages` and `stats`;
+  it runs on the console PC (the console starts it) until the centre has
+  its own server: one setting (`[server] url`) moves it.
+- **Firestorm's scores** come from each pod's match record, written as the
+  match ends - only if something happened in it (a hit, a kill); during a
+  match its scoreboard is the line-up.
+- **A Firestorm pod's third mission in one run of MW4 crashes** (the
+  shim's table of DirectDraw objects, 16, is never freed): TeslaTech starts
+  the pods' game and the game's console afresh before each match after the
+  first. The fix belongs in the shim and reaches stock Firestorm: waiting
+  on the owner.
+- **The Black Speck** is left out of Red Planet 4.0: the Tesla Console
+  lists it, the release has no such racer, and an egg with it crashes.
+
+Still open: the splash screens' artwork; the games' own spectator cameras
+(a second PC to try them); a thermal printer to try the receipts on; the
+Mech Bay server's own hosting; the phone Mech Bay in the 1990s look, if
+wanted.

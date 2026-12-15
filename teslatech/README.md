@@ -73,3 +73,25 @@ Phones: `http://<console>:8770/mechbay/` - the Mech Bay's pages, with a bar of t
 The console reads the roster from `[server] url` (default `http://127.0.0.1:8770`), keeps a copy
 (`data\roster-cache.json`) for when the server does not answer, and queues each match's results
 in `data\upload\` until it does.
+
+## Updates
+
+```
+python teslatech\tools\vendor.py                     # once: Pillow into vendor\
+python teslatech\tools\make-update.py E:\ 0.2.0 --notes "what changed"
+```
+
+puts `TeslaTech-update-0.2.0.zip` on the stick (E:). Plugged into the console, it shows in
+Settings, Updates; Install sends it to every older pod (they fetch it from the console on TCP
+8897, check it, unpack it and restart into it), then the console restarts into it. Each PC
+keeps the version it replaced as `teslatech.old-<version>` (the last two) beside
+`teslatech\`; `data\` is never touched. `boot.py` does the swap, before starting the program.
+
+## Volume and each pod's settings
+
+The centre's volume (Settings) times each pod's own level (its card on the Pods screen) sets
+each pod's Windows volume; a pod restarted or late is set again. Each pod's card has
+Settings: its name, what each monitor shows, the radar's turn, the MFDs on the card, the
+plasma sign's port and kind, the RIO board's port - saved on the pod, which restarts its
+program to use them. For testing on a PC in use: `TESLATECH_NO_AUDIO=1` (the pod records the
+volume without setting it) and `TESLATECH_NO_POWER=1` (no restarts or shut-downs).
