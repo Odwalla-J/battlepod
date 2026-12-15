@@ -37,7 +37,7 @@ so a test can't restart or shut down the PC.
 ## Running the console in development
 
 ```
-..\FirestormPlay\python\python.exe teslatechoot.py --child console --windowed
+..\FirestormPlay\python\python.exe teslatech\boot.py --child console --windowed
 ```
 
 `--windowed` opens the kiosk as an ordinary Edge app window (its own profile in
