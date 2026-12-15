@@ -10,6 +10,7 @@ it. Design: [docs/TESLATECH-DESIGN.md](../docs/TESLATECH-DESIGN.md).
 | `boot.py` | What Windows starts instead of the desktop: `boot.py pod` or `boot.py console`, restarted if it stops |
 | `pod/` | The pod program: splash screens on every screen, the plasma sign, health, commands from the console |
 | `console/` | The console: `main.py` (finds the pods, keeps the centre's state, relays commands, serves the kiosk on 127.0.0.1:8896) and `web/` (the kiosk: the five games over a three.js stage, the chosen game, the pods' health, settings) |
+| `server/` | The pilots server: the Mech Bay (sign-in, PIN, the Firestorm garage) plus a garage per game, stats, the console's roster and results (port 8770; phones at `/mechbay/`). The console starts it on its own PC while `[server] url` is local |
 | `common/` | Shared by both: the games, the network protocol, settings, system checks |
 | `tools/ttctl.py` | Drives pods from a command line (the console's side of the protocol, for testing) |
 | `tools/vendor.py` | Puts Pillow into `vendor/` for the bundled Python 3.13 |
@@ -58,3 +59,17 @@ Windows). The 3D 'Mechs are the Mech Bay's models (`game\profiles\mechbay\models
 | `[radar]` | `rotate` = 0, 90 or 270 |
 | `[plasma]` | `port` = auto / COMn / 0, `kind` = auto / bitmap / rects, `baud`, `preview` |
 | `[controls]` | `rio` - the RIO board's COM port, checked by the health report |
+
+## The pilots server
+
+```
+..\FirestormPlay\python\python.exe teslatech\boot.py --child server
+```
+
+Pilots live in the Mech Bay's roster beside the game (`game\profiles\profiles.json`), so the
+launcher and the pods' shims keep working; TeslaTech adds `garages` (BattleTech 3.0, Red Planet,
+Red Planet 4.0 - Firestorm and Ultimate share the Mech Bay's own) and `stats` to each pilot.
+Phones: `http://<console>:8770/mechbay/` - the Mech Bay's pages, with a bar of the games.
+The console reads the roster from `[server] url` (default `http://127.0.0.1:8770`), keeps a copy
+(`data\roster-cache.json`) for when the server does not answer, and queues each match's results
+in `data\upload\` until it does.
