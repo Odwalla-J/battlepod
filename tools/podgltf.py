@@ -148,8 +148,14 @@ class Mesh(object):
                 self.poly.append(([vb + v for v in vs], mb + m))
 
 
-def evaluate(data, var, lib=None, dist=0.0, depth=0):
-    """Run a model the way the renderer does (src/mesh.h mesh_eval_depth)."""
+def evaluate(data, var, lib=None, dist=0.0, depth=0, faces=False):
+    """Run a model the way the renderer does (src/mesh.h mesh_eval_depth).
+
+    faces: also draw what each face-facing group (`$300`/`$340`) keeps for
+    the other way round - a renderer turns the thing and shows both; one path
+    shows a racer with parts of it missing. Each such arm is walked after the
+    main one, from the state (calls, node frame) it branched in; a walk ends
+    where an earlier one already was in that same state."""
     w = words(data)
     n = len(w)
     m = Mesh()
@@ -160,93 +166,100 @@ def evaluate(data, var, lib=None, dist=0.0, depth=0):
     # and legs are one sub-model drawn at three nodes down each side this way.
     # Here at the rest pose: a node's frame is its offset from the root.
     node = {0: (0.0, 0.0, 0.0)}
-    frames, here = [], (0.0, 0.0, 0.0)
-
-    def put(slot, x, y, z):
-        m.vert[slot] = (x + here[0], y + here[1], z + here[2])
-
-    stack, at, guard = [], STREAM, 0
-    while at < n and guard < 200000:
-        guard += 1
-        op = w[at]
-        at += 1
-        if op == 0x000:
-            if not stack and not m.poly and at < n and w[at] == 0x4E0:
-                continue                    # a box model: its material, corners and faces follow
-            if not stack:
-                break
-            at = stack.pop()
-        elif op == 0x020:
-            stack.append(at + 1)
-            at = w[at] // 32
-        elif op == 0x2C0:
-            at = w[at] // 32
-        elif op in (0x320, 0x360):
-            end = pred_end(w, at)
-            take = pred_eval(w, at, var, dist)
-            if op == 0x360:
-                take = not take
-            at = w[end] // 32 if take else end + 1
-        elif op == 0x420:
-            end = pred_end(w, at)
-            if w[end] < VARMAX:
-                var[w[end]] = int(pred_eval(w, at, var, dist))
-            at = end + 1
-        elif op in (0x300, 0x340):
-            at += 2
-        elif op == 0x0A0:
-            put(w[at], f32(w[at + 1]), f32(w[at + 2]), f32(w[at + 3]))
-            at += 4
-        elif op == 0x0C0:
-            base, cnt = w[at], w[at + 1]
-            for k in range(cnt):
-                o = at + 2 + k * 3
-                put(base + k, f32(w[o]), f32(w[o + 1]), f32(w[o + 2]))
-            at += 2 + cnt * 3
-        elif op in (0x240, 0x260):
-            nv = w[at + 1]
-            if nv < 3 or nv > 64:
-                break
-            m.poly.append((w[at + 2:at + 2 + nv], w[at + 2 + nv]))
-            at += 3 + nv
-        elif op in (0x4C0, 0x4E0):
-            m.mat[w[at]] = (0 if op == 0x4C0 else 1, f32(w[at + 1]), f32(w[at + 2]), f32(w[at + 3]))
-            at += 5
-        elif op in (0x520, 0x540):
-            d, s0 = w[at], w[at + 3]
-            if s0 in m.mat:
-                m.mat[d] = m.mat[s0]            # seen close up: the near material
-            at += 5
-        elif op == 0x460:
-            rid = w[at + 2]
-            if lib and depth + 1 < DEPTH and rid in lib:
-                m.merge(evaluate(lib[rid], var, lib, dist, depth + 1), here)
-            at += 3
-        elif op == 0x040:
-            nd, par = w[at], w[at + 1]
-            p0 = node.get(par, (0.0, 0.0, 0.0))
-            node[nd] = (p0[0] + f32(w[at + 3]), p0[1] + f32(w[at + 4]), p0[2] + f32(w[at + 5]))
-            at += 6
-        elif op == 0x060:
-            frames.append(here)
-            here = node.get(w[at], here)
+    pending = [(STREAM, (), (), (0.0, 0.0, 0.0))]
+    been = set()
+    guard = 0
+    while pending:
+        at, stack, frames, here = pending.pop(0)
+        stack, frames = list(stack), list(frames)
+        while at < n and guard < 400000:
+            guard += 1
+            if faces:
+                state = (at, len(stack), here)
+                if state in been:
+                    break
+                been.add(state)
+            op = w[at]
             at += 1
-        elif op == 0x080:
-            here = frames.pop() if frames else (0.0, 0.0, 0.0)
-        elif op == 0x160:
-            at += 2 + 3 * w[at + 1]
-        elif op == 0x1A0:
-            at += 2 + 2 * w[at + 1]
-        elif op in (0x560, 0x580):
-            at += 3 + w[at + 2]
-        elif op == 0x480:
-            at += 4
-        elif op == 0x4A0:
-            pass
-        elif op in FIXED:
-            at += FIXED[op]
-        else:
-            break
+            if op == 0x000:
+                if not stack and not m.poly and at < n and w[at] == 0x4E0:
+                    continue                    # a box model: its material, corners and faces follow
+                if not stack:
+                    break
+                at = stack.pop()
+            elif op == 0x020:
+                stack.append(at + 1)
+                at = w[at] // 32
+            elif op == 0x2C0:
+                at = w[at] // 32
+            elif op in (0x320, 0x360):
+                end = pred_end(w, at)
+                take = pred_eval(w, at, var, dist)
+                if op == 0x360:
+                    take = not take
+                at = w[end] // 32 if take else end + 1
+            elif op == 0x420:
+                end = pred_end(w, at)
+                if w[end] < VARMAX:
+                    var[w[end]] = int(pred_eval(w, at, var, dist))
+                at = end + 1
+            elif op in (0x300, 0x340):
+                if faces:
+                    pending.append((w[at + 1] // 32, tuple(stack), tuple(frames), here))
+                at += 2
+            elif op == 0x0A0:
+                m.vert[w[at]] = (f32(w[at + 1]) + here[0], f32(w[at + 2]) + here[1], f32(w[at + 3]) + here[2])
+                at += 4
+            elif op == 0x0C0:
+                base, cnt = w[at], w[at + 1]
+                for k in range(cnt):
+                    o = at + 2 + k * 3
+                    m.vert[base + k] = (f32(w[o]) + here[0], f32(w[o + 1]) + here[1], f32(w[o + 2]) + here[2])
+                at += 2 + cnt * 3
+            elif op in (0x240, 0x260):
+                nv = w[at + 1]
+                if nv < 3 or nv > 64:
+                    break
+                m.poly.append((w[at + 2:at + 2 + nv], w[at + 2 + nv]))
+                at += 3 + nv
+            elif op in (0x4C0, 0x4E0):
+                m.mat[w[at]] = (0 if op == 0x4C0 else 1, f32(w[at + 1]), f32(w[at + 2]), f32(w[at + 3]))
+                at += 5
+            elif op in (0x520, 0x540):
+                d, s0 = w[at], w[at + 3]
+                if s0 in m.mat:
+                    m.mat[d] = m.mat[s0]            # seen close up: the near material
+                at += 5
+            elif op == 0x460:
+                rid = w[at + 2]
+                if lib and depth + 1 < DEPTH and rid in lib:
+                    m.merge(evaluate(lib[rid], var, lib, dist, depth + 1, faces), here)
+                at += 3
+            elif op == 0x040:
+                nd, par = w[at], w[at + 1]
+                p0 = node.get(par, (0.0, 0.0, 0.0))
+                node[nd] = (p0[0] + f32(w[at + 3]), p0[1] + f32(w[at + 4]), p0[2] + f32(w[at + 5]))
+                at += 6
+            elif op == 0x060:
+                frames.append(here)
+                here = node.get(w[at], here)
+                at += 1
+            elif op == 0x080:
+                here = frames.pop() if frames else (0.0, 0.0, 0.0)
+            elif op == 0x160:
+                at += 2 + 3 * w[at + 1]
+            elif op == 0x1A0:
+                at += 2 + 2 * w[at + 1]
+            elif op in (0x560, 0x580):
+                at += 3 + w[at + 2]
+            elif op == 0x480:
+                at += 4
+            elif op == 0x4A0:
+                pass
+            elif op in FIXED:
+                at += FIXED[op]
+            else:
+                break
     return m
 
 
@@ -340,11 +353,11 @@ def evaluate_near(data, var):
     return m
 
 
-def run(data, vars_, lib):
+def run(data, vars_, lib, faces=False):
     var = [0] * VARMAX
     for k, v in vars_.items():
         var[k] = v
-    return evaluate(data, var, lib)
+    return evaluate(data, var, lib, faces=faces)
 
 
 # ------------------------------------------------------------------ glTF
@@ -434,9 +447,11 @@ def settle(mesh, lift=0.01):
     instead, so: a sheet's two faces - the same corners, wound both ways, each
     its own colour - become one-sided each; a face drawn again exactly over
     an earlier one replaces it; and a face laid over part of another (a stripe,
-    a lamp) is lifted a centimetre off it, along its own normal (outward: the
-    models wind their faces that way round)."""
+    a lamp) is lifted a centimetre off it, away from the model's centre (along
+    its normal one way or the other: not every face is wound outwards)."""
     vs = mesh.vert
+    allv = list(vs.values()) or [(0.0, 0.0, 0.0)]
+    centre = [sum(v[i] for v in allv) / len(allv) for i in range(3)]
     out = []
     for slots, mat in mesh.poly:
         if mat not in mesh.mat or len(slots) < 3 or any(s not in vs for s in slots):
@@ -452,7 +467,9 @@ def settle(mesh, lift=0.01):
         d = sum(n[i] * p[0][i] for i in range(3))
         lo = [min(q[i] for q in p) for i in range(3)]
         hi = [max(q[i] for q in p) for i in range(3)]
-        out.append({"slots": list(slots), "mat": mat, "n": n, "d": d, "lo": lo, "hi": hi,
+        mid = [sum(q[i] for q in p) / len(p) for i in range(3)]
+        away = 1 if sum(n[i] * (mid[i] - centre[i]) for i in range(3)) >= 0 else -1
+        out.append({"slots": list(slots), "mat": mat, "n": n, "d": d, "lo": lo, "hi": hi, "away": away,
                     "key": tuple(sorted(slots)), "single": False, "lift": 0, "gone": False})
     for j, b in enumerate(out):
         for a in out[:j]:
@@ -477,7 +494,7 @@ def settle(mesh, lift=0.01):
             continue
         off = None
         if f["lift"]:
-            k = lift * f["lift"]
+            k = lift * f["lift"] * f["away"]          # off the surface, outwards (a quarter of the faces wind in)
             off = (-f["n"][0] * k, f["n"][1] * k, f["n"][2] * k)   # (in glTF's space: x negated)
         res.append((f["slots"], f["mat"], f["single"], off))
     return res
@@ -492,6 +509,33 @@ def colour(c):
 ARMS = (516, 517)                   # every 'Mech's right and left arm assemblies
 HANG = ((1.38, 1.80, -1.50), (-1.38, 1.80, -1.50))     # where they hang off the root (516/517's node)
 CHASSIS_NAME = {451: "Loki", 452: "MadCat", 453: "Vulture", 454: "Thor", 455: "Sunder", 456: "Avatar"}
+
+
+def sides(lib, parts):
+    """render.py's Assembly picks which of a mirrored pair hangs on a side by
+    which touches its parent - and on the Loki, Thor and Sunder it hangs the
+    calves (472/475) on the wrong sides, both reaching in to the middle. A
+    part off the centre line whose own extent crosses to the other side of
+    the 'Mech, where its mirror twin would not, is swapped for the twin."""
+    def extent(rid):
+        xs = [v[0] for v in run(lib[rid], {}, lib).vert.values()] or [0.0]
+        return min(xs), max(xs), len(run(lib[rid], {}, lib).vert)
+    def crosses(lo, hi, x):                     # reaches past the centre line, from a side
+        return x + hi > 0.0 if x < 0 else x + lo < 0.0
+
+    out = []
+    for node, rid, at in parts:
+        lo, hi, nv = extent(rid)
+        if abs(at[0]) > 0.3 and crosses(lo, hi, at[0]):
+            for r in range(460, 521):
+                if r == rid or r not in lib:
+                    continue
+                lo2, hi2, nv2 = extent(r)
+                if nv2 == nv and abs(lo2 + hi) < 1e-3 and abs(hi2 + lo) < 1e-3 and not crosses(lo2, hi2, at[0]):
+                    rid = r
+                    break
+        out.append((node, rid, at))
+    return out
 
 
 def bt3_mech(lib, parts, scheme, right, left):
@@ -520,7 +564,7 @@ def bt3(ti, rom, outdir):
     blob = open(ti, "rb").read()
     lib = M.archive(blob)
     os.makedirs(outdir, exist_ok=True)
-    parts = {skel: R.Assembly(blob, lib, skel).parts for skel in BT3_CHASSIS}
+    parts = {skel: sides(lib, R.Assembly(blob, lib, skel).parts) for skel in BT3_CHASSIS}
     index, made = {}, {}
     for k, v in enumerate(V.roster(open(rom, "rb").read())):
         if v.skeleton not in BT3_CHASSIS:
@@ -571,11 +615,11 @@ def rp(ti, rom, outdir):
     index = []
     index = {}
     for k, name, body in rp_racers(rom):
-        m = run(lib[body], {}, lib)
+        m = run(lib[body], {}, lib, faces=True)
         fn = "racer%02d" % k
         polys = gltf(m, os.path.join(outdir, fn + ".glb"))
         # var 1 is the racer's colour: 1-9 the ROM's RED GREEN BLUE YELLOW WHITE PINK PURPLE GREY AQUA
-        schemes = {str(c): {"m%d" % i: colour(x) for i, x in run(lib[body], {1: c}, lib).mat.items()}
+        schemes = {str(c): {"m%d" % i: colour(x) for i, x in run(lib[body], {1: c}, lib, faces=True).mat.items()}
                    for c in range(10)}
         with open(os.path.join(outdir, fn + ".json"), "w") as fh:
             json.dump({"racer": name, "model": body, "scheme": "colour, 1-9", "schemes": schemes}, fh,

@@ -13,6 +13,8 @@ archive (RPL4.RES) says how a racer is made of them:
     are its damaged states. The engine pods: VRN/VLN with an N body, VRT/VLT
     with a badged one (the model record's slots).
   * [badge] substitutes the decal texture: vrsun/vtgrs -> v<badge code>.
+  * Faces are drawn from both sides, as the game does (a share of them wind
+    the other way round).
   * The textures are grey; a racer's colour is its materials' tint - the
     orange ones in the .X files are the paint (the darker orange its shade).
     The release's own colour values are not in the archive (its [color]
@@ -273,7 +275,7 @@ def glb(parts, video, path, decal, swap):
             name = "t%d" % len(materials) if paint else "m%d" % len(materials)
             if paint:
                 tints[name] = (r / PAINT[0] + g / PAINT[1]) / 2 if PAINT[1] else 1
-            mt = {"name": name, "doubleSided": False,
+            mt = {"name": name, "doubleSided": True,      # (the game draws both sides: a quarter of the faces wind in)
                   "pbrMetallicRoughness": {"baseColorFactor": [c ** 2.2 for c in (r, g, b)] + [1.0],
                                            "metallicFactor": 0.25, "roughnessFactor": 0.6}}
             t = texture(mat["tex"]) if mat["tex"] else None

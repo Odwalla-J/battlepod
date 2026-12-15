@@ -154,6 +154,13 @@ export function createViewer(canvas, note) {
   const ring = new THREE.Mesh(new THREE.RingGeometry(6.6, 7, 96), new THREE.MeshBasicMaterial({ color: 0xf2a33a, transparent: true, opacity: .35 }));
   ring.rotation.x = -Math.PI / 2; ring.position.y = .01; scene.add(ring);
   const turn = new THREE.Group(); scene.add(turn);
+  // The pod games' models are flat colours, darker than the Firestorm skins: more light for them (showGlb).
+  const fill = new THREE.AmbientLight(0xffffff, 0); scene.add(fill);
+  const front = new THREE.DirectionalLight(0xffffff, 0); front.position.set(0, 6, 14); scene.add(front);
+  function podLight(on) {
+    fill.intensity = on ? 1.1 : 0; front.intensity = on ? 1.6 : 0;
+    renderer.toneMappingExposure = on ? 1.25 : 1;
+  }
   let yaw = -0.5, spin = 0, model = null, modelFor = "", skins = [], decals = [], cat = null, livery = null;
   const loader = new GLTFLoader(), texLoader = new THREE.TextureLoader();
 
@@ -198,6 +205,7 @@ export function createViewer(canvas, note) {
   async function show(m, c) {
     cat = c; livery = m;
     const url = cat.models[m.chassis];
+    podLight(false);
     if (modelFor === m.chassis && model) { paint(m); return; }
     if (model) { turn.remove(model); model = null; }
     modelFor = m.chassis; skins = []; decals = [];
@@ -311,19 +319,21 @@ export function createViewer(canvas, note) {
       model.traverse((o) => {
         if (!o.isMesh) return;
         o.material.userData.lit = o.material.emissive && o.material.emissive.getHex() !== 0;
+        o.material.metalness = 0; o.material.roughness = 0.85;      // (no environment to reflect: metal reads black)
         const p = o.geometry.attributes.position;
         for (let k = 0; k < p.count; k++) r = Math.max(r, Math.hypot(p.getX(k), p.getZ(k)));
       });
       frame({ h: Math.max(box.max.y - box.min.y, r * 0.9), r });
       turn.add(model);
     }
+    podLight(true);
     if (scheme) model.traverse((o) => {
       if (!o.isMesh || !scheme[o.material.name]) return;
       o.material.color.set(scheme[o.material.name]);
       if (o.material.userData.lit) o.material.emissive.set(scheme[o.material.name]);
     });
   }
-  function clear() { if (model) turn.remove(model); model = null; modelFor = ""; note(null); }
+  function clear() { if (model) turn.remove(model); model = null; modelFor = ""; note(null); podLight(false); }
 
   return { resize, show, paint, showGlb, clear };
 }
