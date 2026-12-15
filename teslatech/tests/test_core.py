@@ -1,0 +1,176 @@
+"""TeslaTech's own logic, without pods, games or a network.
+
+    ..\\FirestormPlay\\python\\python.exe -m unittest discover -s teslatech\\tests -t .
+    (or any Python 3.13 with Pillow; the bundled one finds teslatech\\vendor)
+
+Each test runs in a throwaway data folder (TESLATECH_DATA)."""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+TMP = tempfile.mkdtemp(prefix="tt-tests-")
+os.environ["TESLATECH_DATA"] = os.path.join(TMP, "data")
+
+import teslatech  # noqa: E402,F401
+from teslatech.common import conf, updates  # noqa: E402
+
+
+class Versions(unittest.TestCase):
+    def test_order(self):
+        self.assertTrue(updates.newer("0.1.10", "0.1.9"))
+        self.assertTrue(updates.newer("1.0", "0.9.9"))
+        self.assertFalse(updates.newer("0.1.0", "0.1.0"))
+        self.assertFalse(updates.newer("0.1", "0.1.0"))
+
+
+class Packages(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=TMP)
+
+    def test_build_and_read(self):
+        path = updates.build(self.dir, "9.9.9", "notes here")
+        m = updates.manifest(path)
+        self.assertEqual(m["version"], "9.9.9")
+        self.assertEqual(m["notes"], "notes here")
+        with zipfile.ZipFile(path) as z:
+            self.assertEqual(z.read("teslatech/VERSION").decode().strip(), "9.9.9")
+            self.assertFalse(any("__pycache__" in n for n in z.namelist()))
+        found = updates.find_packages([self.dir])
+        self.assertEqual([f["version"] for f in found], ["9.9.9"])
+
+    def test_not_a_package(self):
+        bad = os.path.join(self.dir, updates.PREFIX + "1.0.zip")
+        with zipfile.ZipFile(bad, "w") as z:
+            z.writestr("manifest.json", json.dumps({"version": "1.0"}))       # no program in it
+        self.assertIsNone(updates.manifest(bad))
+        with open(os.path.join(self.dir, updates.PREFIX + "2.0.zip"), "wb") as f:
+            f.write(b"not a zip")
+        self.assertEqual(updates.find_packages([self.dir]), [])
+
+    def test_stage(self):
+        path = updates.build(self.dir, "9.9.8")
+        root = tempfile.mkdtemp(dir=TMP)
+        old = conf.ROOT
+        conf.ROOT = root
+        try:
+            self.assertEqual(updates.stage(path), "9.9.8")
+            new = os.path.join(root, "teslatech.new")
+            self.assertTrue(os.path.isfile(os.path.join(new, "boot.py")))
+            with open(os.path.join(new, "VERSION")) as f:
+                self.assertEqual(f.read().strip(), "9.9.8")
+        finally:
+            conf.ROOT = old
+
+
+class RedPlanet4Egg(unittest.TestCase):
+    def test_egg(self):
+        from teslatech.games import rp4
+        seats = [{"address": "10.10.0.11", "pilot": "Ace", "vehicle": "speck", "color": "Yellow", "badge": "Flames"},
+                 {"address": "10.10.0.12", "pilot": "Kodiak Jones", "vehicle": "bull", "color": "Red", "badge": "None"}]
+        e = rp4.egg({"map": "otto", "minutes": "3", "time": "night", "weather": "fog"}, seats)
+        lines = e.split("\r\n")
+        self.assertIn("map=otto", lines)
+        self.assertIn("length=180", lines)
+        self.assertEqual([l for l in lines if l.startswith("pilot=")], ["pilot=10.10.0.11", "pilot=10.10.0.12"])
+        self.assertIn("[BitMap::Large::Kodiak Jones]", lines)
+        big = [l for l in lines if l.startswith("bitmap=") and len(l) == 7 + 32]
+        self.assertGreaterEqual(len(big), 64)          # 32 rows of 128 dots for each pilot
+        self.assertTrue(any(set(l[7:]) - {"0"} for l in big))
+
+    def test_no_black_speck(self):
+        from teslatech.games import rp4
+        keys = [o[0] for o in rp4.schema()["seat"][0]["options"]]
+        self.assertNotIn("blkspk", keys)               # it crashes the release
+
+
+class Receipts(unittest.TestCase):
+    def test_receipt_and_escpos(self):
+        from teslatech.console import receipts
+        rows = [{"place": 1, "pod": 2, "pilot": "Ace", "vehicle": "Speck", "score": 1000, "kills": 1},
+                {"place": 2, "pod": "CPU", "pilot": "Comet", "score": 900, "cpu": True}]
+        im = receipts.receipt("BattleTech: Ultimate", rows[0], rows, {"score": "Score", "kills": "Kills"}, "Big City")
+        self.assertEqual(im.width, 576)
+        data = receipts.escpos(im)
+        self.assertTrue(data.startswith(b"\x1b\x40\x1d\x76\x30\x00"))
+        self.assertTrue(data.endswith(b"\x1d\x56\x42\x00"))   # the cut
+        wb = data[6] | data[7] << 8
+        self.assertEqual(wb, 72)                       # 576 dots, 8 a byte
+
+
+class ServerResults(unittest.TestCase):
+    """The pilots server's stats, on a roster of its own (no launcher needed)."""
+
+    def make(self):
+        from teslatech.server import main as srv
+        s = srv.Server.__new__(srv.Server)
+        roster = [{"id": "a1", "name": "Ace"}, {"id": "b2", "name": "Bea"}]
+        store = {"r": roster}
+
+        class Bay:
+            def _read(self):
+                return json.loads(json.dumps(store["r"]))
+
+            def _write(self, r):
+                store["r"] = r
+
+        import threading
+
+        class Pilots:
+            lock = threading.Lock()
+        s.bay, s.pilots = Bay(), Pilots()
+        return s, store
+
+    def test_counted_once_no_guests_or_cpu(self):
+        s, store = self.make()
+        res = {"id": "m1", "game": "ultimate", "standings": [
+            {"pilot": "Ace", "pilot_id": "a1", "place": 1, "score": 9, "kills": 3, "deaths": 1},
+            {"pilot": "Guest", "place": 2, "score": 5},
+            {"pilot": "Von", "place": 3, "score": 1, "cpu": True}]}
+        self.assertEqual(s.take_results(res)["counted"], ["Ace"])
+        self.assertEqual(s.take_results(res)["counted"], [])                   # the same match again
+        ace = next(p for p in store["r"] if p["id"] == "a1")
+        st = ace["stats"]["firestorm"]                                          # Ultimate shares Firestorm's
+        self.assertEqual((st["matches"], st["wins"], st["kills"], st["best"]), (1, 1, 3, 9))
+
+
+class HubStandings(unittest.TestCase):
+    def test_bt3_places_by_kills(self):
+        from teslatech.games.bt3 import BT3
+        BT3.mechs = classmethod(lambda cls: [("0", "Mad Cat")])
+        state = {"pods": [{"node": 1, "remote": True, "name": "ACE", "vehicle": 0, "kills": 1, "deaths": 2},
+                          {"node": 2, "remote": False, "name": "Wolf", "vehicle": 8, "kills": 3, "deaths": 0}]}
+        rows = BT3.standings(state, [{"pod": 2, "pilot": "Ace"}])
+        self.assertEqual([(r["pilot"], r["place"], r["score"]) for r in rows], [("Wolf", 1, 1500), ("Ace", 2, 500)])
+        self.assertTrue(rows[0]["cpu"])
+
+
+class ConsoleSetup(unittest.TestCase):
+    def test_validation(self):
+        from teslatech.console import main as cm
+        c = cm.Console.__new__(cm.Console)
+        c.game, c.match, c.setups = "rp4", None, {}
+        c.save_state = lambda: None
+        c.push_setup = c.prepare = c.bump = c.cancel_prepare = lambda *a: None
+        ok = {"settings": {"map": "wise"}, "seats": {"2": {"pilot": "Ace", "vehicle": "speck"}}}
+        self.assertEqual(c.match_setup(ok)["message"], "Sent to the pods")
+        self.assertEqual(c.match["seats"]["2"]["color"], "Blue")           # the field's default filled in
+        with self.assertRaises(ValueError):
+            c.match_setup({"settings": {"map": "nowhere"}, "seats": {"1": {"pilot": "A"}}})
+        with self.assertRaises(ValueError):
+            c.match_setup({"seats": {"1": {"pilot": "Ace"}, "2": {"pilot": "ace"}}})      # one pilot, two pods
+        with self.assertRaises(ValueError):
+            c.match_setup({"seats": {}})
+
+
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
