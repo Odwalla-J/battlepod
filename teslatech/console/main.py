@@ -50,8 +50,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "web")
 
 DEFAULTS = {
-    "console": {"kiosk": "1", "browser": "", "monitor": "1"},
+    "console": {"kiosk": "1", "browser": "", "monitor": "1", "spectator_monitor": "2"},
     "models": {"dir": "", "bt3": "atlas", "firestorm": "mad_cat", "ultimate": "daishi"},
+    "printer": {"name": "", "width": "576", "cut": "1"},
 }
 EXIT_TO_WINDOWS, EXIT_RESTART = 3, 4
 POD_GET = {"status", "inputs", "log"}
@@ -278,8 +279,10 @@ class Console:
         self.setups[gid] = {"settings": settings, "seats": seats}
         self.save_state()
         self.cancel_prepare()
+        mapf = next((f for f in sc["settings"] if f["key"] == "map"), None)
+        map_name = next((o[1] for o in (mapf or {}).get("options", []) if str(o[0]) == settings.get("map")), "")
         self.match = {"game": gid, "status": "setup", "settings": settings, "seats": seats, "runner": None,
-                      "results": None, "columns": sc.get("scoreboard") or {"score": "Score"}}
+                      "results": None, "columns": sc.get("scoreboard") or {"score": "Score"}, "map_name": map_name}
         self.push_setup()
         self.prepare()
         self.bump()
@@ -484,7 +487,33 @@ class Console:
             return None
         r = m.get("runner")
         return {"game": m["game"], "status": m["status"], "settings": m["settings"], "seats": m["seats"],
-                "run": r.state() if r else None, "results": m.get("results"), "columns": m.get("columns")}
+                "run": r.state() if r else None, "results": m.get("results"), "columns": m.get("columns"),
+                "map_name": m.get("map_name", "")}
+
+    # ------------------------------------------------------------ receipts
+    def receipt(self, i):
+        """The picture of the receipt for line i of the last results."""
+        from . import receipts
+        m = self.match
+        res = m and m.get("results")
+        rows = (res or {}).get("standings") or []
+        if not 0 <= i < len(rows):
+            raise ValueError("no such player in the results")
+        if rows[i].get("cpu"):
+            raise ValueError("no receipts for CPU pilots")
+        return receipts.receipt((game(m["game"]) or {}).get("name", m["game"]), rows[i], rows, m.get("columns"),
+                                m.get("map_name", ""), self.s.int("printer", "width", 576))
+
+    def print_receipt(self, i):
+        from . import receipts
+        name = self.s.get("printer", "name")
+        if not name:
+            raise ValueError("choose the receipt printer first (Settings, Receipt printer)")
+        im = self.receipt(i)
+        receipts.send_raw(name, receipts.escpos(im, self.s.int("printer", "cut", 1) == 1),
+                          "Receipt - %s" % self.match["results"]["standings"][i].get("pilot"))
+        log.info("receipt printed on %s", name)
+        return {"message": "Printing"}
 
     def pod_address(self, key):
         with self.lock:
@@ -598,6 +627,8 @@ class Console:
         post.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         for h, pid in self.kiosk_windows():
             post(h, 0x0010, 0, 0)       # WM_CLOSE
+        for h in self.windows_titled("Spectator"):
+            post(h, 0x0010, 0, 0)
 
     def browser_loop(self):
         """The kiosk must always be there: Edge closed (Alt+F4, a crash) is
@@ -707,6 +738,34 @@ class Console:
                     if len(parts) >= 2 and parts[0] in games.ADAPTERS:
                         return self.file(os.path.join(conf.find_dir(parts[0], "art"), *parts[1:]))
                     return self.reply(404, {"error": "not found"})
+                if p == "/api/printers":
+                    from . import receipts
+                    try:
+                        names = receipts.printers()
+                    except OSError:
+                        names = []
+                    return self.reply(200, {"printers": names, "chosen": con.s.get("printer", "name"),
+                                            "width": con.s.int("printer", "width", 576)})
+                if p == "/api/receipt.png":
+                    from urllib.parse import parse_qs
+                    import io
+                    try:
+                        im = con.receipt(int(parse_qs(u.query).get("i", ["0"])[0]))
+                    except ValueError as e:
+                        return self.reply(400, {"error": str(e)})
+                    buf = io.BytesIO()
+                    im.save(buf, "PNG")
+                    body = buf.getvalue()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/png")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if p == "/api/spectator/map":
+                    r = con.match and con.match.get("runner")
+                    return self.reply(200, r.map_data() if r and hasattr(r, "map_data") else {})
                 if p.startswith("/models/"):
                     name = os.path.basename(p)
                     return self.file(os.path.join(con.models_dir(), name))
@@ -739,6 +798,14 @@ class Console:
                         return self.reply(200, dict({"ok": True}, **con.match_end()))
                     if p == "/api/match/again":
                         return self.reply(200, dict({"ok": True}, **con.match_again()))
+                    if p == "/api/print":
+                        return self.reply(200, dict({"ok": True}, **con.print_receipt(int(body.get("i", -1)))))
+                    if p == "/api/printer":
+                        if "name" in body:
+                            con.s.set("printer", "name", str(body["name"] or ""))
+                        if str(body.get("width", "")) in ("384", "512", "576"):
+                            con.s.set("printer", "width", body["width"])
+                        return self.reply(200, {"ok": True})
                     if p == "/api/centre/shutdown":
                         return self.reply(200, dict({"ok": True}, **con.centre_shutdown()))
                     if p == "/api/console/app":
@@ -758,11 +825,75 @@ class Console:
         log.info("the kiosk's pages on http://127.0.0.1:%d/", proto.CONSOLE_PORT)
         srv.serve_forever()
 
+    # ------------------------------------------------------------ the spectator's screen
+    def spectator_monitor(self):
+        """The console's second monitor (the spectator's), or None."""
+        from ..common import sysinfo
+        n = self.s.int("console", "spectator_monitor", 2)
+        return next((m for m in sysinfo.monitors() if m["n"] == n and n > 1), None)
+
+    def open_spectator(self):
+        """The spectator's screen: its own Edge app window, full screen on the
+        second monitor ([console] spectator_monitor; 0 for none). With one
+        monitor (development), a window on the first."""
+        exe = self.edge()
+        mon = self.spectator_monitor()
+        if not exe or (not mon and not self.windowed):
+            return False
+        url = "http://127.0.0.1:%d/spectator.html" % proto.CONSOLE_PORT
+        args = [exe, "--user-data-dir=" + conf.data_path("edge-spectator", "x").rstrip("x"), "--no-first-run",
+                "--no-default-browser-check", "--disable-features=Translate,msEdgeSidebarV2",
+                "--autoplay-policy=no-user-gesture-required", "--app=" + url]
+        if mon:
+            args += ["--window-position=%d,%d" % (mon["x"], mon["y"]), "--window-size=%d,%d" % (mon["w"], mon["h"]),
+                     "--start-fullscreen"]
+        else:
+            args += ["--window-position=120,120", "--window-size=1280,720"]
+        subprocess.Popen(args)
+        log.info("the spectator's screen: %s", "monitor %d" % mon["n"] if mon else "a window")
+        return True
+
+    def spectator_loop(self):
+        """Kept open, as the kiosk is."""
+        time.sleep(1.5)
+        if self.s.int("console", "spectator_monitor", 2) == 0:
+            return
+        if not self.windows_titled("Spectator"):
+            if not self.open_spectator():
+                return
+        missing = 0
+        while True:
+            time.sleep(3)
+            if self.windows_titled("Spectator"):
+                missing = 0
+                continue
+            missing += 1
+            if missing >= 3 and not self.windowed:
+                log.warning("the spectator's screen is gone; opening it again")
+                self.open_spectator()
+                missing = -5
+
+    def windows_titled(self, title):
+        user32 = ctypes.windll.user32
+        found = []
+        PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def cb(h, lp):
+            if user32.IsWindowVisible(h):
+                t = ctypes.create_unicode_buffer(256)
+                user32.GetWindowTextW(h, t, 256)
+                if t.value == title or t.value.startswith(title + " - "):
+                    found.append(h)
+            return True
+        user32.EnumWindows(PROC(cb), 0)
+        return found
+
     def run(self):
         for target in (self.who_loop, self.beacon_loop):
             threading.Thread(target=target, name=target.__name__, daemon=True).start()
         if self.want_browser:
             threading.Thread(target=self.browser_loop, name="browser", daemon=True).start()
+            threading.Thread(target=self.spectator_loop, name="spectator", daemon=True).start()
         self.serve()
 
 

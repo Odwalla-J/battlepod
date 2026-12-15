@@ -64,6 +64,7 @@ function go(name) {
   $$("#nav button").forEach(b => b.classList.toggle("on", b.dataset.go === name || ((name === "game" || name === "setup") && b.dataset.go === "home")));
   stage.place(name === "home" || name === "game" ? 0.3 : 0.5);
   document.body.classList.toggle("dim", name === "pods" || name === "settings" || name === "setup");
+  if (name === "settings") loadPrinters();
   render();
 }
 $$("#nav button").forEach(b => (b.onclick = () => go(b.dataset.go === "home" && S && S.game ? "game" : b.dataset.go)));
@@ -174,7 +175,7 @@ function board(rows, final, columns) {
   return `<table class="board"><tr><th>${final ? "Place" : "#"}</th><th>Pod</th><th>Pilot</th><th>${ride}</th>${cols.map(([k, l]) => `<th style="text-align:right">${esc(l)}</th>`).join("")}${final ? "<th></th>" : ""}</tr>
     ${rows.map(r => `<tr class="${r.place === 1 ? "first" : ""} ${r.cpu ? "cpu" : ""}"><td class="place">${r.place}</td><td>${esc(r.pod)}</td><td>${esc(r.pilot)}</td><td>${esc(r.vehicle)}</td>
       ${cols.map(([k]) => `<td class="num">${r[k] ?? ""}</td>`).join("")}
-      ${final ? (r.cpu ? "<td></td>" : `<td><button class="small" disabled title="Receipts come with the printer (build step 4)">Print</button></td>`) : ""}</tr>`).join("")}</table>`;
+      ${final ? (r.cpu ? "<td></td>" : `<td><button class="small" data-print="${rows.indexOf(r)}">Print</button></td>`) : ""}</tr>`).join("")}</table>`;
 }
 function renderMatch(g) {
   const el = $("#match-panel"), m = S.match && S.match.game === g.id ? S.match : null;
@@ -214,12 +215,27 @@ function renderMatch(g) {
   if (el.dataset.html !== html) {
     el.dataset.html = html; el.innerHTML = html;
     $$("[data-m]", el).forEach(b => (b.onclick = () => matchAction(b.dataset.m)));
+    $$("[data-print]", el).forEach(b => (b.onclick = () => printPreview(+b.dataset.print)));
   }
 }
 setInterval(() => {
   const c = $("#countdown");
   if (c && countdownAt) c.textContent = fmtTime(Math.max(0, Math.round(countdownAt[0] - (Date.now() - countdownAt[1]) / 1000)));
 }, 500);
+
+// A player's receipt: its preview, and Print.
+async function printPreview(i) {
+  const pr = await api("/api/printers").catch(() => ({}));
+  const row = ((S.match.results || {}).standings || [])[i] || {};
+  modal(`<h3>Receipt: ${esc(row.pilot)}</h3>
+    <div style="display:flex;gap:28px;align-items:flex-start">
+      <img src="/api/receipt.png?i=${i}&t=${Date.now()}" style="width:300px;background:#fff;border-radius:6px">
+      <div style="min-width:260px">
+        <p>${pr.chosen ? `Prints on <b>${esc(pr.chosen)}</b>.` : "No receipt printer chosen yet: Settings, Receipt printer."}</p>
+        <div class="row"><button class="big primary" id="do-print" ${pr.chosen ? "" : "disabled"}>Print</button></div>
+      </div></div>`);
+  $("#do-print").onclick = async () => { if (await act("/api/print", { i }, "Printing the receipt")) closeModal(); };
+}
 
 async function matchAction(a) {
   if (a === "setup") return openSetup();
@@ -475,6 +491,15 @@ const vol = $("#vol-all");
 try { vol.value = localStorage.getItem("vol-all") ?? 80; } catch { }
 $("#vol-all-v").textContent = vol.value;
 vol.oninput = () => { $("#vol-all-v").textContent = vol.value; try { localStorage.setItem("vol-all", vol.value); } catch { } };
+async function loadPrinters() {
+  const pr = await api("/api/printers").catch(() => ({ printers: [] }));
+  $("#printer").innerHTML = `<option value="">None</option>` + (pr.printers || []).map(n =>
+    `<option ${n === pr.chosen ? "selected" : ""}>${esc(n)}</option>`).join("");
+  $("#paper").value = String(pr.width || 576);
+}
+$("#printer").onchange = () => act("/api/printer", { name: $("#printer").value }, "Receipt printer set");
+$("#paper").onchange = () => act("/api/printer", { width: $("#paper").value }, "Paper width set");
+
 $("#shutdown-centre").onclick = async () => {
   if (await confirmBox("Shut down the centre", "Every pod shuts down, then this console. Switch the power off once the screens are dark.", "Shut down everything", true))
     act("/api/centre/shutdown", {});

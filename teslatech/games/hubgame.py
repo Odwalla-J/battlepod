@@ -232,14 +232,35 @@ class HubMatch:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True,
                            creationflags=0x08000000)
 
-    def remaining(self):
-        if self.phase != "running" or not self.length or self.live_at is None:
-            return None
-        return max(0, int(self.length - (self.state_now.get("t", 0) - self.live_at)))
-
     def standings(self):
         return self.g.standings(self.state_now, self.seats)
 
+    def positions(self):
+        """Every vehicle on the map now: [{"pod", "name", "x", "y", "heading", "live", "down"}]."""
+        out = []
+        for p in self.state_now.get("pods") or []:
+            seat = self.seats[p["node"] - 1] if p.get("remote") and 1 <= p.get("node", 0) <= len(self.seats) else None
+            if p.get("x") is None:
+                continue
+            out.append({"pod": seat["pod"] if seat else None, "name": seat["pilot"] if seat else p.get("name"),
+                        "x": p["x"], "y": p["y"], "heading": p.get("heading") or 0, "live": bool(p.get("live")),
+                        "down": bool(p.get("down"))})
+        return out
+
+    def map_data(self):
+        st = self.state_now
+        return {"bounds": st.get("bounds"), "objects": st.get("map") or [], "scenario": st.get("scenario")}
+
+    def remaining(self):
+        if self.phase != "running":
+            return None
+        if self.state_now.get("left") is not None:          # Red Planet's own clock
+            return max(0, int(self.state_now["left"]))
+        if not self.length or self.live_at is None:
+            return None
+        return max(0, int(self.length - (self.state_now.get("t", 0) - self.live_at)))
+
     def state(self):
         return {"phase": self.phase, "length": self.length, "remaining": self.remaining(),
-                "standings": self.standings(), "error": self.error, "log": self.log_lines[-12:]}
+                "standings": self.standings(), "error": self.error, "log": self.log_lines[-12:],
+                "positions": self.positions() if self.phase == "running" else []}
