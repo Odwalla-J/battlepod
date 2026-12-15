@@ -25,22 +25,72 @@ FONTS = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
 _font_cache = {}
 
 
+# The look: the console's - 1990s software, the MechWarrior games' menus of the
+# time: amber stencil headings, green phosphor readouts, steel title bars, a CRT.
+AMBER, PHOSPHOR, PHOSPHOR_DIM, STEEL = (255, 177, 46), (125, 255, 106), (62, 143, 53), (58, 64, 56)
+
+
 def font(size, weight="Bold"):
-    """Bahnschrift (condensed, Windows 10's own) in a weight; Segoe UI if not."""
+    """Bahnschrift's condensed cut (Windows 10's own) in a weight; Segoe UI if not."""
     key = (size, weight)
     f = _font_cache.get(key)
     if f is None:
         try:
             f = ImageFont.truetype(os.path.join(FONTS, "bahnschrift.ttf"), size)
-            try:
-                f.set_variation_by_name(weight)
-            except (OSError, ValueError, AttributeError):
-                pass
+            for name in (weight + " Condensed", weight):
+                try:
+                    f.set_variation_by_name(name)
+                    break
+                except (OSError, ValueError, AttributeError):
+                    continue
         except OSError:
             f = ImageFont.truetype(os.path.join(FONTS, "segoeuib.ttf" if weight != "Regular" else "segoeui.ttf"),
                                    size)
         _font_cache[key] = f
     return f
+
+
+def mono(size):
+    """The readouts' face: Lucida Console."""
+    key = (size, "mono")
+    f = _font_cache.get(key)
+    if f is None:
+        try:
+            f = ImageFont.truetype(os.path.join(FONTS, "lucon.ttf"), size)
+        except OSError:
+            f = font(size, "Regular")
+        _font_cache[key] = f
+    return f
+
+
+def title_bar(d, w, h, text):
+    """A steel window's title bar across the top: the pod and what it is doing."""
+    bh = max(28, h // 26)
+    d.rectangle((0, 0, w, bh), fill=(20, 40, 18))
+    d.rectangle((0, bh, w, bh + 2), fill=STEEL)
+    d.text((bh // 2, bh // 2), text, font=mono(int(bh * 0.55)), fill=AMBER, anchor="lm")
+    for i in range(3):                  # the window's buttons, for the look
+        x = w - bh // 2 - (i + 1) * int(bh * 1.05)
+        d.rectangle((x, bh // 5, x + int(bh * 0.85), bh - bh // 5), fill=STEEL, outline=(139, 148, 134))
+    return bh
+
+
+def crt(im):
+    """Scanlines and the tube's dark corners over a finished picture."""
+    w, h = im.size
+    lines = Image.new("L", (1, 3), 255)
+    lines.putpixel((0, 0), 150)
+    mask = lines.resize((w, 3)).crop((0, 0, w, 3))
+    tile = Image.new("L", (w, h))
+    for y in range(0, h, 3):
+        tile.paste(mask, (0, y))
+    vig = Image.new("L", (64, 36), 0)
+    dv = ImageDraw.Draw(vig)
+    dv.ellipse((-14, -10, 78, 46), fill=255)
+    vig = vig.filter(ImageFilter.GaussianBlur(7)).resize((w, h), Image.BILINEAR)
+    from PIL import ImageChops
+    shade = ImageChops.multiply(tile, vig)
+    return Image.composite(im, Image.new("RGB", (w, h), (0, 0, 0)), shade)
 
 
 def colour(v):
@@ -76,14 +126,21 @@ def fit(text, w, size, weight="Bold"):
 
 
 def backdrop(w, h, rgb, strength=0.22):
-    """Black, with a soft glow of the game's colour from below."""
-    small = Image.new("RGB", (64, 36), (0, 0, 0))
+    """Near-black, a faint phosphor grid, a soft glow of the game's colour from below."""
+    small = Image.new("RGB", (64, 36), (6, 9, 6))
     d = ImageDraw.Draw(small)
     r, g, b = rgb
     for i in range(18, 0, -1):
         k = strength * (1 - i / 18) ** 1.6
         d.ellipse((32 - i * 3, 34 - i * 1.6, 32 + i * 3, 34 + i * 1.6), fill=(int(r * k), int(g * k), int(b * k)))
-    return small.filter(ImageFilter.GaussianBlur(3)).resize((w, h), Image.BILINEAR)
+    im = small.filter(ImageFilter.GaussianBlur(3)).resize((w, h), Image.BILINEAR)
+    d = ImageDraw.Draw(im)
+    step = max(24, h // 18)
+    for x in range(0, w, step):
+        d.line((x, 0, x, h), fill=(14, 26, 13))
+    for y in range(0, h, step):
+        d.line((0, y, w, y), fill=(14, 26, 13))
+    return im
 
 
 def logo(gid, max_w, max_h):
@@ -126,63 +183,59 @@ def main_screen(v, w, h):
         return test_pattern(w, h, "Pod %s - main screen" % (num or "?"), v["test"])
     if v.get("identify"):
         return identify(w, h, num, v.get("label") or "MAIN SCREEN")
-    im = backdrop(w, h, rgb, 0.0 if st == "idle" or not v.get("game") else 0.26)
+    im = backdrop(w, h, rgb, 0.0 if st == "idle" or not v.get("game") else 0.22)
     d = ImageDraw.Draw(im)
     u = h / 1080.0                                      # everything scales with the screen
-    grey = (70, 74, 80)
+    words = {"idle": "STANDING BY", "selected": "GAME SELECTED", "setup": "SET UP", "launching": "LAUNCHING",
+             "ingame": "IN GAME", "ended": "MATCH OVER"}.get(st, "")
+    title_bar(d, w, h, "POD %s // %s" % (num or "-", words if num and v.get("service", True) else "SERVICE"))
 
-    # The pod's number, small, always.
-    text_c(d, (int(48 * u), int(40 * u)), "POD %s" % (num or "-"), font(int(30 * u), "SemiBold"), grey, "lt")
+    def status(y, text, colour=PHOSPHOR, size=34):
+        f = mono(int(size * u))
+        d.text((w // 2, y), text + "_", font=f, fill=colour, anchor="mm")
 
     if not num:
-        text_c(d, (w // 2, int(h * 0.45)), "POD NUMBER NOT SET", font(int(84 * u)), (230, 230, 230))
-        text_c(d, (w // 2, int(h * 0.56)), "Set it from the console: Pods > this pod > Pod number",
-               font(int(34 * u), "Regular"), (130, 130, 130))
-        return im
+        text_c(d, (w // 2, int(h * 0.45)), "POD NUMBER NOT SET", font(int(96 * u)), AMBER)
+        status(int(h * 0.57), "SET IT FROM THE CONSOLE: PODS > NEW POD", PHOSPHOR_DIM, 28)
+        return crt(im)
     if not v.get("service", True):
-        text_c(d, (w // 2, h // 2), "OUT OF SERVICE", font(int(96 * u)), (110, 110, 110))
-        return im
+        text_c(d, (w // 2, h // 2), "OUT OF SERVICE", font(int(110 * u)), (150, 110, 40))
+        return crt(im)
     if st == "idle" or not v.get("game"):
-        return im
+        status(int(h * 0.5), "POD %d READY" % num, PHOSPHOR_DIM, 30)
+        return crt(im)
 
     seat = v.get("seat") or {}
     if st == "selected" or (st in ("setup", "launching") and not seat):
         lg = logo(v["game"], int(w * 0.62), int(h * 0.34))
         if lg:
-            im.paste(lg, ((w - lg.width) // 2, int(h * 0.40) - lg.height // 2), lg)
-        text_c(d, (w // 2, int(h * 0.70)), spaced("Awaiting match setup"), font(int(30 * u), "SemiBold"),
-               (150, 150, 150))
-        return im
+            im.paste(lg, ((w - lg.width) // 2, int(h * 0.42) - lg.height // 2), lg)
+        status(int(h * 0.72), "AWAITING MATCH SETUP")
+        return crt(im)
 
-    # A pilot is in this pod: the game's logo small, the pilot large.
     lg = logo(v["game"], int(w * 0.30), int(h * 0.15))
     if lg:
-        im.paste(lg, ((w - lg.width) // 2, int(h * 0.16) - lg.height // 2), lg)
+        im.paste(lg, ((w - lg.width) // 2, int(h * 0.18) - lg.height // 2), lg)
     name = (seat.get("pilot") or "Pilot").upper()
     if st == "ended":
         res = v.get("result") or {}
-        text_c(d, (w // 2, int(h * 0.33)), spaced("Match over"), font(int(36 * u), "SemiBold"), (170, 170, 170))
+        status(int(h * 0.34), "MATCH OVER", PHOSPHOR, 36)
         place = ordinal(res.get("place"))
-        text_c(d, (w // 2, int(h * 0.52)), place.upper() if place else "-", font(int(230 * u)), rgb)
+        text_c(d, (w // 2, int(h * 0.53)), place.upper() if place else "-", font(int(240 * u)), AMBER)
         of = res.get("of")
         if of:
-            text_c(d, (w // 2, int(h * 0.65)), "of %s" % of, font(int(40 * u), "Regular"), (170, 170, 170))
-        text_c(d, (w // 2, int(h * 0.76)), name, fit(name, int(w * 0.8), int(80 * u)), (240, 240, 240))
+            d.text((w // 2, int(h * 0.66)), "OF %s" % of, font=mono(int(36 * u)), fill=PHOSPHOR_DIM, anchor="mm")
+        text_c(d, (w // 2, int(h * 0.77)), name, fit(name, int(w * 0.8), int(84 * u)), (235, 240, 228))
         if res.get("score") is not None:
-            text_c(d, (w // 2, int(h * 0.86)), "SCORE  %s" % res["score"], font(int(48 * u), "SemiBold"),
-                   (200, 200, 200))
-        return im
-    text_c(d, (w // 2, int(h * 0.47)), name, fit(name, int(w * 0.86), int(190 * u)), (245, 245, 245))
+            d.text((w // 2, int(h * 0.87)), "SCORE %s" % res["score"], font=mono(int(46 * u)), fill=PHOSPHOR, anchor="mm")
+        return crt(im)
+    text_c(d, (w // 2, int(h * 0.47)), name, fit(name, int(w * 0.86), int(200 * u)), AMBER)
     line = seat_line(seat)
     if line:
-        text_c(d, (w // 2, int(h * 0.60)), line, fit(line, int(w * 0.8), int(56 * u), "SemiBold"), rgb)
-    if st == "launching":
-        text_c(d, (w // 2, int(h * 0.78)), spaced("Launching", 2), font(int(72 * u)), rgb)
-    elif st == "ingame":
-        text_c(d, (w // 2, int(h * 0.78)), spaced("In game"), font(int(40 * u), "SemiBold"), (120, 120, 120))
-    else:
-        text_c(d, (w // 2, int(h * 0.78)), spaced("Stand by"), font(int(40 * u), "SemiBold"), (160, 160, 160))
-    return im
+        d.text((w // 2, int(h * 0.61)), line.upper(), font=mono(int(40 * u)), fill=(235, 240, 228), anchor="mm")
+    status(int(h * 0.78), {"launching": "LAUNCHING", "ingame": "IN GAME"}.get(st, "STAND BY"),
+           AMBER if st == "launching" else PHOSPHOR, 48 if st == "launching" else 40)
+    return crt(im)
 
 
 # ------------------------------------------------------------ the other screens
