@@ -36,9 +36,19 @@ RACE = [("map", "wise"), ("vehicle", "speck"), ("pilot", "Pilot"), ("color", "Bl
 # The shim's bindings the page shows ([joy] in rp4shim.ini), and what each is.
 BINDINGS = [("throttle", "Throttle lever", "axis"), ("stick_x", "Steering (stick left and right)", "axis"),
             ("stick_y", "Stick forward and back", "axis"), ("pedal_left", "Left pedal", "axis"),
-            ("pedal_right", "Right pedal", "axis"), ("b40", "Trigger (button 40)", "button"),
-            ("b45", "Thumb button 45", "button"), ("b46", "Thumb button 46", "button"),
-            ("b47", "Thumb button 47", "button")]
+            ("pedal_right", "Right pedal", "axis"), ("b3F", "Reverse thrust (the throttle's button)", "button"),
+            ("b40", "Stick trigger", "button"), ("b45", "Stick pinky button", "button"),
+            ("b46", "Stick thumb button (low)", "button"), ("b47", "Stick thumb button (high)", "button"),
+            ("b44", "Look left (hat)", "button"), ("b43", "Look right (hat)", "button"),
+            ("b42", "Look up (hat)", "button"), ("b41", "Look behind (hat)", "button")]
+
+# What the shim uses when rp4shim.ini names nothing (its A_DEF and BTN_DEF).
+JOY_DEFAULTS = {"throttle": "Firestorm Throttle.X", "stick_x": "Firestorm Stick.X",
+                "stick_y": "Firestorm Stick.Y", "b3F": "Firestorm Throttle.B1",
+                "b40": "Firestorm Stick.B1", "b45": "Firestorm Stick.B2", "b46": "Firestorm Stick.B3",
+                "b47": "Firestorm Stick.B4", "b44": "Firestorm Stick.HatLeft",
+                "b43": "Firestorm Stick.HatRight", "b42": "Firestorm Stick.HatUp",
+                "b41": "Firestorm Stick.HatDown"}
 
 
 def find_home():
@@ -87,7 +97,7 @@ class RP4:
         s = {"race." + k: (c.get("race", k) if c.has_option("race", k) else d) for k, d in RACE}
         j = _ini(self.path("rp4shim.ini"))
         for k, _, _ in BINDINGS:
-            s["joy." + k] = j.get("joy", k) if j.has_option("joy", k) else ""
+            s["joy." + k] = j.get("joy", k) if j.has_option("joy", k) else JOY_DEFAULTS.get(k, "")
         s["joy.deadzone"] = j.get("joy", "deadzone") if j.has_option("joy", "deadzone") else "4"
         for k in ("throttle", "stick_x", "stick_y", "pedal_left", "pedal_right"):
             s["invert." + k] = j.get("invert", k) if j.has_option("invert", k) else "0"

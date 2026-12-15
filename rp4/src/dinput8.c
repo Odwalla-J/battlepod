@@ -22,7 +22,11 @@
  *                            stick X: 14-bit two's complement, low seven
  *                            bits first (handler 0x453780). The game
  *                            calibrates them as 0..800, 0..470, 0..470,
- *                            -97..108 and -96..96.
+ *                            -97..108 and -96..96 - from the first reading
+ *                            of each, which it takes as rest (0x453340):
+ *                            the throttle shut, the pedals up, the stick
+ *                            centred, as the board sends them from the start.
+ *                            The throttle counts DOWN as it opens (800 shut).
  *                   88 id / 89 id   a button down / up. The stick's are
  *                            0x40 (trigger) and 0x45-0x47, the ones the
  *                            racer's own mapper takes (VTVRIOMapper); the
@@ -392,12 +396,24 @@ static int vk_named(const char *s)
 	return 0;
 }
 
-/* Defaults: the stick's trigger and thumb buttons on Space and 1-3. */
+/* Defaults, from the racer's mapper (VTVRIOMapper ctor 0x49B5A0, whose
+ * channel k is board button k/0x20 - 0x0E) and the controls' channel table
+ * (0x504CE0): the stick's trigger, pinky and thumbs; its hat to look; the
+ * throttle's button reverse thrust; the two toggles 36/37; the control
+ * modes 33/32/31/30 (0-3); and the radar's top six (18-1D). */
 static const struct { int id; const char *key, *joy; } BTN_DEF[] = {
-	{ 0x40, "Space", "Firestorm Stick.B1" },
-	{ 0x45, "1", "Firestorm Stick.B2" },
-	{ 0x46, "2", "Firestorm Stick.B3" },
-	{ 0x47, "3", "Firestorm Stick.B4" },
+	{ 0x40, "Space", "Firestorm Stick.B1" },	/* trigger */
+	{ 0x45, "1", "Firestorm Stick.B2" },		/* pinky */
+	{ 0x46, "2", "Firestorm Stick.B3" },		/* thumb, low */
+	{ 0x47, "3", "Firestorm Stick.B4" },		/* thumb, high */
+	{ 0x44, "J", "Firestorm Stick.HatLeft" },	/* look left */
+	{ 0x43, "L", "Firestorm Stick.HatRight" },	/* look right */
+	{ 0x42, "I", "Firestorm Stick.HatUp" },		/* look up */
+	{ 0x41, "K", "Firestorm Stick.HatDown" },	/* look behind */
+	{ 0x3F, "R", "Firestorm Throttle.B1" },		/* reverse thrust */
+	{ 0x37, "C", "" }, { 0x36, "V", "" },		/* lift cut, side slip */
+	{ 0x33, "F5", "" }, { 0x32, "F6", "" }, { 0x31, "F7", "" }, { 0x30, "F8", "" },	/* modes 0-3 */
+	{ 0x18, "4", "" }, { 0x19, "5", "" }, { 0x1A, "6", "" }, { 0x1B, "7", "" }, { 0x1C, "8", "" }, { 0x1D, "9", "" },
 };
 
 static void controls_load(void)
@@ -431,6 +447,62 @@ static int focused(void)
 	DWORD pid = 0;
 	GetWindowThreadProcessId(GetForegroundWindow(), &pid);
 	return pid == GetCurrentProcessId();
+}
+
+/* [rio] trace=1: the racer's control mapper (VTVRIOMapper, vtable
+ * 0x4DAA84), found in the heap, and the attributes it publishes (table
+ * 0x4D6280: name, offset) - what the board's values became. */
+static BYTE *mapper_find(void)
+{
+	MEMORY_BASIC_INFORMATION mi;
+	BYTE *a = (BYTE *)0x10000;
+
+	while (VirtualQuery(a, &mi, sizeof mi) == sizeof mi) {
+		if (mi.State == MEM_COMMIT && mi.Type == MEM_PRIVATE && mi.Protect == PAGE_READWRITE) {
+			DWORD *w = (DWORD *)mi.BaseAddress, n = (DWORD)(mi.RegionSize / 4), i;
+			for (i = 0; i < n; i++) if (w[i] == 0x004DAA84) return (BYTE *)&w[i];
+		}
+		a = (BYTE *)mi.BaseAddress + mi.RegionSize;
+		if ((DWORD)a >= 0x7FFE0000) break;
+	}
+	return NULL;
+}
+
+static void mapper_trace(void)
+{
+	static BYTE *m;
+	static DWORD looked;
+	static char was[400];
+	char line[400];
+	DWORD now = GetTickCount();
+
+	static DWORD since;
+	if (!since) since = now;
+	if (!m) {
+		if (now - since < 20000 || now - looked < 2000) return;	/* (once the race is loaded) */
+		looked = now;
+		if (!(m = mapper_find())) return;
+		say("mapper at %p", m);
+	}
+	if (*(DWORD *)m != 0x004DAA84) { m = NULL; return; }
+	snprintf(line, sizeof line, "stick %.2f %.2f throttle %.2f pedals %.2f rev %d lift %d slip %d power %.2f %.2f %.2f angvel %.2f %.2f %.2f mode %d match %d revEng %d liftEng %d",
+		 *(float *)(m + 0xE2), *(float *)(m + 0xE6), *(float *)(m + 0xEA), *(float *)(m + 0xEE),
+		 *(int *)(m + 0xF2), *(int *)(m + 0xF6), *(int *)(m + 0xFA),
+		 *(float *)(m + 0x10E), *(float *)(m + 0x112), *(float *)(m + 0x116),
+		 *(float *)(m + 0x11A), *(float *)(m + 0x11E), *(float *)(m + 0x122),
+		 *(int *)(m + 0x15A), *(int *)(m + 0x15E), *(int *)(m + 0x152), *(int *)(m + 0x156));
+	{	/* the board object's calibrated five (controls manager +0xC90) */
+		DWORD app = *(volatile DWORD *)0x519ED4, cm = app ? *(DWORD *)(app + 0x3C) : 0, rio = cm ? *(DWORD *)(cm + 0xC90) : 0;
+		if (rio) snprintf(line + strlen(line), sizeof line - strlen(line), " | rio %.2f %.2f %.2f %.2f %.2f",
+				  *(float *)(rio + 0x1067), *(float *)(rio + 0x106B), *(float *)(rio + 0x106F),
+				  *(float *)(rio + 0x1073), *(float *)(rio + 0x1077));
+		if (rio) {	/* the throttle's calibrator (+0x10AB): seen, offset, lo, hi, ?, dead, max, min */
+			int *c = *(int **)(rio + 0x10AB);
+			if (c) snprintf(line + strlen(line), sizeof line - strlen(line), " | cal %d %d %d %d %d %d %d %d",
+					c[1], c[2], c[3], c[4], c[5], c[6], c[7], c[8]);
+		}
+	}
+	if (strcmp(line, was)) { strcpy(was, line); say("%s", line); }
 }
 
 static DWORD WINAPI rio_main(LPVOID p)
@@ -493,10 +565,23 @@ static DWORD WINAPI rio_main(LPVOID p)
 				if (f && a == A_STICK_Y) { if (key(VK_UP)) c = -1000; if (key(VK_DOWN)) c = 1000; }
 				u = (c + 1000) / 2;
 			}
+			/* The lever counts down as it opens: the game negates it
+			 * (the throttle's calibrator, 0x453340, moved its zero up
+			 * as our count rose, and the throttle stayed shut). Shut is
+			 * the top of its travel - sent first, so it is rest. */
+			if (a == A_THROTTLE) u = 1000 - u;
 			if (g_inv[a]) u = 1000 - u;
 			v[a] = A_LO[a] + u * (A_HI[a] - A_LO[a]) / 1000;
 		}
 		rio_analog(v);
+		if (cfg_int("rio", "trace", 0)) mapper_trace();
+		{	/* (what the board says, when it changes) */
+			static int was[A_N] = { -9999 };
+			if (memcmp(was, v, sizeof was)) {
+				memcpy(was, v, sizeof was);
+				say("analog: throttle %d, pedals %d %d, stick Y %d X %d", v[0], v[1], v[2], v[3], v[4]);
+			}
+		}
 		for (i = 0; i < NBTN; i++) {
 			int h = (f && g_kbtn[i] && key(g_kbtn[i])) || joy_held(&g_jbtn[i]);
 			if (h != g_held[i]) { g_held[i] = h; rio_button(i, h); }
