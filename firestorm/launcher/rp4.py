@@ -139,7 +139,6 @@ class RP4:
         except OSError:
             raise ValueError("TEST.EGG is missing from %s" % self.home)
         out, section = [], ""
-        minutes = float(s["race.minutes"] or 0)
         for l in lines:
             t = l.strip()
             if t.startswith("["):
@@ -149,8 +148,6 @@ class RP4:
                     l = "map=" + s["race.map"]
                 elif t.startswith("time="):
                     l = "time=" + ("night" if s["race.time"] == "night" else "day")
-                elif t.startswith("//length=") or t.startswith("length="):
-                    l = ("length=%d" % int(minutes * 60)) if minutes > 0 else "//length=600"
             elif section.startswith("[200."):
                 if t.startswith("name="):
                     l = "name=" + (s["race.pilot"] or "Pilot")
@@ -189,6 +186,18 @@ class RP4:
             argv.append("-windowed")
         self.proc = subprocess.Popen(argv, cwd=self.home)
         self.started = time.time()
+        # A time limit is the launcher's: an egg race runs until it is
+        # stopped (the pods' console ended theirs), and its length= is not
+        # read. The track appears about 30 s after the start.
+        minutes = float(s["race.minutes"] or 0)
+        if minutes > 0:
+            proc = self.proc
+
+            def limit():
+                time.sleep(minutes * 60 + 30)
+                if self.proc is proc and self.running():
+                    self.stop()
+            threading.Thread(target=limit, daemon=True).start()
         name = dict(MAPS).get(s["race.map"], s["race.map"])
         return "Racing the %s on %s: the game's window opens in a few seconds, the track about twenty seconds later." % (
             s["race.vehicle"], name)
