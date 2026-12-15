@@ -13,6 +13,9 @@
 #     never starts (per-user Winlogon\Shell - works on Windows 10 Home)
 #   - no sleep, no screen off, no screen saver, no notifications
 #   - opens the firewall for TeslaTech's ports on the centre's network
+#   - locks it down: no Task Manager, and nothing on Ctrl+Alt+Del's screen but
+#     restart and shut down (no lock, switch user, sign out, change password);
+#     Edge's kiosk window cannot be left for the browser around it
 # Pod number, screens and the rest are set from the console afterwards.
 # To reach Windows later: the console's service menu, "Exit to Windows".
 param(
@@ -42,8 +45,20 @@ if ($Apply) {
     if ($User -ne $env:USERNAME) { throw "run this signed in as $User (the shell setting is that account's own)" }
 }
 
+$policies = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
+$explorerPol = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+$edgePol = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
+
 if ($Undo) {
     Step "the desktop back as this account's shell" { Remove-ItemProperty -Path $userShell -Name Shell -ErrorAction SilentlyContinue }
+    Step "Task Manager and Ctrl+Alt+Del's choices back" {
+        foreach ($n in "DisableTaskMgr", "DisableLockWorkstation", "DisableChangePassword") {
+            Remove-ItemProperty -Path $policies -Name $n -ErrorAction SilentlyContinue }
+        foreach ($n in "NoLogoff", "HideFastUserSwitching") {
+            Remove-ItemProperty -Path $explorerPol -Name $n -ErrorAction SilentlyContinue }
+        foreach ($n in "KioskDeleteDownloadsOnExit", "BrowserSignin", "HideFirstRunExperience", "TranslateEnabled") {
+            Remove-ItemProperty -Path $edgePol -Name $n -ErrorAction SilentlyContinue }
+    }
     Step "automatic sign-in off" {
         Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value "0"
         Remove-ItemProperty -Path $winlogon -Name DefaultPassword -ErrorAction SilentlyContinue
@@ -87,11 +102,28 @@ Step "Windows Update's active hours 6:00-24:00 (it restarts only outside them)" 
     Set-ItemProperty -Path $wu -Name ActiveHoursStart -Value 6 -Type DWord
     Set-ItemProperty -Path $wu -Name ActiveHoursEnd -Value 0 -Type DWord
 }
+Step "no Task Manager; Ctrl+Alt+Del offers only restart and shut down" {
+    New-Item -Path $policies -Force | Out-Null
+    New-Item -Path $explorerPol -Force | Out-Null
+    Set-ItemProperty -Path $policies -Name DisableTaskMgr -Value 1 -Type DWord
+    Set-ItemProperty -Path $policies -Name DisableLockWorkstation -Value 1 -Type DWord
+    Set-ItemProperty -Path $policies -Name DisableChangePassword -Value 1 -Type DWord
+    Set-ItemProperty -Path $explorerPol -Name NoLogoff -Value 1 -Type DWord
+    Set-ItemProperty -Path $explorerPol -Name HideFastUserSwitching -Value 1 -Type DWord
+}
+Step "Edge's kiosk: no sign-in, no first-run pages, no translation offers" {
+    New-Item -Path $edgePol -Force | Out-Null
+    Set-ItemProperty -Path $edgePol -Name BrowserSignin -Value 0 -Type DWord
+    Set-ItemProperty -Path $edgePol -Name HideFirstRunExperience -Value 1 -Type DWord
+    Set-ItemProperty -Path $edgePol -Name TranslateEnabled -Value 0 -Type DWord
+    Set-ItemProperty -Path $edgePol -Name KioskDeleteDownloadsOnExit -Value 1 -Type DWord
+}
 # TeslaTech's ports (common/proto.py), open to the centre's own subnet only.
 $rules = if ($Role -eq "pod") {
     @(@{n = "TeslaTech pod commands"; p = "TCP"; port = 8895 }, @{n = "TeslaTech pod discovery"; p = "UDP"; port = 5297 })
 } else {
-    @(@{n = "TeslaTech console beacons"; p = "UDP"; port = 5298 }, @{n = "TeslaTech console"; p = "TCP"; port = 8896 })
+    @(@{n = "TeslaTech console beacons"; p = "UDP"; port = 5298 }, @{n = "TeslaTech console"; p = "TCP"; port = 8896 },
+      @{n = "TeslaTech pilots server (phones)"; p = "TCP"; port = 8770 }, @{n = "TeslaTech updates for the pods"; p = "TCP"; port = 8897 })
 }
 foreach ($r in $rules) {
     Step "firewall: $($r.n) ($($r.p) $($r.port)), from the local subnet" {
