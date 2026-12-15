@@ -3000,7 +3000,14 @@ class Pilots:
                 cat = json.load(f)
         except (OSError, ValueError):
             return {}
-        return {k: {"stats": v.get("stats", {}), "weapons": v.get("weapons", [])} for k, v in cat.items()}
+        # and what tools/mechequip.py read off the variants: jump jets, ECM, Beagle probe, AMS, IFF jammer
+        try:
+            with open(self._path("equipment.json"), encoding="utf-8") as f:
+                eq = json.load(f)
+        except (OSError, ValueError):
+            eq = {}
+        return {k: {"stats": v.get("stats", {}), "weapons": v.get("weapons", []), "equipment": eq.get(k, [])}
+                for k, v in cat.items()}
 
     def index_of(self, chassis, variant):
         t = mech_table(self.game)

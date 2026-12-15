@@ -83,6 +83,13 @@ body.mobile.menu-open { overflow: hidden; }
 .m-overlay .stat { grid-template-columns: 62px 1fr 26px; gap: 6px; margin: 4px 0; font-size: 10px; }
 .m-overlay .lo-row { grid-template-columns: 22px 1fr; font-size: 11px; }
 @media (max-width: 340px) { .m-overlay { grid-template-columns: 1fr; } }
+/* the pod games' garages: their Stats overlay; the Firestorm 'Mech's equipment as tags under its name */
+.g-show .g-plate { right: 96px; }
+.g-overlay .stat { grid-template-columns: 70px 1fr 48px; }
+.g-overlay .stat b { text-align: right; }
+.eq-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+.eq-tags span { font-size: 9px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; padding: 2px 5px;
+  border: 1px solid var(--accent); color: var(--accent2); background: rgba(0, 0, 0, .45); }
 
 /* the 'Mech: the editor and its tabs */
 .m-editor { margin: 12px; }

@@ -305,6 +305,45 @@ def hexc(c):
     return "#%02x%02x%02x" % tuple(max(0, min(255, int(round(x * 255)))) for x in c)
 
 
+SYSTEMS = {"RivetGun": "Rivet gun", "LaserGun": "Laser", "DemopackDropper": "Demolition pack dropper"}
+
+
+def racer_systems(res):
+    """Each racer's weapons and boosters, as its records in the archive name them. The racer list is a
+    run of 0x60-byte entries (from bug on: +0x10 a count, +0x14 that many resource numbers, +0x40
+    the key); the resources it names hold its systems' names, each before a SimulationState (NUL-separated).
+    Rivet gun 1 and 2 are two guns; a bare RivetGun is one."""
+    b = open(res, "rb").read()
+    n = struct.unpack_from("<I", b, 8)[0]
+    offs = struct.unpack_from("<%dI" % n, b, 12)
+
+    def ent(k):
+        return b[offs[k]:(offs[k + 1] if k + 1 < n else len(b))]
+    o = b.find(b"bug\0") - 0x40                  # (the list's first racer)
+    out = {}
+    while True:
+        key = b[o + 0x40:o + 0x58].split(b"\0")[0]
+        if not key or not key.isalnum():
+            break
+        cnt = struct.unpack_from("<I", b, o + 0x10)[0]
+        names = set()
+        for r in struct.unpack_from("<%dI" % cnt, b, o + 0x14):
+            if r < n:
+                names |= {m.group(1).decode() for m in re.finditer(rb"([A-Z][A-Za-z]+[0-9]?)\x00\x0f\x00\x00\x00SimulationState", ent(r))}
+        weapons = {}
+        for s in names:
+            base = s.rstrip("0123456789")
+            if base in SYSTEMS:
+                weapons[SYSTEMS[base]] = weapons.get(SYSTEMS[base], 0) + 1
+        boosts = sum(1 for s in names if s.startswith("Booster"))
+        if weapons or boosts:
+            out[key.decode()] = {"weapons": [[k, w] for w, k in sorted(weapons.items())],
+                                 "equipment": (["%d boosters" % boosts] if boosts else []) +
+                                              (["Chute"] if "Chute" in names else [])}
+        o += 0x60
+    return out
+
+
 def vehicle_table(res):
     b = open(res, "rb").read()
     i = b.find(b"[vehicle]")
@@ -359,6 +398,7 @@ def main(argv):
                 json.dump({"model": name, "scheme": "colour (approximate)", "schemes": schemes}, fh,
                           separators=(",", ":"))
         print("%s: %d pods, e.g. %s %d triangles" % (fam, len(pods), name, tris))
+    systems = racer_systems(os.path.join(game, "RPL4.RES"))
     groups = {v[0]: (v[1], v[2] if len(v) > 2 else v[1]) for v in adapter.VEHICLES}
     index = {}
     for key, (label, group) in groups.items():
@@ -367,6 +407,8 @@ def main(argv):
             continue
         index[key] = {"name": label, "chassis": group, "variant": label,
                       "glb": "%s-{badge}.glb" % fam, "colours": "%s-{badge}.json" % fam}
+        if key in systems:
+            index[key].update(systems[key])
     with open(os.path.join(outdir, "index.json"), "w") as fh:
         json.dump({"game": "rp4", "scheme": ["color"], "vehicles": index}, fh, indent=1)
     print("%d racers" % len(index))

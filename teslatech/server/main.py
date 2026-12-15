@@ -109,6 +109,7 @@ class Server:
             return None
         return {"scheme": idx.get("scheme") or [], "vehicles": {
             k: {"name": v.get("name", ""), "chassis": v.get("chassis"), "variant": v.get("variant"),
+                "stats": v.get("stats") or [], "weapons": v.get("weapons") or [], "equipment": v.get("equipment") or [],
                 "glb": "models/%s/%s" % (gid, v["glb"]),
                 "colours": "models/%s/%s" % (gid, v["colours"])} for k, v in idx.get("vehicles", {}).items()}}
 

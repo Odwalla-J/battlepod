@@ -566,6 +566,7 @@ def bt3(ti, rom, outdir):
     os.makedirs(outdir, exist_ok=True)
     parts = {skel: sides(lib, R.Assembly(blob, lib, skel).parts) for skel in BT3_CHASSIS}
     index, made = {}, {}
+    wt = V.weapons(open(rom, "rb").read())
     for k, v in enumerate(V.roster(open(rom, "rb").read())):
         if v.skeleton not in BT3_CHASSIS:
             continue
@@ -590,10 +591,56 @@ def bt3(ti, rom, outdir):
         variant = v.name
         for word in (chassis, chassis.upper(), chassis.capitalize(), chassis.lower()):
             variant = variant.replace(word, "")
+        guns = {}
+        for slot in v.slots:
+            if slot[0] < len(wt):
+                key = (wt[slot[0]][0], None if slot[2] == 0xFFFF else slot[2])
+                guns[key] = guns.get(key, 0) + 1
         index[str(k)] = {"name": v.name, "chassis": chassis, "variant": variant.strip() or v.name,
-                         "glb": name + ".glb", "colours": name + ".json"}
+                         "glb": name + ".glb", "colours": name + ".json",
+                         # the vehicle record (tools/vehicles.py): top speed, and the hit locations' armour
+                         # and internal structure, summed
+                         "stats": [["Top speed", round(v.speed), "kph"],
+                                   ["Armour", sum(a for _n, a, _i, _s in v.loc), ""],
+                                   ["Structure", sum(i for _n, _a, i, _s in v.loc), ""]],
+                         "weapons": [[n, w + ("" if ammo is None else " (%d)" % ammo)]
+                                     for (w, ammo), n in sorted(guns.items())]}
     with open(os.path.join(outdir, "index.json"), "w") as fh:
         json.dump({"game": "bt3", "scheme": ["paint", "accent"], "vehicles": index}, fh, indent=1)
+
+
+RP_ITEMS = ["Boost", "Boost", "Boost", "Chute", "Drop", "Rear view", "Slip", "Light drill", "Medium drill",
+            "Heavy drill", "Demolition charge", "Light rivet gun", "Medium rivet gun", "Heavy rivet gun", "Slaver",
+            "Slaver", "Dive"]     # the ROM's item table (name, three floats, a count: 20 bytes each)
+
+
+def rp_stats(rom, k):
+    """A racer's record: +0x38 its armour (the damage routine's full health: 72 a Speck, 800 a Mule);
+    +0x24, +0x20, +0x1C and +0x34 read as speed, acceleration, agility and mass (by how they run
+    across the racers - not measured in a race); from +0x5C, 0x1C apart, its items: an index into
+    the item table and how many (-1: no limit)."""
+    b = open(rom, "rb").read()
+    r = b[RP_TABLE + k * RP_STRIDE:RP_TABLE + (k + 1) * RP_STRIDE]
+
+    def f(o):
+        return struct.unpack_from(">f", r, o)[0]
+    items = []
+    for o in range(0x5C, RP_STRIDE - 8, 0x1C):
+        idx, n = struct.unpack_from(">Ii", r, o)
+        if idx < len(RP_ITEMS):
+            items.append((idx, n))
+    boosts = [n for i, n in items if i <= 2]
+    weapons = {}
+    for i, n in items:
+        if i >= 7:
+            key = RP_ITEMS[i] + ("" if n < 0 else " (%d)" % n)
+            weapons[key] = weapons.get(key, 0) + 1
+    return {"stats": [["Armour", round(f(0x38)), ""], ["Speed", round(f(0x24), 1), ""],
+                      ["Acceleration", round(f(0x20), 2), ""], ["Agility", round(f(0x1C), 2), ""],
+                      ["Mass", round(f(0x34), 2), ""]],
+            "weapons": [[n, w] for w, n in sorted(weapons.items())],
+            "equipment": (["%d boosts, %d charges each" % (len(boosts), boosts[0])] if boosts else []) +
+                         [RP_ITEMS[i] for i, _n in items if i in (3, 16)]}
 
 
 def rp_racers(rom):
@@ -624,7 +671,7 @@ def rp(ti, rom, outdir):
         with open(os.path.join(outdir, fn + ".json"), "w") as fh:
             json.dump({"racer": name, "model": body, "scheme": "colour, 1-9", "schemes": schemes}, fh,
                       separators=(",", ":"))
-        index[str(k)] = {"name": name, "glb": fn + ".glb", "colours": fn + ".json"}
+        index[str(k)] = dict({"name": name, "glb": fn + ".glb", "colours": fn + ".json"}, **rp_stats(rom, k))
         print("%2d %-20s model %3d: %d polygons" % (k, name, body, polys))
     with open(os.path.join(outdir, "index.json"), "w") as fh:
         json.dump({"game": "redplanet", "scheme": ["color"], "vehicles": index}, fh, indent=1)

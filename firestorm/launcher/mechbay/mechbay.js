@@ -139,6 +139,18 @@ function showLoadout(spec) {
     row.querySelector("span").textContent = n;
     box.appendChild(row);
   }
+  // what it carries besides its guns (tools\mechequip.py: jump jets, ECM, Beagle probe, AMS, IFF jammer)
+  const eq = (spec && spec.equipment) || [];
+  if (eq.length) {
+    box.insertAdjacentHTML("beforeend", '<div class="lo-head">Equipment</div>');
+    for (const e of eq) {
+      const row = document.createElement("div");
+      row.className = "lo-row";
+      row.innerHTML = "<b>+</b><span></span>";
+      row.querySelector("span").textContent = e;
+      box.appendChild(row);
+    }
+  }
 }
 
 // ---------------------------------------------------------------- the 3D view

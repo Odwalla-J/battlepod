@@ -140,6 +140,7 @@ function showRide() {
   const md = g.models && g.models.vehicles[gdraft[g.fields[0].key]];
   $("#g-view").hidden = !md;
   $("#g-img").hidden = !!md || !pic; if (pic && !md) $("#g-img").src = pic;
+  podStats(g, md);
   if (!md) { gview.clear(); return; }
   gview.resize();
   // a model chosen by other fields too (Red Planet 4's badge): {field} in its name, the choice's letters
@@ -150,6 +151,27 @@ function showRide() {
   });
 }
 const gview = createViewer($("#g-view"), () => {}), colourCache = {};
+// The ride's stats (the game's own records, from the server's index): a bar each against the best in the game,
+// its weapons and its equipment - what tells apart the racers and 'Mechs that share a body.
+function podStats(g, md) {
+  const st = (md && md.stats) || [], ws = (md && md.weapons) || [], eq = (md && md.equipment) || [];
+  $("#g-ov-toggle").hidden = !(st.length || ws.length || eq.length);
+  if ($("#g-ov-toggle").hidden) { $("#g-overlay").hidden = true; return; }
+  const all = Object.values(g.models.vehicles);
+  const top = (label) => Math.max(1e-9, ...all.map((v) => ((v.stats || []).find((s) => s[0] === label) || [0, 0])[1]));
+  const num = (v) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : String(v));
+  $("#g-ov-stats").innerHTML = st.map(([k, v, unit]) => `<div class="stat"><span>${esc(k)}</span><div class="bar"><i style="width:${
+    Math.min(100, (v / top(k)) * 100)}%"></i></div><b>${esc(num(v) + (unit ? " " + unit : ""))}</b></div>`).join("")
+    || '<div class="hint">No stats for this one</div>';
+  $("#g-ov-loadout").innerHTML = (ws.length ? ws.map(([n, w]) => `<div class="lo-row"><b>${n}×</b><span>${esc(w)}</span></div>`).join("")
+    : '<div class="hint">No weapons</div>') + eq.map((e) => `<div class="lo-row"><b>+</b><span>${esc(e)}</span></div>`).join("");
+}
+$("#g-ov-toggle").onclick = () => {
+  const on = $("#g-overlay").hidden;
+  $("#g-overlay").hidden = !on;
+  $("#g-ov-toggle").classList.toggle("on", on);
+  $("#g-ov-toggle").setAttribute("aria-pressed", String(on));
+};
 function colours(url) {
   if (!colourCache[url]) colourCache[url] = fetch(url).then((r) => r.ok ? r.json() : null).catch(() => null);
   return colourCache[url];
@@ -330,10 +352,13 @@ function showTitle(m) {
   $("#mech-sub").textContent = (m.nickname ? m.chassis + " · " : "") + (m.variant ? variantLabel(m) : "Stock");
   const spec = specOf(cat, m);
   $("#ov-stats").innerHTML = statsHtml(spec ? spec.stats : null) || '<div class="hint">No stats for this one</div>';
-  const ws = loadout(spec);
-  $("#ov-loadout").innerHTML = ws.length
+  const ws = loadout(spec), eq = (spec && spec.equipment) || [];
+  $("#ov-loadout").innerHTML = (ws.length
     ? ws.map(([k, n]) => `<div class="lo-row"><b>${k}×</b><span>${esc(n)}</span></div>`).join("")
-    : '<div class="hint">No weapons listed</div>';
+    : '<div class="hint">No weapons listed</div>') +
+    (eq.length ? `<div class="ov-sec" style="margin-top:8px">Equipment</div>` + eq.map((e) => `<div class="lo-row"><b>+</b><span>${esc(e)}</span></div>`).join("") : "");
+  // what the 'Mech carries besides its guns (tools\mechequip.py: jump jets, ECM, Beagle probe, AMS, IFF jammer)
+  $("#mech-eq").innerHTML = eq.map((e) => `<span>${esc(e)}</span>`).join("");
 }
 function overlay(on) {
   $("#overlay").hidden = !on;
