@@ -258,7 +258,7 @@ class Pod:
     def game_running(self):
         return bool(self.proc and self.proc.poll() is None)
 
-    def start_game(self):
+    def start_game(self, run=None):
         """The game of this match, started for the console to drive (the
         pod's seat taken: a pod nobody sits in keeps its splash)."""
         if self.game_running():
@@ -267,7 +267,7 @@ class Pod:
         if not ad:
             raise ValueError("%s cannot be launched from TeslaTech yet" % (game(self.v["game"]) or {}).get("name"))
         self.sign.release()             # the game drives the sign now
-        self.proc = ad.pod_start(self.s, self.windowed)
+        self.proc = ad.pod_start(self.s, self.windowed, run)
         threading.Thread(target=self._watch_game, args=(self.proc,), daemon=True).start()
 
     def _watch_game(self, proc):
@@ -309,7 +309,7 @@ class Pod:
         if self.v["state"] not in (proto.SETUP, proto.ENDED, proto.LAUNCHING):
             raise ValueError("nothing set up to launch")
         if self.v["seat"]:
-            self.start_game()
+            self.start_game(b.get("run"))
         self.set_view(state=proto.LAUNCHING)
 
     def cmd_ingame(self, b):

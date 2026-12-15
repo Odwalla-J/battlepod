@@ -241,5 +241,6 @@ table.board td { padding: 9px 8px; border-top: 1px solid var(--line); }
 table.board td.place { font-size: 26px; font-weight: 700; width: 64px; color: var(--accent); }
 table.board td.num { text-align: right; font-variant-numeric: tabular-nums; }
 table.board tr.first td { background: rgba(var(--accent-rgb), .12); }
+table.board tr.cpu td { color: var(--muted); }
 .runlog { font-family: Consolas, monospace; font-size: 13px; color: var(--dim); white-space: pre-wrap; max-height: 150px; overflow: auto; margin: 0 0 14px; }
 .err { color: #ffb3b3; font-size: 17px; margin: 0 0 12px; }

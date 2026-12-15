@@ -72,7 +72,8 @@ def schema():
         ],
         # different colours for each seat, so the racers can be told apart
         "seat_defaults": [{"color": c} for c in ("Blue", "Red", "Green", "Yellow")],
-        "scoreboard": ["score", "scored", "kills"],
+        "scoreboard": {"score": "Score", "scored": "Zones", "kills": "Kills"},
+        "name_len": 20,
     }
 
 
@@ -205,6 +206,11 @@ class Match:
                 r["boosts"] += 1
         self.on_change()
 
+    def pod_run(self, seat):
+        """What a pod is told at launch: nothing - its game waits for the
+        console to connect to it."""
+        return {}
+
     def start(self):
         def go():
             try:
@@ -247,7 +253,7 @@ def game_dir():
     return conf.find_dir("rp4", "game")
 
 
-def pod_start(pod_settings, windowed):
+def pod_start(pod_settings, windowed, run=None):
     """Start this pod's Red Planet 4 for a race: the game waits on port 1501
     for the console's egg. Its environment and the rp4 shim's settings are
     written first: the board (the shim's, or the pod's own RIO board if

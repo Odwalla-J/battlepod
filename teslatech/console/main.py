@@ -256,7 +256,7 @@ class Console:
             if not raw or not str(raw.get("pilot") or "").strip():
                 seats[str(n)] = None
                 continue
-            name = " ".join(str(raw["pilot"]).split())[:20]
+            name = " ".join(str(raw["pilot"]).split())[:int(sc.get("name_len") or 20)]
             if name.lower() in names:
                 raise ValueError("%s is in two pods" % name)
             names.add(name.lower())
@@ -272,7 +272,7 @@ class Console:
         self.setups[gid] = {"settings": settings, "seats": seats}
         self.save_state()
         self.match = {"game": gid, "status": "setup", "settings": settings, "seats": seats, "runner": None,
-                      "results": None}
+                      "results": None, "columns": sc.get("scoreboard") or {"score": "Score"}}
         self.push_setup()
         self.bump()
         return {"message": "Sent to the pods"}
@@ -310,13 +310,18 @@ class Console:
             if not p:
                 raise ValueError("pod %d (%s) is not ready: offline or out of service" % (n, seat["pilot"]))
             seats.append(dict(seat, pod=n, address=p["address"]))
-        for s in seats:
-            proto.call(s["address"], "/launch", {}, timeout=20)
+        # The match first (a hub the pods join is up before they come), then the pods.
         m["status"] = "launching"
         m["launched"] = seats
         m["results"] = None
         m["runner"] = ad.Match(m["settings"], seats, on_change=self._match_changed)
         m["runner"].start()
+        try:
+            for s in seats:
+                proto.call(s["address"], "/launch", {"run": m["runner"].pod_run(s)}, timeout=20)
+        except (OSError, ValueError) as e:
+            m["runner"].end()
+            raise ValueError("pod %d could not start its game: %s" % (s["pod"], e))
         log.info("launched %s: %s", m["game"], ", ".join("%d %s" % (s["pod"], s["pilot"]) for s in seats))
         self.bump()
         return {"message": "Launching"}
@@ -377,7 +382,7 @@ class Console:
             return None
         r = m.get("runner")
         return {"game": m["game"], "status": m["status"], "settings": m["settings"], "seats": m["seats"],
-                "run": r.state() if r else None, "results": m.get("results")}
+                "run": r.state() if r else None, "results": m.get("results"), "columns": m.get("columns")}
 
     def pod_address(self, key):
         with self.lock:

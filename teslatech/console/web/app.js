@@ -168,11 +168,13 @@ function seatsList(m) {
     return `<li><b>POD ${n}</b>${s ? `${esc(s.pilot)} &middot; <span style="color:var(--muted)">${esc(name("vehicle", s.vehicle))}, ${esc(s.color || "")}</span>` : `<span style="color:var(--dim)">empty</span>`}</li>`;
   }).join("")}</ul>`;
 }
-function board(rows, final) {
-  return `<table class="board"><tr><th>${final ? "Place" : "#"}</th><th>Pod</th><th>Pilot</th><th>Racer</th><th style="text-align:right">Score</th><th style="text-align:right">Zones</th><th style="text-align:right">Kills</th>${final ? "<th></th>" : ""}</tr>
-    ${rows.map(r => `<tr class="${r.place === 1 ? "first" : ""}"><td class="place">${r.place}</td><td>${r.pod}</td><td>${esc(r.pilot)}</td><td>${esc(r.vehicle)}</td>
-      <td class="num">${r.score}</td><td class="num">${r.scored}</td><td class="num">${r.kills}</td>
-      ${final ? `<td><button class="small" disabled title="Receipts come with the printer (build step 4)">Print</button></td>` : ""}</tr>`).join("")}</table>`;
+function board(rows, final, columns) {
+  const cols = Object.entries(columns || { score: "Score" });
+  const ride = (game(S.game) || {}).kind === "race" ? "Racer" : "'Mech";
+  return `<table class="board"><tr><th>${final ? "Place" : "#"}</th><th>Pod</th><th>Pilot</th><th>${ride}</th>${cols.map(([k, l]) => `<th style="text-align:right">${esc(l)}</th>`).join("")}${final ? "<th></th>" : ""}</tr>
+    ${rows.map(r => `<tr class="${r.place === 1 ? "first" : ""} ${r.cpu ? "cpu" : ""}"><td class="place">${r.place}</td><td>${esc(r.pod)}</td><td>${esc(r.pilot)}</td><td>${esc(r.vehicle)}</td>
+      ${cols.map(([k]) => `<td class="num">${r[k] ?? ""}</td>`).join("")}
+      ${final ? (r.cpu ? "<td></td>" : `<td><button class="small" disabled title="Receipts come with the printer (build step 4)">Print</button></td>`) : ""}</tr>`).join("")}</table>`;
 }
 function renderMatch(g) {
   const el = $("#match-panel"), m = S.match && S.match.game === g.id ? S.match : null;
@@ -196,11 +198,11 @@ function renderMatch(g) {
     const r = m.run || {};
     countdownAt = r.remaining != null ? [r.remaining, Date.now()] : null;
     html = `<div class="panel"><h2>Racing</h2><div class="countdown" id="countdown">${r.remaining != null ? fmtTime(r.remaining) : ""}</div>
-      ${board(r.standings || [], false)}<button class="big danger" data-m="end">End match</button></div>`;
+      ${board(r.standings || [], false, m.columns)}<button class="big danger" data-m="end">End match</button></div>`;
   } else {
     const res = m.results || {};
     html = `<div class="panel"><h2>Results</h2>${res.error ? `<p class="err">${esc(res.error)}</p>` : ""}
-      ${board(res.standings || [], true)}
+      ${board(res.standings || [], true, m.columns)}
       <div class="row"><button class="big primary" data-m="again">New match</button><button class="big ghost" data-m="setup">Change setup</button></div></div>`;
   }
   if (el.dataset.html !== html) {
@@ -262,7 +264,7 @@ function buildSetup() {
     const vf = sc.seat.find(f => f.key === "vehicle"), others = sc.seat.filter(f => f.key !== "vehicle");
     return `<div class="seat ${st.pilot ? "" : "empty"}" data-n="${n}">
       <div class="seat-head"><span class="num">${n}</span><span class="dot ${cls}"></span><span class="podstate">${esc(txt)}</span></div>
-      <div class="pilot-pick"><input type="text" placeholder="Pilot: search, or type a guest's name" value="${esc(st.pilot)}" spellcheck="false" autocomplete="off">
+      <div class="pilot-pick"><input type="text" placeholder="Pilot: search, or type a guest's name" value="${esc(st.pilot)}" maxlength="${sc.name_len || 20}" spellcheck="false" autocomplete="off">
         <button class="clear" title="Empty this pod">&times;</button><div class="suggest" hidden></div></div>
       <div class="seat-fields">
         ${vf ? `<div class="ride"><label class="field"><span>${esc(vf.label)}</span>${choiceSelect(vf, st.vehicle, `data-seat="vehicle"`)}</label>
