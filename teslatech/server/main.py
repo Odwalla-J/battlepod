@@ -297,6 +297,10 @@ class Server:
                         if u.path == "/api/ping":
                             return self.send(200, {"ok": True, "version": conf.version()})
                         return self.send(404, {"error": "no such call"})
+                    if u.path == "/mechbay/teslatech.css":     # the phones in the console's look
+                        f = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "retro-phone.css")
+                        with open(f, "rb") as fh:
+                            return self.send(200, fh.read(), "text/css; charset=utf-8")
                     if u.path.startswith("/art/") and method == "GET":     # the games' pictures (rp4rt)
                         parts = [x for x in u.path.split("/")[2:] if x not in ("", ".", "..")]
                         f = os.path.join(conf.find_dir(parts[0], "art"), *parts[1:]) if len(parts) >= 2 else ""

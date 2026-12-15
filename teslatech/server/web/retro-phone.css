@@ -1,0 +1,83 @@
+/* The Mech Bay on a phone, in the console's 1990s look (console/web/retro.css):
+   bevelled steel, title bars, amber and green phosphor, no rounded corners.
+   Served by the TeslaTech server only (/mechbay/teslatech.css): the launcher's
+   own bay keeps its look. */
+:root {
+  --steel: #3a4038; --steel-hi: #8b9486; --steel-mid: #596155; --steel-lo: #12150f;
+  --face: #232822; --well: #070908; --amber: #ffb12e; --phosphor: #7dff6a; --phosphor-dim: #3e8f35;
+  --accent: #ffb12e; --accent2: #ffc760; --text: #d7dccf; --muted: #8f9a86; --ok: #7dff6a; --bad: #ff4a35;
+  --mono: "Lucida Console", "Consolas", "Courier New", monospace;
+  --chrome: "Tahoma", "Verdana", "Segoe UI", sans-serif;
+  --head: "Bahnschrift", "Arial Narrow", sans-serif;
+  --raised: inset 1px 1px 0 var(--steel-hi), inset -1px -1px 0 var(--steel-lo), inset 2px 2px 0 var(--steel-mid), inset -2px -2px 0 #1d211b;
+  --sunken: inset 1px 1px 0 var(--steel-lo), inset -1px -1px 0 var(--steel-hi), inset 2px 2px 0 #050605, inset -2px -2px 0 var(--steel-mid);
+}
+* { border-radius: 0 !important; }
+html, body, body.mobile { background: #0b0d0b; font-family: var(--chrome); }
+body.mobile::after { content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 100;
+  background: repeating-linear-gradient(0deg, rgba(0,0,0,.16) 0 1px, transparent 1px 3px); }
+
+/* buttons and fields */
+button { font-family: var(--chrome); font-weight: 700; text-transform: uppercase; letter-spacing: .05em; border: 0; background: var(--steel);
+  color: var(--text); box-shadow: var(--raised); }
+button:hover { border: 0; background: #454c42; }
+button:active { box-shadow: var(--sunken); }
+button.primary { background: var(--amber); color: #120c00;
+  box-shadow: inset 1px 1px 0 #ffe2a0, inset -1px -1px 0 #4a2f00, inset 2px 2px 0 #ffc760, inset -2px -2px 0 #8a5a10; }
+button.ghost { background: #2c3229; }
+button.danger:hover { color: var(--bad); }
+input, select { font-family: var(--mono); background: var(--well); border: 0; box-shadow: var(--sunken); color: var(--phosphor); }
+input:focus, select:focus { box-shadow: var(--sunken), 0 0 0 2px var(--amber); }
+label { font-family: var(--chrome); font-weight: 700; color: var(--amber); font-size: 11px; letter-spacing: .1em; }
+label input, label select { color: var(--phosphor); font-size: 15px; }
+.msg { font-family: var(--mono); }
+.msg.ok { color: var(--phosphor); }
+.hint { font-family: var(--chrome); }
+
+/* cards are windows; their first heading a title bar */
+.card { background: var(--face); border: 0; box-shadow: var(--raised), 5px 5px 0 rgba(0,0,0,.45); }
+.ed-head { margin: -16px -18px 12px; padding: 6px 10px; background: linear-gradient(90deg, #1c3a1a, #0e1a0c); color: var(--amber);
+  font-family: var(--chrome); font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
+  text-shadow: 0 0 6px rgba(255,177,46,.45); }
+.primary-tag { background: var(--well); color: var(--phosphor); box-shadow: var(--sunken); font-family: var(--mono); }
+
+/* the sign-in */
+#signin { background: #0b0d0b; }
+.brand { font-family: var(--head); font-stretch: 75%; color: var(--amber); text-shadow: 3px 3px 0 #000, 0 0 16px rgba(255,177,46,.4); }
+.sub { font-family: var(--mono); color: var(--phosphor); text-shadow: 0 0 6px rgba(125,255,106,.5); }
+.sub::before { content: "> "; }
+
+/* the header: a menu bar */
+.m-head { background: linear-gradient(180deg, #2c3229, #1c201a); border: 0; box-shadow: var(--raised); }
+.m-pilot { font-family: var(--mono); color: var(--phosphor); text-shadow: 0 0 6px rgba(125,255,106,.5); }
+.burger { box-shadow: var(--raised); background: var(--steel); width: 44px; height: 40px; }
+.burger span { background: var(--text); border-radius: 0; }
+
+/* the games: a row of switches */
+.m-games button { border: 0; background: var(--steel); box-shadow: var(--raised); font-family: var(--chrome); }
+.m-games button.on { background: #2a3127; box-shadow: var(--sunken); color: var(--amber); text-shadow: 0 0 6px rgba(255,177,46,.5); }
+
+/* the menu */
+.m-menu { background: #1a1e18; border: 0; box-shadow: var(--raised), -10px 0 30px rgba(0,0,0,.5); }
+.m-menu-sec { font-family: var(--mono); color: var(--amber); }
+.m-menu-sec::before { content: "// "; }
+.m-item { background: var(--face); border: 0; box-shadow: var(--raised); }
+.m-item:hover { border: 0; }
+.m-item.on { box-shadow: var(--sunken), 0 0 0 2px var(--amber); background: #2a3127; }
+.m-n { font-family: var(--mono); color: var(--amber); }
+.m-item svg { stroke: var(--amber); }
+.m-item .star { color: var(--phosphor); }
+
+/* the views */
+.m-viewport, .g-show { box-shadow: var(--sunken); background: #070908; }
+.mech-title { font-family: var(--head); font-stretch: 75%; color: #eef2e6; text-shadow: 2px 2px 0 #000; }
+.mech-sub { font-family: var(--mono); color: var(--phosphor); }
+.ov-toggle { box-shadow: var(--raised); }
+.swatches button { box-shadow: var(--sunken); border: 0; }
+.swatches button.on { box-shadow: 0 0 0 3px var(--amber); }
+.cr-grid b, .hs-xp b { font-family: var(--mono); color: var(--phosphor); }
+.hs-row { box-shadow: var(--sunken); background: var(--well); }
+.hs-row.me { box-shadow: var(--sunken), 0 0 0 2px var(--amber); }
+.hs-pos { font-family: var(--mono); color: var(--amber); }
+.bar { background: var(--well); box-shadow: var(--sunken); }
+.bar i { background: repeating-linear-gradient(90deg, var(--phosphor) 0 8px, transparent 8px 10px); }

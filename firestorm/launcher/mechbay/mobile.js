@@ -398,6 +398,16 @@ $("#pn-save").onclick = async () => {
 
 // ---------------------------------------------------------------- start
 (async () => {
+  // A TeslaTech server (it has the games' garages) dresses the bay in the console's look.
+  try {
+    if ((await fetch("api/games")).ok) {
+      const l = document.createElement("link");
+      l.rel = "stylesheet"; l.href = "teslatech.css";
+      document.head.appendChild(l);
+      const sub = document.querySelector("#signin .sub");
+      if (sub) sub.textContent = "Pilot hangar: every game";
+    }
+  } catch (e) { /* the launcher's own bay */ }
   signinMode(false);
   setTab(pref.get("tab", "mech") === "paint" ? "paint" : "mech");
   overlay(pref.get("overlay", "0") === "1");
