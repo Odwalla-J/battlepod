@@ -44,11 +44,20 @@ class RedPlanet(HubGame):
             out.append((str(int(m.group(1)) - FIRST_RACER), m.group(2)))
         return out
 
+    # A racer's colour: the paint word of its 0xE4 (+0x4E), which the pod hands its model as var 1
+    # (measured: --paint 1,5,9 came back as var 1 = 1, 5, 9 in the pods' display lists). The ROM's
+    # names, in its order; 0 draws as red. The Dragon is the police's, blue whatever it is given.
+    COLOURS = [("1", "Red"), ("2", "Green"), ("3", "Blue"), ("4", "Yellow"), ("5", "White"), ("6", "Pink"),
+               ("7", "Purple"), ("8", "Grey"), ("9", "Aqua")]
+
     @classmethod
     def hub_args(cls, settings, seats, bots):
         n = max(1, len(cls.racers()))
         vehicles = [s["vehicle"] for s in seats] + [str(i % n) for i in (0, 2, 3, 4, 5, 6, 7, 1)][:bots]
+        paint = [str(s.get("color") or "1") for s in seats]
+        paint += [str(c) for c in (2, 3, 4, 9, 6, 7, 5, 8)][:bots]                   # the CPU racers', each its own
         args = ["--scenario", settings.get("map") or "BrewersBane", "--vehicles", ",".join(vehicles),
+                "--paint", ",".join(paint),
                 "--pod-args", " ".join(DIRECTOR), "--range-near", "50", "--range", "450"]
         env = {"HUB_OBJTYPE": "12", "HUB_Z_DROP": "1", "MAP_EXTRA": "4,14,15", "HUB_MISSION": "R1_Red_Planet_1",
                "HUB_MISSION_THING": "9", "HUB_DOOR_OWNER": "1", "HUB_RESTART_FOLLOW": "1"}
@@ -97,15 +106,17 @@ def schema():
         ],
         "seat": [
             {"key": "vehicle", "label": "Racer", "type": "choice", "default": "1", "options": racers},
+            {"key": "color", "label": "Colour", "type": "choice", "default": "1", "options": RedPlanet.COLOURS},
         ],
-        "seat_defaults": [{"vehicle": v} for v in ("1", "0", "2", "3")],
+        "seat_defaults": [{"vehicle": v, "color": c} for v, c in (("1", "1"), ("0", "3"), ("2", "2"), ("3", "4"))],
         "scoreboard": {"score": "Score", "scored": "Zones", "kills": "Wrecked"},
         "name_len": RedPlanet.NAME_LEN,
     }
 
 
 def describe_seat(seat):
-    return {"vehicle": dict(RedPlanet.racers()).get(seat.get("vehicle"), seat.get("vehicle")), "colour": "", "badge": ""}
+    return {"vehicle": dict(RedPlanet.racers()).get(seat.get("vehicle"), seat.get("vehicle")),
+            "colour": dict(RedPlanet.COLOURS).get(str(seat.get("color") or "1"), ""), "badge": ""}
 
 
 def Match(settings, seats, on_change=None):

@@ -23,8 +23,8 @@ on y = 0, centred on x and z, in the pod's units (metres).
 
 Each out dir gets an index.json for the Mech Bay: for every vehicle the game's
 setup offers (its option value), the model and its colour table, and which of
-the setup's fields make the scheme ("paint * 10 + accent" for BattleTech 3.0;
-Red Planet's racers take their colour from their seat, so none).
+the setup's fields make the scheme ("paint * 10 + accent" for BattleTech 3.0,
+"color" for Red Planet: its 1-9).
 
 usage:
   podgltf.py bt3 <battletech_ti_res> <ROM3_0> <out dir>
@@ -583,7 +583,7 @@ def rp(ti, rom, outdir):
         index[str(k)] = {"name": name, "glb": fn + ".glb", "colours": fn + ".json"}
         print("%2d %-20s model %3d: %d polygons" % (k, name, body, polys))
     with open(os.path.join(outdir, "index.json"), "w") as fh:
-        json.dump({"game": "redplanet", "scheme": [], "vehicles": index}, fh, indent=1)
+        json.dump({"game": "redplanet", "scheme": ["color"], "vehicles": index}, fh, indent=1)
 
 
 def selftest():
