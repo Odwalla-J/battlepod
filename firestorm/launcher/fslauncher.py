@@ -827,7 +827,8 @@ class Launcher:
         self.mfd_new = []               # CH340 ports with no MFD firmware answering: boards to flash
         self.mfd_tester = None
         self.mfd_flasher = None
-        self.url = None                 # this launcher's page
+        self.mfd_numbers = {}           # port -> the MFD a board being flashed becomes after
+        self.url = None                # this launcher's page
         self.match_proc = None          # the match console's window (match.html)
         self.match_over = False         # its match over: the pod no longer brought forward
         self.agent = None               # podagent.PodAgent: a pod run from the console
@@ -2449,13 +2450,55 @@ class Launcher:
         self.mfd_boards = mt.scan()
         import mfdflash
         self.mfd_new = mfdflash.candidates([b["port"] for b in self.mfd_boards])
+        # Boards just flashed take the MFD chosen for them on the flash screen.
+        numbered, failed = [], []
+        for port, job in self.mfd_flasher.state().items():
+            n = self.mfd_numbers.pop(port, None) if job["done"] else None
+            if not n or job["error"]:
+                continue
+            if not any(b["port"] == port for b in self.mfd_boards):
+                failed.append("%s (not answering as an MFD board)" % port)
+                continue
+            try:
+                self.give_mfd(mt, port, n)
+                numbered.append("%s is MFD %d" % (port, n))
+            except (ValueError, OSError) as e:
+                failed.append("%s: %s" % (port, e))
         self.mfd_flasher.clear()
         self.remember_boards()
         self.tint_boards([b["port"] for b in self.mfd_boards if b.get("tint") not in (None, self.mfd_tint())])
         self.message = "Found %d MFD board%s%s." % (
             len(self.mfd_boards), "" if len(self.mfd_boards) == 1 else "s",
             ", and %d without its firmware" % len(self.mfd_new) if self.mfd_new else "")
+        if numbered:
+            self.message += " " + ", ".join(numbered) + "."
+        if failed:
+            self.message += " Not given its MFD: " + "; ".join(failed) + "."
         return self.mfd_state()
+
+    def mfd_refresh(self):
+        """The saved MFD ports gone (another PC, a board in another USB socket):
+        find the boards again, so the bridge opens where they are now. Boards
+        keep their MFD number themselves, so nothing is swapped - only found.
+        Returns a note for the page, or ""."""
+        want = self.bridge_ports()
+        if not want or (self.mfd_flasher is not None and self.mfd_flasher.running):
+            return ""
+        try:
+            import mfdflash
+            if mfdflash.serial is None:
+                return ""
+            here = {p["port"] for p in mfdflash.candidates()}
+            if all(p in here for p in want):
+                return ""
+            self.mfd_mod()
+            message = self.message
+            self.mfd_scan()
+            self.message = message
+        except Exception as e:                  # noqa: BLE001 - the bridge starts on what it had
+            return " The MFD boards were not on %s and finding them again failed: %s." % (", ".join(want), e)
+        now = self.bridge_ports()
+        return " The MFD boards had moved from %s: found them on %s." % (", ".join(want), ", ".join(now) or "no port")
 
     def plasma_ports(self):
         """The LED sign's boards on this PC (firmware/rp2040-plasma), or None
@@ -2508,11 +2551,30 @@ class Launcher:
         known = {b["port"] for b in self.mfd_boards} | {d["port"] for d in self.mfd_new}
         if any(p not in known for p in ports):
             raise ValueError("Find boards first: %s is not a board found here" % ", ".join(p for p in ports if p not in known))
+        numbers = {}                    # the MFD each board becomes once flashed, if the page chose one
+        for p, n in (body.get("mfds") or {}).items():
+            if p in ports and str(n) in ("1", "2", "3", "4", "5"):
+                numbers[p] = int(n)
+        if len(set(numbers.values())) < len(numbers):
+            raise ValueError("two boards cannot both be the same MFD")
         self.mfd_tester.stop()
         self.bridge_stop()
+        for p in ports:
+            self.mfd_numbers.pop(p, None)
+        self.mfd_numbers.update(numbers)
         self.mfd_flasher.start(ports)
         self.message = "Flashing %s with %s..." % (", ".join(ports), mfdflash.firmware_version())
         return self.mfd_state()
+
+    def give_mfd(self, mt, port, n):
+        """The board on port is MFD n (0: none); one that was MFD n before is no MFD."""
+        for b in self.mfd_boards:
+            if n and b["port"] != port and b["mfd"] == n:
+                b.update(mt.assign(b["port"], 0))
+        done = mt.assign(port, n)
+        for b in self.mfd_boards:
+            if b["port"] == port:
+                b.update(done)
 
     def mfd_assign(self, body):
         """A board is MFD n now; one that was MFD n before is no MFD."""
@@ -2522,13 +2584,7 @@ class Launcher:
         testing = self.mfd_tester.running
         self.mfd_tester.stop()
         self.bridge_stop()
-        for b in self.mfd_boards:
-            if n and b["port"] != port and b["mfd"] == n:
-                b.update(mt.assign(b["port"], 0))
-        done = mt.assign(port, n)
-        for b in self.mfd_boards:
-            if b["port"] == port:
-                b.update(done)
+        self.give_mfd(mt, port, n)
         self.remember_boards()
         self.message = "%s is %s." % (port, "MFD %d" % n if n else "no MFD")
         if testing:
@@ -2626,6 +2682,7 @@ class Launcher:
         self.bridge_note = ""
         if files is None:
             raise ValueError("the MFD bridge (bridge.py) is not with this launcher")
+        self.bridge_note = self.mfd_refresh()
         if not self.bridge_ports():
             raise ValueError("no board is an MFD yet: Find boards, then give each its MFD")
         self.bridge_stop()

@@ -618,6 +618,7 @@ window.addEventListener("beforeunload", e => { if (dirty) { e.preventDefault(); 
 // Through /api/mfd (launcher/mfdtest.py): find the boards on the serial
 // ports, name each by its MFD, loop a test picture on them.
 let M = null;          // the MFD boards' state, as last read
+const mfdPicks = {};   // a new board's MFD, chosen beside it: port -> n, given it once flashed
 function renderMfd() {
   if (!M) return;
   const busy = $("#page-mfds").classList.contains("busy");
@@ -642,12 +643,16 @@ function renderMfd() {
       <td>${flashBtn(b.port, outdated(b) ? "Update" : "Flash again")}</td></tr>`)
     .concat(M.new.map(d => `<tr>
       <td>${d.port}</td><td>New board <span class="hint">${d.desc.replace(/ \(COM\d+\)$/, "")}</span></td>
-      <td class="hint">${fw(d.port, "no MFD firmware")}</td><td></td>
+      <td class="hint">${fw(d.port, "no MFD firmware")}</td>
+      <td><select data-mfdpick="${d.port}" title="The MFD it becomes once flashed" ${off}>
+        <option value="0">Then: -</option>${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${mfdPicks[d.port] === n ? "selected" : ""}>Then MFD ${n}${counts[n] ? " (in place of its board)" : ""}</option>`).join("")}
+      </select></td>
       <td>${flashBtn(d.port, "Flash")}</td></tr>`));
   $("#mfdtable tbody").innerHTML = rows.length ? rows.join("")
     : `<tr><td colspan="5" class="hint">${M.available ? "No boards found yet: Find boards." : "This launcher has no pyserial: MFD boards cannot be reached from it."}</td></tr>`;
   $$("select[data-mfdport]").forEach(el => el.addEventListener("change", () =>
     mfdCall("/api/mfd/assign", { port: el.dataset.mfdport, mfd: +el.value }, `Telling ${el.dataset.mfdport} it is ${+el.value ? "MFD " + el.value : "no MFD"}...`)));
+  $$("select[data-mfdpick]").forEach(el => el.addEventListener("change", () => { mfdPicks[el.dataset.mfdpick] = +el.value; }));
   $$("button[data-mfdflash]").forEach(el => el.addEventListener("click", () => mfdFlash([el.dataset.mfdflash])));
   const fresh = M.new.map(d => d.port).filter(p => !M.flash[p]);
   $("#mfd_flash_new").style.display = fresh.length && M.firmware_found ? "" : "none";
@@ -696,8 +701,14 @@ async function loadMfd() {
 // again - each one flashed answers as an MFD board from then on.
 async function mfdFlash(ports) {
   if (!ports.length) return;
-  if (!confirm(`Put the MFD firmware (${M.firmware}) on ${ports.join(", ")}?\n\nWhatever the board ran before is replaced. Keep it plugged in until it is done.`)) return;
-  await mfdCall("/api/mfd/flash", { ports }, `Flashing ${ports.join(", ")}...`);
+  const mfds = {};
+  ports.forEach(p => { if (mfdPicks[p]) mfds[p] = mfdPicks[p]; });
+  const twice = Object.values(mfds).filter((n, i, a) => a.indexOf(n) !== i);
+  if (twice.length) { status(`Two boards are both set to become MFD ${twice[0]}.`, dirty, true); return; }
+  const then = Object.keys(mfds).length ? "\n\nThen: " + Object.entries(mfds).map(([p, n]) => `${p} becomes MFD ${n}`).join(", ") + "." : "";
+  if (!confirm(`Put the MFD firmware (${M.firmware}) on ${ports.join(", ")}?\n\nWhatever the board ran before is replaced. Keep it plugged in until it is done.${then}`)) return;
+  ports.forEach(p => delete mfdPicks[p]);
+  await mfdCall("/api/mfd/flash", { ports, mfds }, `Flashing ${ports.join(", ")}...`);
   if (M.flashing) followFlash();
 }
 let flashTimer = null;
@@ -716,7 +727,7 @@ function followFlash() {
     M.flash = flash;
     renderMfd();
     status(bad.length ? `Flashing failed on ${bad.join(", ")}: see the table.`
-      : `Flashed ${ports.join(", ")}: give each board its MFD.`, dirty, !!bad.length);
+      : `Flashed ${ports.join(", ")}.` + (M.boards.some(b => ports.includes(b.port) && !b.mfd) ? " Give each new board its MFD." : ""), dirty, !!bad.length);
   }, 1000);
 }
 $("#mfd_flash_new").addEventListener("click", e => mfdFlash(e.target.dataset.ports.split(",").filter(Boolean)));
