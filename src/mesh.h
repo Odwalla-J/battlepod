@@ -545,6 +545,13 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 {
 	static uint32_t wbuf[MESH_EVAL_DEPTH][16384];
 	static struct mesh sub[MESH_EVAL_DEPTH];
+	/* Sub-models ($460) go here as they are drawn and into m only at the end:
+	 * merged at once, they sat in slots 0, 1, 2... that the model's own
+	 * vertices and materials then overwrote - the floor of a walled ramp
+	 * (Red Planet 3, 15) drawn with its walls' corners, stretched across
+	 * the track, and half of it gone. */
+	static struct mesh later[MESH_EVAL_DEPTH];
+	int nlater = 0;
 	uint32_t *w = wbuf[depth], stack[32], at, n = bytes / 4, i;
 	int sp = 0, guard = 0;
 
@@ -573,11 +580,11 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 			 * to the pod and invisible to the eye. */
 			if (!sp && m->npoly == 0 && at < n && w[at] == 0x4E0)
 				continue;
-			if (!sp) return;
+			if (!sp) goto done;
 			at = stack[--sp];
 			continue;
 		case 0x020:				/* call */
-			if (sp >= 32 || at >= n) { m->stopped = "call depth"; return; }
+			if (sp >= 32 || at >= n) { m->stopped = "call depth"; goto done; }
 			stack[sp++] = at + 1;
 			at = mesh_target(w[at]);
 			continue;
@@ -587,7 +594,7 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 		case 0x320: case 0x360: {		/* jump on a predicate */
 			uint32_t end = mesh_predicate(w, n, at, &bad);
 			int take;
-			if (bad || end >= n) { m->stopped = "predicate"; return; }
+			if (bad || end >= n) { m->stopped = "predicate"; goto done; }
 			take = mesh_eval_pred(w, n, at, env);
 			if (op == 0x360) take = !take;
 			at = take ? mesh_target(w[end]) : end + 1;
@@ -598,23 +605,30 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 			 * var 3's firing bits this way, then draw the muzzle's
 			 * flash only while it is clear. */
 			uint32_t end = mesh_predicate(w, n, at, &bad);
-			if (bad || end >= n) { m->stopped = "predicate"; return; }
+			if (bad || end >= n) { m->stopped = "predicate"; goto done; }
 			if (w[end] < MESH_VARMAX)
 				((uint32_t *)env->var)[w[end]] = (uint32_t)mesh_eval_pred(w, n, at, env);
 			at = end + 1;
 			continue;
 		}
+		case 0x2E0:				/* jump, if the eye is on a plane's side */
+			/* `$2E0 plane target`: only Red Planet's walled ramps (3, 15)
+			 * have it, the walls after the jump and a return in its place
+			 * - so it is always taken, and the walls are there from inside. */
+			if (at + 2 > n) { m->stopped = "short jump"; goto done; }
+			at = mesh_target(w[at + 1]);
+			continue;
 		case 0x300: case 0x340:			/* skip a group facing away */
 			at += 2;
 			continue;
 		case 0x0A0:
-			if (at + 4 > n) { m->stopped = "short vertex"; return; }
+			if (at + 4 > n) { m->stopped = "short vertex"; goto done; }
 			mesh_put(m, w[at], mesh_f32(w[at + 1]), mesh_f32(w[at + 2]), mesh_f32(w[at + 3]));
 			at += 4;
 			continue;
 		case 0x0C0: {
 			uint32_t base = w[at], cnt = w[at + 1], k;
-			if (cnt > 4096 || at + 2 + cnt * 3 > n) { m->stopped = "short run"; return; }
+			if (cnt > 4096 || at + 2 + cnt * 3 > n) { m->stopped = "short run"; goto done; }
 			for (k = 0; k < cnt; k++) {
 				uint32_t o = at + 2 + k * 3;
 				mesh_put(m, base + k, mesh_f32(w[o]), mesh_f32(w[o + 1]), mesh_f32(w[o + 2]));
@@ -624,7 +638,7 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 		}
 		case 0x240: case 0x260: {
 			uint32_t nv = w[at + 1], k;
-			if (nv < 3 || nv > 64 || at + 3 + nv > n) { m->stopped = "polygon"; return; }
+			if (nv < 3 || nv > 64 || at + 3 + nv > n) { m->stopped = "polygon"; goto done; }
 			if (m->npoly < MESH_POLYS) {
 				struct mesh_poly *p = &m->poly[m->npoly++];
 				p->n = (int)(nv < MESH_PIDX ? nv : MESH_PIDX);
@@ -636,7 +650,7 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 		}
 		case 0x4C0: case 0x4E0: {
 			uint32_t idx = w[at];
-			if (at + 5 > n) { m->stopped = "short material"; return; }
+			if (at + 5 > n) { m->stopped = "short material"; goto done; }
 			if (idx < MESH_MATS) {
 				m->mkind[idx] = (uint8_t)(op == 0x4C0 ? 0 : 1);
 				m->mr[idx] = mesh_f32(w[at + 1]);
@@ -656,7 +670,7 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 			 * sand turns to the haze's grey over 50-250 m this way. */
 			uint32_t d = w[at], s0 = w[at + 3], s1 = w[at + 4];
 			float nearv = mesh_f32(w[at + 1]), farv = mesh_f32(w[at + 2]), t;
-			if (at + 5 > n) { m->stopped = "short blend"; return; }
+			if (at + 5 > n) { m->stopped = "short blend"; goto done; }
 			if (d < MESH_MATS && s0 < MESH_MATS && s1 < MESH_MATS && m->mset[s0] && m->mset[s1]) {
 				if (farv == nearv) t = env->dist < nearv ? 0.0f : 1.0f;
 				else t = (env->dist - nearv) / (farv - nearv);
@@ -675,7 +689,7 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 			continue;
 		}
 		case 0x200: case 0x220: case 0x280: case 0x2A0:
-			if (at + (op == 0x220 ? 4u : 3u) > n) { m->stopped = "short mark"; return; }
+			if (at + (op == 0x220 ? 4u : 3u) > n) { m->stopped = "short mark"; goto done; }
 			if (m->nmark < MESH_MARKS) {
 				struct mesh_mark *k = &m->mark[m->nmark++];
 				if (op == 0x200) {		/* face, vertex, material */
@@ -697,7 +711,8 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 			const uint8_t *sd;
 			if (env->find && depth + 1 < MESH_EVAL_DEPTH && (sd = env->find(id, &sb)) != NULL) {
 				mesh_eval_depth(&sub[depth + 1], sd, sb, env, depth + 1);
-				mesh_merge(m, &sub[depth + 1], NULL, origin);
+				if (!nlater++) memset(&later[depth], 0, sizeof later[depth]);
+				mesh_merge(&later[depth], &sub[depth + 1], NULL, origin);
 			}
 			at += 3;
 			continue;
@@ -718,7 +733,7 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 			continue;
 		case 0x040: {
 			uint32_t nd = w[at], par = w[at + 1];
-			if (at + 6 > n) { m->stopped = "short node"; return; }
+			if (at + 6 > n) { m->stopped = "short node"; goto done; }
 			if (nd < MESH_NODES && par < MESH_NODES) {
 				float dx = mesh_f32(w[at + 3]), dy = mesh_f32(w[at + 4]), dz = mesh_f32(w[at + 5]);
 				m->parent[nd] = (int16_t)par;
@@ -737,10 +752,12 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 			break;
 		}
 		len = mesh_fixed(op);
-		if (len < 0) { m->stopped = "unknown opcode"; return; }
+		if (len < 0) { m->stopped = "unknown opcode"; goto done; }
 		at += (uint32_t)len;
 	}
 	if (guard >= 200000) m->stopped = "step limit";
+done:
+	if (nlater) mesh_merge(m, &later[depth], NULL, (const float[3]){ 0, 0, 0 });
 }
 
 #endif /* BATTLEPOD_MESH_H */

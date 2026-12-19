@@ -169,6 +169,9 @@ def evaluate(data, var, lib=None, dist=0.0, depth=0, faces=False):
     pending = [(STREAM, (), (), (0.0, 0.0, 0.0))]
     been = set()
     guard = 0
+    # Sub-models are merged at the end, past the slots this model writes: merged
+    # at once, its own vertices and materials overwrote theirs (src/mesh.h).
+    parts = []
     while pending:
         at, stack, frames, here = pending.pop(0)
         stack, frames = list(stack), list(frames)
@@ -203,6 +206,8 @@ def evaluate(data, var, lib=None, dist=0.0, depth=0, faces=False):
                 if w[end] < VARMAX:
                     var[w[end]] = int(pred_eval(w, at, var, dist))
                 at = end + 1
+            elif op == 0x2E0:
+                at = w[at + 1] // 32         # plane-side jump: the walls of RP's ramps 3, 15 (src/mesh.h)
             elif op in (0x300, 0x340):
                 if faces:
                     pending.append((w[at + 1] // 32, tuple(stack), tuple(frames), here))
@@ -233,7 +238,7 @@ def evaluate(data, var, lib=None, dist=0.0, depth=0, faces=False):
             elif op == 0x460:
                 rid = w[at + 2]
                 if lib and depth + 1 < DEPTH and rid in lib:
-                    m.merge(evaluate(lib[rid], var, lib, dist, depth + 1, faces), here)
+                    parts.append((evaluate(lib[rid], var, lib, dist, depth + 1, faces), here))
                 at += 3
             elif op == 0x040:
                 nd, par = w[at], w[at + 1]
@@ -260,6 +265,8 @@ def evaluate(data, var, lib=None, dist=0.0, depth=0, faces=False):
                 at += FIXED[op]
             else:
                 break
+    for part, at in parts:
+        m.merge(part, at)
     return m
 
 
