@@ -787,6 +787,27 @@ class Hub:
         throttle = 0x340 if dist > 200 else (0x1A0 if dist > 90 else 0)
         if abs(err) > 60:
             throttle = min(throttle, 0x100)
+        # Firing six seconds and the foe not hit - a building between them, a
+        # ridge - it walks round for a few: two bots stood 74 m apart for a
+        # whole match shooting the building in their way. (Hits are the 0xEA
+        # damage reports, from any pod, naming the foe.)
+        hit = sum(n for (_, t), n in self.hits.items() if t == foe.thing)
+        if getattr(pod, "around_until", 0) > now:
+            want2 = (want + 80.0 * pod.around_dir) % 360.0
+            err2 = (want2 - me.heading + 540.0) % 360.0 - 180.0
+            turn = min(0x80, int(abs(err2) * 6))
+            a1, a2 = (0, turn) if err2 > 0 else (turn, 0)
+            throttle = 0x340 if abs(err2) < 60 else 0x100
+            err = 180.0                         # (no firing while it goes round)
+        elif pod.firing and getattr(pod, "aim_foe", None) == foe.thing:
+            if hit > pod.aim_hits:
+                pod.aim_at, pod.aim_hits = now, hit
+            elif now - pod.aim_at > 6.0:
+                pod.around_until = now + 4.0 + (pod.node % 3)
+                pod.around_dir = 1 if (int(now) + pod.node) % 2 else -1
+                pod.aim_foe = None
+        else:
+            pod.aim_foe, pod.aim_at, pod.aim_hits = foe.thing, now, hit
         out = (rio([0xC0, 0xA0, throttle >> 8, throttle & 0xFF]) +
                rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
         # The trigger is held while the target is in front, as a pilot would
@@ -882,6 +903,45 @@ class Hub:
             print("hub: %d. %s - %d zones, %.0f m, score %.0f" % (k + 1, pod.name or "Pod %d" % pod.node,
                   getattr(m, "zones_passed", 0) if m else 0, getattr(m, "dist", 0.0) if m else 0,
                   getattr(m, "score", 0.0) if m else 0), flush=True)
+
+    def credited(self):
+        """Kills as scored: a Mech destroyed may be told by more than one
+        pod - once per Mech within a few seconds. Only Mechs count, a
+        building can fall too."""
+        nodes = {p.node for p in self.pods}
+        credited, last = [], {}
+        for t, thing, shooter in self.kills:
+            if shooter in nodes and thing in nodes and shooter != thing and t - last.get(thing, -99) > 5:
+                credited.append((t, thing, shooter))
+                last[thing] = t
+        return credited
+
+    def match_end(self, now):
+        """A timed 3.0 match's end: the time run out, the result over the
+        cockpits' view ('W', as a race's) for the 12 s before the centre
+        closes - kills first, then fewest deaths, then least damage taken."""
+        if getattr(self, "ended_at", 0):
+            return
+        self.ended_at = now
+        credited = self.credited()
+        rows = []
+        for pod in self.pods:
+            k = sum(1 for _, thing, shooter in credited if shooter == pod.node)
+            d = sum(1 for _, thing, shooter in self.kills if thing == pod.node and shooter == 0)
+            rows.append((pod, k, d, self.hits.get((pod.node, pod.node), 0)))
+        rows.sort(key=lambda r: (-r[1], r[2], r[3]))
+        name = lambda pod: (pod.name or "POD %d" % pod.node).upper()[:8]
+        tie = len(rows) > 1 and rows[0][1:3] == rows[1][1:3]
+        lines = ["MATCH OVER - " + ("A DRAW" if tie or not rows else "%s WINS" % name(rows[0][0]))]
+        for n, (pod, k, d, _) in enumerate(rows):
+            lines.append("%d. %-8s %2d KILL%s %2d DEATH%s" % (n + 1, name(pod), k, " " if k == 1 else "S",
+                                                         d, "" if d == 1 else "S"))
+        for pod in self.pods:
+            if pod.addr and pod.human:
+                self.send(pod, b"W", "\n".join(lines).encode("ascii", "replace"))
+        print("hub: the match is over at %.0f s" % (now - self.t0), flush=True)
+        for line in lines[1:]:
+            print("hub: " + line, flush=True)
 
     def standings(self):
         """The racers in order, as the game places them: its own score (D6
@@ -1027,14 +1087,7 @@ class Hub:
         renamed, so a reader never sees half of it."""
         if not self.args.state:
             return
-        # A Mech destroyed may be told by more than one pod: once per Mech
-        # within a few seconds. Only Mechs count - a building can fall too.
-        nodes = {p.node for p in self.pods}
-        credited, last = [], {}
-        for t, thing, shooter in self.kills:
-            if shooter in nodes and thing in nodes and shooter != thing and t - last.get(thing, -99) > 5:
-                credited.append((t, thing, shooter))
-                last[thing] = t
+        credited = self.credited()
         pods = []
         for pod in self.pods:
             m = self.mechs.get(pod.node)
@@ -1089,7 +1142,9 @@ class Hub:
         last_view = 0.0
         last_pilot = last_status = last_state = 0.0
         try:
-            while ((self.args.seconds <= 0 or time.time() - self.t0 < self.args.seconds)
+            bt = os.environ.get("HUB_OBJTYPE", "1") != "12" and not os.environ.get("HUB_NO_RESULT")
+            while ((self.args.seconds <= 0 or time.time() - self.t0 < self.args.seconds
+                    or bt)          # (a 3.0 match with a length: until 12 s after its result)
                    and not (getattr(self, "ended_at", 0) and time.time() - self.ended_at > 12.0)):
                 self.receive()
                 self.flush()
@@ -1104,6 +1159,8 @@ class Hub:
                             and not os.environ.get("HUB_NORELAUNCH")):
                         self.relaunch(pod, now)
                 self.race_end(now)
+                if bt and self.args.seconds > 0 and now - self.t0 >= self.args.seconds:
+                    self.match_end(now)
                 if now - last_pilot >= 0.1:
                     for pod in self.pods:
                         # (HUB_DRIVE_ALL: the CPU drives the cockpits too - for

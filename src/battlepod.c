@@ -3896,6 +3896,58 @@ static uint32_t dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
 			return at - start;
 		}
 		len = g_item_len[op / 0x20];
+		{
+			/* BATTLEPOD_ITEMLOG=FILE: each item kind the first time it
+			 * comes and how often (every 3000 lists), and each string
+			 * once - what the pod puts on its screen, for checking
+			 * what we draw against it. %d is the node. */
+			static FILE *il;
+			static int tried;
+			static uint32_t seen[25], lists;
+			const char *path = getenv("BATTLEPOD_ITEMLOG");
+			if (path && !tried) {
+				char p[512];
+				tried = 1;
+				snprintf(p, sizeof p, path, g_netnode);
+				il = fopen(p, "w");
+			}
+			if (il) {
+				if (!seen[op / 0x20]++) {
+					uint32_t k;
+					fprintf(il, "new item $%03X at list %d:", op, g_frames_walked);
+					for (k = 1; len && k < len && k < room; k++)
+						fprintf(il, " %08X", dl_word(ti_byte_addr, at + k));
+					fputc('\n', il);
+				}
+				if (op == 0 && (uint32_t)g_frames_walked >= lists + 3000) {
+					int k;
+					lists = (uint32_t)g_frames_walked;
+					fprintf(il, "counts at list %u:", lists);
+					for (k = 0; k < 25; k++) if (seen[k]) fprintf(il, " $%03X=%u", k * 0x20, seen[k]);
+					fputc('\n', il);
+				}
+				if (op == 0x240 && room > 1) {
+					static uint8_t idseen[4096];
+					uint32_t id = dl_word(ti_byte_addr, at + 1);
+					if (id < 4096 && !idseen[id]++)
+						fprintf(il, "picture %u at list %d at (%d,%d)\n", id, g_frames_walked, x, y);
+				}
+				if (len == 0) {
+					static char said[256][48];
+					static int nsaid;
+					char text[48];
+					int k;
+					dl_string(ti_byte_addr, at + 1, room - 1, text, sizeof text);
+					for (k = 0; k < nsaid && strcmp(said[k], text); k++) ;
+					if (k == nsaid && nsaid < 256) {
+						snprintf(said[nsaid++], 48, "%s", text);
+						fprintf(il, "string $%03X at list %d at (%d,%d): \"%s\"\n",
+							op, g_frames_walked, x, y, text);
+					}
+				}
+				fflush(il);
+			}
+		}
 		if (len == 0) {
 			char text[128];
 			uint32_t used = dl_string(ti_byte_addr, at + 1, room - 1,

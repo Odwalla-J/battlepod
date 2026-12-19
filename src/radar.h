@@ -37,7 +37,7 @@
 #define RMECH_MAX 32
 
 /* A Mech by its node: what MECH_CLASS said about it. */
-static struct rmech { int set; char name[9]; int vehicle, paint; } g_rmech[RMECH_MAX];
+static struct rmech { int set, cls; char name[9]; int vehicle, paint; } g_rmech[RMECH_MAX];
 
 /* The map, as the console built it. */
 static struct robj { uint32_t shape; int cls; float x, y, heading, scale; } g_rmap[RMAP_MAX];
@@ -60,10 +60,13 @@ static void rmap_note(const uint8_t *p, uint32_t n)
 		memset(g_rmech, 0, sizeof g_rmech);
 		return;
 	}
-	if (cls == 1 && n >= 0x54) {
+	/* (class 12: a Red Planet racer - the same layout, its name at +0x22
+	 * and its Vehicle_List index at +0x4A) */
+	if ((cls == 1 || cls == 12) && n >= 0x54) {
 		struct rmech *m = &g_rmech[p[0x09] % RMECH_MAX];
 		int i;
 		m->set = 1;
+		m->cls = cls;
 		for (i = 0; i < 8; i++) {
 			char c = (char)p[0x22 + i];
 			m->name[i] = c >= ' ' && c < 127 ? c : 0;
@@ -119,16 +122,21 @@ static int rfoot(uint32_t shape, float *x0, float *x1, float *z0, float *z1, flo
 
 /* A vehicle record's name out of the ROM in memory: 38 records of 958
  * bytes at file offset 0x70582 (tools/vehicles.py), the image loaded at
- * 0x020FFFE4. "MP-MadCat Prime" comes back as "MADCAT PRIME". */
-static void rvehicle(int v, char *out, int n)
+ * 0x020FFFE4. "MP-MadCat Prime" comes back as "MADCAT PRIME". Red Planet's
+ * racers (class 12) are 22 records of 400 bytes at 0x7ACCC (tools/podgltf.py),
+ * each opening with a pointer to its name. */
+static void rvehicle(int cls, int v, char *out, int n)
 {
 	char s[41];
 	int i, j = 0, start = 0;
+	uint32_t table = cls == 12 ? 0x7ACCCu : 0x70582u, stride = cls == 12 ? 400u : 958u;
 
 	out[0] = 0;
-	if (v < 0 || v >= 38) return;
+	if (v < 0 || v >= (cls == 12 ? 22 : 38)) return;
+	uint32_t at = 0x020FFFE4u + table + (uint32_t)v * stride;
+	if (cls == 12) at = m68k_read_memory_32(at);
 	for (i = 0; i < 40; i++) {
-		s[i] = (char)m68k_read_memory_8(0x020FFFE4u + 0x70582u + (uint32_t)v * 958u + (uint32_t)i);
+		s[i] = (char)m68k_read_memory_8(at + (uint32_t)i);
 		if (!s[i]) break;
 	}
 	s[i] = 0;
@@ -531,7 +539,12 @@ static void rcontacts(SDL_Renderer *r, Uint32 now, const struct rlay *L)
 	int i, row = 0;
 
 	rcol(r, RG_TEXT);
-	text(r, 14, 14, 1, "PILOT    MECH            RANGE BRG  ", 40);
+	{
+		/* (Red Planet's racers are vehicles, not Mechs) */
+		int k, rp = 0;
+		for (k = 0; k < RMECH_MAX; k++) rp |= g_rmech[k].set && g_rmech[k].cls == 12;
+		text(r, 14, 14, 1, rp ? "PILOT    VEHICLE         RANGE BRG  " : "PILOT    MECH            RANGE BRG  ", 40);
+	}
 	rcol(r, RG_GRID);
 	SDL_RenderDrawLine(r, 14, 26, L->box.x + L->box.w - 6, 26);
 	for (i = 0; i < RADAR_MAX && row < 26; i++) {
@@ -540,7 +553,7 @@ static void rcontacts(SDL_Renderer *r, Uint32 now, const struct rlay *L)
 		float brg, d;
 		if (!b->seen || b->thing == g_me.thing) continue;
 		d = rdist(b, &brg);
-		rvehicle(m->set ? m->vehicle : -1, veh, sizeof veh);
+		rvehicle(m->cls, m->set ? m->vehicle : -1, veh, sizeof veh);
 		if (rlive(b, now)) raccent(r, rpaint(b), 0); else rcol(r, RG_DIM);
 		snprintf(s, sizeof s, "%-8.8s %-15.15s %5d %03d %s", rname(b, nm), veh, (int)d, (int)brg % 360,
 			 rlive(b, now) ? "" : "LOST");
