@@ -12,6 +12,7 @@
 #   - makes TeslaTech that account's shell in place of the desktop: Explorer
 #     never starts (per-user Winlogon\Shell - works on Windows 10 Home)
 #   - no sleep, no screen off, no screen saver, no notifications
+#   - USB devices (MFDs, plasma sign, RIO) never powered down to save energy
 #   - opens the firewall for TeslaTech's ports on the centre's network
 #   - locks it down: no Task Manager, and nothing on Ctrl+Alt+Del's screen but
 #     restart and shut down (no lock, switch user, sign out, change password);
@@ -49,6 +50,20 @@ $policies = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
 $explorerPol = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 $edgePol = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
 
+# The MFDs, plasma sign and RIO are USB-serial boards: Windows must never
+# power them down to save energy, or one drops out in the middle of a match.
+$usbSub = "2a737441-1930-4402-8d77-b2bebba308a3"; $usbSuspend = "48e6b7a6-50f5-4782-a5d4-53bb8f07e226"
+$pcieSub = "501a4d13-42af-4429-9fd1-a8218c268e20"; $pcieAspm = "ee12f906-d277-404b-b6da-e5fa1a576df5"
+function UsbPowerSaving([int]$on) {
+    powercfg /setacvalueindex SCHEME_CURRENT $usbSub $usbSuspend $on | Out-Null
+    powercfg /setacvalueindex SCHEME_CURRENT $pcieSub $pcieAspm $on | Out-Null
+    powercfg /setactive SCHEME_CURRENT | Out-Null
+    # Device Manager's "Allow the computer to turn off this device" on every USB device
+    Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction SilentlyContinue |
+        Where-Object { $_.InstanceName -like "USB\*" } |
+        ForEach-Object { Set-CimInstance -InputObject $_ -Property @{ Enable = [bool]$on } -ErrorAction SilentlyContinue }
+}
+
 if ($Undo) {
     Step "the desktop back as this account's shell" { Remove-ItemProperty -Path $userShell -Name Shell -ErrorAction SilentlyContinue }
     Step "Task Manager and Ctrl+Alt+Del's choices back" {
@@ -63,6 +78,7 @@ if ($Undo) {
         Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value "0"
         Remove-ItemProperty -Path $winlogon -Name DefaultPassword -ErrorAction SilentlyContinue
     }
+    Step "USB power saving back to Windows' defaults" { UsbPowerSaving 1 }
     Step "TeslaTech's firewall rules removed" { Get-NetFirewallRule -DisplayName "TeslaTech*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
     Write-Output "Sign out and in again for the desktop."
     exit 0
@@ -88,6 +104,7 @@ Step "no sleep, no hibernation, screens always on" {
     powercfg /change hibernate-timeout-ac 0 | Out-Null
     powercfg /hibernate off | Out-Null
 }
+Step "USB devices never powered down (selective suspend off, per-device power saving off, PCIe link power off)" { UsbPowerSaving 0 }
 Step "no screen saver, no lock after it" {
     Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name ScreenSaveActive -Value "0"
     Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name ScreenSaverIsSecure -Value "0"

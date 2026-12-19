@@ -149,7 +149,7 @@ class Pod:
                         role = "main"
                     elif (m["w"], m["h"]) == (1280, 480):
                         role = "mfd"
-                    elif (m["w"], m["h"]) in ((640, 480), (480, 640)):
+                    elif (m["w"], m["h"]) in ((640, 480), (480, 640), (1024, 768), (768, 1024)):
                         role = "radar"
                     else:
                         role = "aux"
