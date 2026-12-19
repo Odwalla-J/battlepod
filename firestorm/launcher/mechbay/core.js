@@ -130,11 +130,14 @@ export function weaponName(w) {
   }
   return (clan ? "Clan " : "") + out.trim() + (rear ? " (rear)" : "");
 }
-// [[count, readable name]...] of a spec's weapons
+// [[count, readable name]...] of a spec's weapons; rounds per weapon in brackets, as the pod games show them
 export function loadout(spec) {
   const count = new Map();
-  for (const w of (spec && spec.weapons) || []) count.set(w.name, (count.get(w.name) || 0) + 1);
-  return [...count].map(([n, k]) => [k, weaponName(n)]);
+  for (const w of (spec && spec.weapons) || []) {
+    const key = weaponName(w.name) + (w.ammo != null ? ` (${w.ammo})` : "");
+    count.set(key, (count.get(key) || 0) + 1);
+  }
+  return [...count].map(([n, k]) => [k, n]);
 }
 
 // ---------------------------------------------------------------- the 3D view
