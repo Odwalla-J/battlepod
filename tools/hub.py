@@ -128,6 +128,7 @@ class Pod:
 class Hub:
     def __init__(self, args):
         self.args = args
+        self.damage = float(getattr(args, "damage", 1.0) or 1.0)
         self.gf = os.environ.get("VWE_GAME_FILES")
         if not self.gf:
             sys.exit("hub: set VWE_GAME_FILES")
@@ -436,6 +437,17 @@ class Hub:
             return
         if src:
             src.ops[op] = src.ops.get(op, 0) + 1
+        if op == 0xBA and len(packet) >= 0x20 and self.damage != 1.0:
+            # A hit on a Mech another pod owns: the shooter's pod sends the
+            # owner the target (+0x08), the shooter (+0x0C), where it struck
+            # (+0x10, three floats) and the damage (+0x1C, an integer - 220
+            # for an Auto Fire Cannon round). The owner applies it and says
+            # where, in 0xEA. --damage scales it on the way: every weapon,
+            # every pod, the remote ones too.
+            packet = bytearray(packet)
+            dmg, = struct.unpack_from(">l", packet, 0x1C)
+            struct.pack_into(">l", packet, 0x1C, max(0, int(round(dmg * self.damage))))
+            packet = bytes(packet)
         if op == 0xEA and len(packet) >= 0x18:
             thing, shooter, loc = struct.unpack_from(">lll", packet, 0x08)
             key = (src.node if src else 0, thing)
@@ -1262,6 +1274,8 @@ def main(argv):
     ap.add_argument("--settle", type=float, default=12.0,
                     help="seconds before a CPU pilot touches the controls")
     ap.add_argument("--fire-range", type=float, default=800.0)
+    ap.add_argument("--damage", type=float, default=float(os.environ.get("HUB_DAMAGE", "1") or 1),
+                    help="3.0: each hit's damage times this (the 0xBA a shooter sends the owner); 1 the game's own")
     ap.add_argument("--arena", action="store_true",
                     help="start on open ground, on a ring, instead of drop points")
     ap.add_argument("--ring", type=float, default=150.0)

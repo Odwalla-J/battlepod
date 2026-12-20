@@ -76,6 +76,7 @@ function renderBt3() {
   $("#bt3-arena").value = s["game.arena"] === "0" ? "0" : "1";
   $("#bt3-minutes").value = s["game.minutes"] || "0";
   $("#bt3-respawn").value = s["game.respawn"] ?? "10";
+  $("#bt3-damage").value = s["game.damage"] ?? "2";
   renderOpponents();
   renderPortrait();
   renderRosterPick();
@@ -172,6 +173,7 @@ $("#bt3-join").addEventListener("click", async () => {
 });
 $("#bt3-minutes").addEventListener("change", e => setBt3({ "game.minutes": e.target.value }));
 $("#bt3-respawn").addEventListener("change", e => setBt3({ "game.respawn": e.target.value }));
+$("#bt3-damage").addEventListener("change", e => setBt3({ "game.damage": e.target.value }));
 $("#bt3-files-save").addEventListener("click", async () => {
   const r = await api("/api/bt3/save", { "game.files": $("#bt3-files").value.trim() });
   status(r.ok ? "The release is " + $("#bt3-files").value.trim() : "Error: " + r.error, !r.ok);
