@@ -59,6 +59,7 @@ static const unsigned char GLYPH[][5] = {
 	{0x00,0x00,0x07,0x00,0x00}, /* ' (Red Planet's SCREAMIN' BROCCOLI) */
 	{0x00,0x00,0x5F,0x00,0x00}, /* ! */
 	{0x00,0x50,0x30,0x00,0x00}, /* , */
+	{0x23,0x13,0x08,0x64,0x62}, /* % */
 	{0x2A,0x1C,0x7F,0x1C,0x2A}, /* anything else */
 };
 
@@ -76,8 +77,9 @@ static int glyph_of(int c)
 	case 0x27: return 41;			/* ' */
 	case '!': return 42;
 	case ',': return 43;
+	case '%': return 44;
 	}
-	return 44;
+	return 45;
 }
 
 static void text(SDL_Renderer *r, int x, int y, int px, const char *s, int n)

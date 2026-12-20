@@ -45,7 +45,7 @@ static int g_nrmap;
 
 static SDL_Window *g_rw;
 static SDL_Renderer *g_rr;
-static int g_rpage;			/* 0 sector, 1 map, 2 contacts */
+static int g_rpage;			/* 0 sector, 1 map, 2 damage, 3 contacts */
 static int g_rrange = 1;		/* index into RRANGES */
 static const int RRANGES[] = { 250, 500, 1000, 2000, 4000 };
 
@@ -393,7 +393,7 @@ static void rsidebar(SDL_Renderer *r, Uint32 now, const struct rlay *L)
 		SDL_RenderDrawLine(r, L->lx, L->ly - 8, L->w - 10, L->ly - 8);
 	}
 	rcol(r, RG_TEXT);
-	text(r, L->tx, L->ty, 2, g_rpage == 0 ? "SECTOR" : g_rpage == 1 ? "MAP" : "CONTACTS", 8);
+	text(r, L->tx, L->ty, 2, g_rpage == 0 ? "SECTOR" : g_rpage == 1 ? "MAP" : g_rpage == 2 ? "DAMAGE" : "CONTACTS", 8);
 	rcol(r, RG_DIM);
 	snprintf(s, sizeof s, "RANGE %d M", RRANGES[g_rrange]);
 	text(r, L->tx, L->ty + 28, 1, s, 20);
@@ -418,8 +418,8 @@ static void rsidebar(SDL_Renderer *r, Uint32 now, const struct rlay *L)
 	}
 	if (!row) { rcol(r, RG_DIM); text(r, L->lx, L->ly, 1, "NO CONTACTS", 20); }
 	rcol(r, RG_DIM);
-	text(r, L->hx, L->hy, 1, "F1 SECTOR  F2 MAP", 20);
-	text(r, L->hx, L->hy + 12, 1, "F3 CONTACTS  PGUP/DN", 20);
+	text(r, L->hx, L->hy, 1, "F1 SECTOR F2 MAP F3 DMG", 23);
+	text(r, L->hx, L->hy + 12, 1, "F4 CONTACTS PGUP/DN", 20);
 }
 
 static void rsector(SDL_Renderer *r, Uint32 now, const struct rlay *L)
@@ -585,7 +585,7 @@ static void radar_open(void)
 		ini_str("radar", "layout", "", lay, sizeof lay);
 		g_rlayout = lay[0] == 'p' || lay[0] == 'P' ? 'p' : lay[0] == 'l' || lay[0] == 'L' ? 'l' : 0;
 	}
-	g_rpage = ini_int("radar", "page", 0) % 3;
+	g_rpage = ini_int("radar", "page", 0) % 4;
 	g_rrange = ini_int("radar", "range", 1);
 	if (g_rrange < 0 || g_rrange >= (int)(sizeof RRANGES / sizeof *RRANGES)) g_rrange = 1;
 	g_rw = SDL_CreateWindow(title, x, y, w, h, fl);
@@ -603,9 +603,89 @@ static void radar_key(SDL_Keycode k, int down)
 	if (k == SDLK_F1) g_rpage = 0;
 	else if (k == SDLK_F2) g_rpage = 1;
 	else if (k == SDLK_F3) g_rpage = 2;
-	else if (k == SDLK_TAB) g_rpage = (g_rpage + 1) % 3;
+	else if (k == SDLK_F4) g_rpage = 3;
+	else if (k == SDLK_TAB) g_rpage = (g_rpage + 1) % 4;
 	else if (k == SDLK_PAGEUP && g_rrange > 0) g_rrange--;
 	else if (k == SDLK_PAGEDOWN && g_rrange < n - 1) g_rrange++;
+}
+
+/* The pod's own buttons choose the page as its keys do: 00 RADAR, 04 MAP,
+ * 08 DAMAGE DISPLAY - the firmware's own names for them. */
+static void radar_button(int id)
+{
+	if (id == 0x00) g_rpage = 0;
+	else if (id == 0x04) g_rpage = 1;
+	else if (id == 0x08) g_rpage = 2;
+}
+
+/* DAMAGE: this Mech's hit locations, as its own pod keeps them. The Mech is
+ * the arena slot its node names (0x02189F10 + 4 x node); from +0x49C, 20
+ * bytes a location: armour and structure (u16 each), then the part left
+ * (f32, 1.0 whole) and the part lost. The names and the order are the
+ * vehicle record's (tools/vehicles.py: +0x32 the count, +0x64 34 bytes a
+ * location, the name first). In 3.0 only: Red Planet's racers have none. */
+static float rf32(uint32_t a)
+{
+	uint32_t v = m68k_read_memory_32(a);
+	float f;
+	memcpy(&f, &v, 4);
+	return f;
+}
+
+static void rdamage(SDL_Renderer *r, const struct rlay *L)
+{
+	const struct rmech *m = &g_rmech[g_netnode % RMECH_MAX];
+	uint32_t ent = m68k_read_memory_32(0x02189F10u + 4u * (uint32_t)g_netnode), rec;
+	int n, i, k, cols, per;
+	double armour = 0, left = 0;
+	char s[48];
+
+	rcol(r, RG_TEXT);
+	if (!m->set || m->cls != 1 || m->vehicle < 0 || m->vehicle >= 38 || ent < 0x02000000u || ent >= 0x02400000u) {
+		rcol(r, RG_DIM);
+		text(r, 14, 34, 1, "NO DAMAGE DATA", 20);
+		return;
+	}
+	rec = 0x020FFFE4u + 0x70582u + (uint32_t)m->vehicle * 958u;
+	n = m68k_read_memory_16(rec + 0x32);
+	if (n > 22) n = 22;
+	cols = L->portrait ? 1 : 2;
+	per = (n + cols - 1) / cols;
+	text(r, 14, 14, 1, cols == 2 ? "LOCATION         ARMOUR      LOCATION         ARMOUR" : "LOCATION         ARMOUR", 56);
+	for (i = 0; i < n; i++) {
+		char name[25];
+		float whole = rf32(ent + 0x4A0 + (uint32_t)i * 20u);
+		int a = m68k_read_memory_16(ent + 0x49C + (uint32_t)i * 20u);
+		int x = 14 + (i / per) * 300, y = 34 + (i % per) * 15, seg, segs;
+		for (k = 0; k < 24; k++) {
+			char c = (char)m68k_read_memory_8(rec + 0x64 + (uint32_t)i * 34u + (uint32_t)k);
+			name[k] = c >= 'a' && c <= 'z' ? (char)(c - 32) : c;
+			if (!c) break;
+		}
+		name[k < 24 ? k : 24] = 0;
+		if (whole < 0) whole = 0;
+		if (whole > 1) whole = 1;
+		armour += a;
+		left += a * whole;
+		/* (the colour the cockpit's own panel would light: green, amber, red) */
+		if (whole <= 0.0f) rcol(r, 255, 60, 40);
+		else if (whole < 0.34f) rcol(r, 255, 90, 50);
+		else if (whole < 0.67f) rcol(r, 255, 200, 60);
+		else rcol(r, RG_TEXT);
+		snprintf(s, sizeof s, "%-16.16s", name);
+		text(r, x, y, 1, s, 16);
+		segs = (int)(whole * 10.0f + 0.5f);
+		for (seg = 0; seg < 10; seg++) {
+			SDL_Rect b = { x + 112 + seg * 9, y, 7, 8 };
+			if (seg >= segs) rcol(r, 20, 40, 26);
+			SDL_RenderFillRect(r, &b);
+		}
+		if (whole <= 0.0f) text(r, x + 210, y, 1, "GONE", 4);
+		else { snprintf(s, sizeof s, "%3d%%", (int)(whole * 100.0f + 0.5f)); text(r, x + 210, y, 1, s, 4); }
+	}
+	rcol(r, RG_TEXT);
+	snprintf(s, sizeof s, "ARMOUR %3d%%", armour > 0 ? (int)(100.0 * left / armour + 0.5) : 0);
+	text(r, 14, 34 + per * 15 + 10, 2, s, 11);
 }
 
 static void radar_draw(void)
@@ -628,7 +708,8 @@ static void radar_draw(void)
 	}
 	rcol(g_rr, RG_BACK);
 	SDL_RenderClear(g_rr);
-	if (g_rpage == 2) rcontacts(g_rr, now, &L);
+	if (g_rpage == 3) rcontacts(g_rr, now, &L);
+	else if (g_rpage == 2) rdamage(g_rr, &L);
 	else if (!g_me.seen) {
 		rcol(g_rr, RG_DIM);
 		text(g_rr, L.cx - 66, L.cy - 4, 2, "NO POSITION", 12);

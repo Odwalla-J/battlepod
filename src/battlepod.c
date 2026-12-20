@@ -2574,7 +2574,7 @@ static int live_open(const char *frames)
  *   Z / +, -   zoom in / out (3D / 43)
  *   T          target select (button 40)
  *   L          searchlight (button 20)
- *   F1-F3      radar, map, damage display (00, 04, 08)
+ *   F1-F3      radar, map, damage display (00, 04, 08); F4 the contacts
  */
 
 static int  g_live_throttle, g_live_moded;
@@ -2679,6 +2679,7 @@ static void live_button(uint8_t id, int down)
 {
 	uint8_t d[2] = { (uint8_t)(down ? 0xB1 : 0xB0), id };
 	live_report(d, 2);
+	if (down) radar_button(id);		/* 00 04 08: the secondary display's page */
 }
 
 /* A racer's fourth axis, A3: the stick pushed and pulled (+0x4E of its
@@ -3336,6 +3337,89 @@ static int net_open(const char *spec)
 
 /* Called every few thousand instructions: say hello until the hub answers,
  * and take whatever it has sent. The datagrams are docs/api.md. */
+/* SecCom: the 68020's messages to the secondary display's Amiga - a ring of
+ * 32 slots of 42 bytes at +0x132 of the block whose address is kept at
+ * 0x02194452. 0x0212C1EC takes the slot after the write index (+0x12A),
+ * none if that is the read index (+0x12E): full; 0x0212C256 moves the write
+ * index on. The Amiga moved the read index; nothing did here, so after 32
+ * messages every one after was dropped. We are the Amiga now: each message
+ * is taken (BATTLEPOD_SECLOG=FILE logs them, %d the node) and the ring is
+ * kept empty. */
+#define SEC_CODES 64
+static struct { uint32_t code; uint8_t b[42]; uint32_t at; int n; } g_sec[SEC_CODES];	/* the last of each code */
+static int g_nsec;
+
+static void seccom_drain(void)
+{
+	static FILE *log;
+	static int tried;
+	uint32_t base = mem32(0x02194452u), w, r, k, guard = 0;
+
+	if (mem32(0x021B74B2u)) return;	/* (3.0 only: Red Planet, the ROM's other game, keeps other things there) */
+	if (base < 0x40000000u || base > 0x4008FFFFu) return;
+	w = mem32(base + 0x12A) & 31;
+	r = mem32(base + 0x12E) & 31;
+	if (!tried) {
+		const char *path = getenv("BATTLEPOD_SECLOG");
+		tried = 1;
+		if (path) {
+			char p[512];
+			snprintf(p, sizeof p, path, g_netnode);
+			log = fopen(p, "w");
+		}
+	}
+	while (r != w && guard++ < 32) {
+		uint32_t slot = base + 0x132 + r * 42, code = mem32(slot);
+		uint8_t b[42];
+		int i;
+		for (k = 0; k < 42; k++) b[k] = (uint8_t)m68k_read_memory_8(slot + k);
+		for (i = 0; i < g_nsec && g_sec[i].code != code; i++) ;
+		if (i == g_nsec && g_nsec < SEC_CODES) g_nsec++;
+		if (i < SEC_CODES) {
+			g_sec[i].code = code;
+			memcpy(g_sec[i].b, b, 42);
+			g_sec[i].at = g_clock_val;
+			g_sec[i].n++;
+		}
+		if (log) {
+			fprintf(log, "%u", g_clock_val);
+			for (k = 0; k < 42; k++) fprintf(log, k % 4 == 0 ? " %02X" : "%02X", b[k]);
+			fputc('\n', log);
+		}
+		r = (r + 1) & 31;
+	}
+	if (log) {
+		/* (and the block below the ring, once a second when it moved:
+		 * what the Amiga read for itself) */
+		static uint8_t last[0x12A];
+		static uint32_t when;
+		uint8_t cur[0x12A];
+		for (k = 0; k < 0x12A; k++) cur[k] = (uint8_t)m68k_read_memory_8(base + k);
+		if (g_clock_val - when >= 100 && memcmp(cur, last, sizeof cur)) {
+			when = g_clock_val;
+			memcpy(last, cur, sizeof cur);
+			fprintf(log, "H %u", g_clock_val);
+			for (k = 0; k < 0x12A; k++) fprintf(log, k % 4 == 0 ? " %02X" : "%02X", cur[k]);
+			fputc('\n', log);
+		}
+		{
+			/* (and this pod's own Mech, the arena slot its node names:
+			 * "M time bytes", once a second) */
+			static uint32_t mwhen;
+			uint32_t ent = mem32(0x02189F10u + 4u * (uint32_t)g_netnode);
+			if (g_clock_val - mwhen >= 100 && ent >= 0x02000000u && ent < 0x02400000u) {
+				mwhen = g_clock_val;
+				fprintf(log, "M %u", g_clock_val);
+				for (k = 0; k < 0x6B4; k++)
+					fprintf(log, k % 4 == 0 ? " %02X" : "%02X", m68k_read_memory_8(ent + k));
+				fputc('\n', log);
+			}
+		}
+		fflush(log);
+	}
+	m68k_write_memory_32(base + 0x12E, r);
+}
+
 static void net_poll(uint32_t now)
 {
 	uint8_t buf[2048];
@@ -5620,7 +5704,7 @@ int main(int argc, char **argv)
 		}
 		if ((step % g_clock_div) == 0) clock_tick();
 		if (g_txbusy) g_txbusy--;
-		if (g_net && (step & 0xFFF) == 0) net_poll(g_clock_val);
+		if (g_net && (step & 0xFFF) == 0) { net_poll(g_clock_val); seccom_drain(); }
 		if ((step & 0xFFF) == 0) {
 			if (g_rp_sock != NET_BAD) rioport_poll(g_clock_val);
 			if (g_rio_all_r.cur != g_rio_tx) rio_feed(&g_rio_all_r, &g_rio_all);
@@ -5674,7 +5758,7 @@ int main(int argc, char **argv)
 			step += k;
 			idle_wait();
 			if (g_realtime) realtime_pace();
-			if (g_net) net_poll(g_clock_val);
+			if (g_net) { net_poll(g_clock_val); seccom_drain(); }
 #ifdef BATTLEPOD_SDL
 			if (g_live) {
 				static Uint32 pumped;

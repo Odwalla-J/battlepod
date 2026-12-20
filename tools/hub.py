@@ -776,15 +776,41 @@ class Hub:
         # A person's Mech counts as half as far: the CPU pilots come for
         # the people first, as a centre's would have been set to.
         humans = {p.node for p in self.pods if p.human}
-        foe = min(foes, key=lambda m: math.hypot(m.x - me.x, m.y - me.y) * (0.5 if m.thing in humans else 1.0))
+        # (HUB_BOT=0: the first CPU pilot - nearest foe, turn by the error,
+        # fire inside 6 degrees. Else the better one below.)
+        smart = os.environ.get("HUB_BOT", "1") != "0"
+        taken = lambda m: sum(n for (_, t), n in self.hits.items() if t == m.thing)
+        if smart:
+            # A foe already hurt is worth more: finish it (a Loki takes about
+            # 75 hits), rather than spread the hits over every Mech.
+            foe = min(foes, key=lambda m: math.hypot(m.x - me.x, m.y - me.y) * (0.5 if m.thing in humans else 1.0)
+                      * (1.0 - min(0.5, taken(m) / 150.0)))
+        else:
+            foe = min(foes, key=lambda m: math.hypot(m.x - me.x, m.y - me.y) * (0.5 if m.thing in humans else 1.0))
         dx, dy = foe.x - me.x, foe.y - me.y
         dist = math.hypot(dx, dy)
         # Heading h walks along (sin h, -cos h): 0 is -Y, 90 is +X.
         want = math.degrees(math.atan2(dx, -dy)) % 360.0
         err = (want - me.heading + 540.0) % 360.0 - 180.0
-        turn = min(0x80, int(abs(err) * 6))
-        a1, a2 = (0, turn) if err > 0 else (turn, 0)     # A2 turns up, A1 down
-        throttle = 0x340 if dist > 200 else (0x1A0 if dist > 90 else 0)
+        if smart:
+            # Steered on the error less the turn already under way, so the
+            # Mech settles on its foe instead of swinging past it - the
+            # racers' rule (u = 1.4 err - 0.5 rate), in this stick's units.
+            last = getattr(pod, "aim_last", None)
+            rate = 0.0
+            if last and now > last[0]:
+                rate = ((me.heading - last[1] + 540.0) % 360.0 - 180.0) / (now - last[0])
+            pod.aim_last = (now, me.heading)
+            u = 6.0 * err - 1.5 * rate
+            turn = min(0x80, int(abs(u)))
+            a1, a2 = (0, turn) if u > 0 else (turn, 0)
+            # Every weapon in reach: small lasers and machine guns reach
+            # 150 m, medium lasers 350 (vehicles.py --weapons).
+            throttle = 0x340 if dist > 250 else (0x1A0 if dist > 120 else (0xD0 if dist > 70 else 0))
+        else:
+            turn = min(0x80, int(abs(err) * 6))
+            a1, a2 = (0, turn) if err > 0 else (turn, 0)     # A2 turns up, A1 down
+            throttle = 0x340 if dist > 200 else (0x1A0 if dist > 90 else 0)
         if abs(err) > 60:
             throttle = min(throttle, 0x100)
         # Firing six seconds and the foe not hit - a building between them, a
@@ -812,7 +838,10 @@ class Hub:
                rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
         # The trigger is held while the target is in front, as a pilot would
         # hold it; the weapons recycle at their own rate.
-        aimed = abs(err) < 6 and dist < self.args.fire_range
+        # (smart: inside a Mech's half width, 5 m, of the line of fire - 6
+        # degrees is 30 m wide at 300 m - but never under a degree)
+        tol = max(1.0, math.degrees(math.atan2(5.0, max(dist, 1.0)))) if smart else 6.0
+        aimed = abs(err) < tol and dist < self.args.fire_range
         if self.args.debug and int(now * 10) % 20 == 0:
             print("  pilot %d: me %.0f,%.0f h %.0f  foe %.0f,%.0f  want %.0f err %.0f dist %.0f%s"
                   % (pod.node, me.x, me.y, me.heading, foe.x, foe.y, want, err, dist,
