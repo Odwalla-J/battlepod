@@ -1,0 +1,249 @@
+# Playing: the games, the launcher and the console
+
+How each game is played here, and how a centre is run: the launcher on one PC,
+and TeslaTech's console for a centre of pods. For building and setting up, see
+[../README.md](../README.md#getting-started).
+
+- [The launcher](#the-launcher)
+- [The Mech Bay](#the-mech-bay)
+- [BattleTech 3.0](#battletech-30)
+- [Red Planet](#red-planet)
+- [Firestorm](#firestorm)
+- [BattleTech: Ultimate](#battletech-ultimate)
+- [Red Planet 4](#red-planet-4)
+- [The TeslaTech console](#the-teslatech-console)
+
+## The launcher
+
+![The launcher's home page: the five games](screenshots/launcher-home.jpg)
+
+The launcher (`Firestorm.exe` in a packaged copy, or
+`python firestorm/launcher/fslauncher.py`) runs every game on one PC. **Home**
+offers the five games; the menu down the left holds the rest:
+
+| Menu | What is there |
+|---|---|
+| **Play** | a tab per game: Firestorm & Ultimate, the match console, BattleTech 3.0, Red Planet, Red Planet 4, and the pods of a centre |
+| **Game settings** | resolution, graphics and the Direct3D 11 renderer, performance |
+| **Cab & screens** | this PC's role, its screens, the cockpit controls, the MFD boards and the plasma sign |
+| **Pilots & scores** | the roster, careers and leaderboards, and the Mech Bay server for phones |
+
+A health check on Home lists anything that would stop a game before it starts -
+a missing game folder, a controller unplugged, an MFD board on a port it has
+moved from - each with the page that fixes it.
+
+![Pilots: the roster, each pilot's primary 'Mech, and a new pilot's](screenshots/launcher-pilots.jpg)
+
+**Pilots** is the roster everyone shares: pick a pilot, seat them in a pod, or
+make a new one. **Leaderboards** ranks them across every game - kills,
+deaths, wins, best match - with each pilot's rank and recent matches.
+
+![Leaderboards: standings, recent matches and the ranks](screenshots/launcher-leaderboards.jpg)
+
+## The Mech Bay
+
+![The Mech Bay: a pilot's garage of five, the primary 'Mech in 3D](screenshots/mechbay.jpg)
+
+Every pilot has a garage of five 'Mechs, signed into with their name and a PIN,
+from the launcher or from a phone (the launcher serves the Mech Bay to the
+centre's own network, or to the PC's hotspot). Each slot is a chassis, a
+variant, a camo scheme, a unit emblem and an optional nickname; the 3D model is
+painted as it will be in the game, and shows the loadout and how the 'Mech
+compares. The starred slot is the **primary**: when a pilot is seated, the
+games and the console fill in that 'Mech by themselves. Red Planet's racers and
+BattleTech 3.0's 'Mechs have garages of their own.
+
+## BattleTech 3.0
+
+![The launcher's BattleTech 3.0 page](screenshots/launcher-bt3.jpg)
+
+The 1990s cockpit's game, run from its own firmware. On the launcher's
+**BattleTech 3.0** tab, pick a pilot, a 'Mech and its paint, then the battle:
+
+| Setting | |
+|---|---|
+| Map, time of day | the release's scenarios; day, dusk or night |
+| Other PCs | cockpits on other PCs that join this battle |
+| CPU pilots, their 'Mechs | up to seven computer-flown pods |
+| Start | at the map's drop points, or in a ring on open ground |
+| Destroyed | drop in again after 10 or 20 seconds, or out of the battle |
+| Damage | each hit as the game made it, twice that (the default) or three times |
+| Time limit | none, or a length; the match ends with its result on every screen |
+
+**Drop in** starts it: your 'Mech drops from the bay, and the controls take
+hold once it lands.
+
+![BattleTech 3.0: the main view, with the strip of weapons below](screenshots/bt3-fight.jpg)
+
+The main view is the pod's own. Under it, the **strip**: the message line, the
+throttle, each weapon with its charge bar and which trigger groups fire it,
+engine status, and a short-range radar.
+
+| Keyboard | Gamepad | |
+|---|---|---|
+| W / S, X | left stick up and down, D-pad | throttle up and down; X closes it |
+| A / D | either stick left and right | steer |
+| Space, F, G | right trigger | fire trigger group 1, 2, 3 (Enter: all three) |
+| Q / E, C | | twist the torso left, right; C centres it |
+| R / V | | look up, down |
+| Z, + / - | | zoom |
+| T | A | select a target |
+| L | Y | searchlight |
+| F1 F2 F3 F4 | | radar pages: sector, map, damage, contacts |
+
+Any USB controller can be bound instead on **BattleTech 3.0 > Controls**, and
+the pod's own throttle, stick and pedals boards are found by name.
+
+| | | |
+|---|---|---|
+| ![SECTOR](screenshots/bt3-radar-sector.png) | ![MAP](screenshots/bt3-radar-map.png) | ![DAMAGE](screenshots/bt3-radar-damage.png) |
+| **SECTOR**: the radar round you, heading up, with every 'Mech named | **MAP**: the whole battlefield | **DAMAGE**: each hit location and the armour it has left - amber, red, GONE |
+
+The **radar window** stands in for the pod's secondary screen, and its pages
+are chosen as the pod's own buttons chose them (00 radar, 04 map, 08 damage).
+PgUp and PgDn change the range. A 'Mech dies when its centre torso is gone;
+with a time limit, the match ends with **MATCH OVER**, the winner and every
+pilot's kills and deaths over the view.
+
+| | |
+|---|---|
+| ![At close range](screenshots/bt3-view.jpg) | ![The operator's view](screenshots/operator-view.png) |
+| close in on a CPU pilot's 'Mech: small lasers and machine guns reach only 150 m | the operator's view from above (`tools/hub.py --console`): every 'Mech, who is down, the hits each has taken |
+
+## Red Planet
+
+![Red Planet: racing through a corridor behind two racers](screenshots/rp-race2.jpg)
+
+Hover-racing on Mars on the same pod and firmware. The **Red Planet** tab picks
+a pilot, a racer and its colour, a track, the CPU racers, the control mode and
+a time limit. A race opens with the game's own intro - the drop down the mine
+shaft - and then the track.
+
+![The intro](screenshots/rp-intro.jpg)
+
+The strip carries Red Planet's own panel: your colour and score, your place
+(1ST ... 8TH), the throttle, and the racer's systems - CHUTE, DROP, REARVU,
+SLIP and BOOST, with how many of each are left.
+
+| Keyboard | |
+|---|---|
+| W / S | throttle |
+| A / D | steer |
+| Up / Down | nose up and down |
+| Space | trigger 1: **BOOST** |
+| F1 F2 F4 | radar: sector, map, contacts |
+
+Score comes from speed - the faster, the more - with a catch-up bonus for
+whoever is far behind; a wreck costs 500 and wrecking someone earns 500.
+Places follow score, then scoring zones passed, then distance.
+
+| | | |
+|---|---|---|
+| ![SECTOR](screenshots/rp-radar-sector.png) | ![CONTACTS](screenshots/rp-radar-contacts.png) | ![RACE OVER](screenshots/rp-results.jpg) |
+| the track round you and every racer, named | every racer, their vehicle, range and bearing | the result when the time runs out |
+
+![Red Planet: the canals](screenshots/rp-race.jpg)
+
+## Firestorm
+
+![Firestorm's main view: a target in the reticle](screenshots/firestorm-view.jpg)
+
+VWE's MechWarrior 4 build for the Tesla II pod, unchanged, with the shim
+standing in for the pod's three graphics cards. A Tesla centre ran it from an
+operator **console**; the pods joined the console's match. Here the console
+and the pod can be one PC or several (**Cab & screens > This PC** sets the
+role), and **Play > Firestorm** starts it; a **test match** runs one end to end
+on this PC by itself.
+
+The pod's main view, its five MFDs and the radar each get a window or a screen
+of their own; the MFDs can go to real MFD boards and the pod's plasma sign to
+its own. The controls are the pod's: its throttle, stick and pedals boards, or
+anything mapped on **Cab & screens > Cockpit controls**.
+
+![The match console](screenshots/launcher-match.jpg)
+
+**Play > Match** replaces the operator's work on the game's own console:
+choose pilots from the roster (their primary 'Mechs come with them), fill the
+rest with bots in one click, choose the game mode, map and conditions, then
+**LOAD** and **LAUNCH**. It drives the game's console underneath, which keeps
+doing the networking.
+
+## BattleTech: Ultimate
+
+![Ultimate's main view, drawn by Direct3D 11](screenshots/ultimate-view.jpg)
+
+Firestorm rebuilt: MechWarrior 4: Mercenaries' arenas ported in from
+your own discs (47 missions to Firestorm's 29), and the main view drawn by
+Direct3D 11 - sun and light shadows, ambient occlusion, bloom, HD textures,
+grass and water, an HD radar. It is played exactly as Firestorm is, from
+**Play > Firestorm & Ultimate**; the renderer's options are on **Game
+settings**.
+
+![Ultimate: a hit](screenshots/ultimate-combat.jpg)
+
+![A whole centre on one PC: the game's console, the pod's view and its cockpit displays](screenshots/ultimate-centre.jpg)
+
+*A test match on one PC: the game's own console (left), the pod's main view, and
+its radar, heat and speed displays below.*
+
+## Red Planet 4
+
+![Red Planet 4: the race, with the pod's five MFDs, radar and plasma sign](screenshots/rp4-race.jpg)
+
+VWE's 2012 Red Planet for the Tesla pods, run as itself with a `dinput8.dll`
+that is the pod's controls board, answered from the keyboard and USB
+controllers. The **Red Planet 4** tab picks a pilot, a racer, a colour and
+badge, a track, the time of day and a time limit, and whether the pod's other
+screens - the five MFDs, the radar and the plasma sign - open as windows.
+**Race over the network** joins other PCs' races, or waits for a console's.
+
+![The launcher's Red Planet 4 page](screenshots/launcher-rp4.jpg)
+
+The MFDs are the racer's systems: LIFT CUT, SIDE SLIP, HORN, BOOST and CHUTE,
+each with its count, and the control mode (NOV, STD, VET, EXP) on MFD 3.
+
+## The TeslaTech console
+
+![The console: Red Planet chosen, four pods awaiting setup](screenshots/console-home.jpg)
+
+In a centre, the console PC and four pod PCs boot straight into TeslaTech. The
+operator works at the console - mouse, keyboard, or the arrows and Enter -
+and the pods follow it. Along the bottom, every pod's state; along the top,
+**GAMES**, **PODS** and **SETTINGS**.
+
+**1. Choose the game.** One game runs across every pod. **CHANGE GAME** opens
+the five, each over its own 3D stage.
+
+![Choosing a game](screenshots/console-games.jpg)
+
+**2. Set up the match.** **SET UP A MATCH**: the game's settings on the left
+(the track or map, the length, the CPU pilots, the damage ...) and a seat per
+pod. Type to find a pilot in the roster - their primary 'Mech or racer fills in
+by itself - or type a guest's name; every field can still be changed. An empty
+seat's pod stays on its splash screen.
+
+![Setting up a match](screenshots/console-setup.jpg)
+
+**3. Send it, and launch.** **SEND TO THE PODS** hands each pod its pilot; the
+pods load the game and report in, and the console offers **LAUNCH** once all
+are ready. During the match the bottom row shows each pod's state, and **End
+the match** stops it early.
+
+**4. Afterwards.** The results go to the pilots server (or wait for it, if it
+is offline), each pod's plasma sign keeps its pilot's place and score, a
+receipt prints on request, and the console is ready for the next setup.
+
+![The spectator screen](screenshots/console-spectator.jpg)
+
+The console's second monitor is the **spectator screen**: the next game
+between matches; the lineup, the countdown, live standings, a map from above
+and a pilot's own view while one runs.
+
+![The pods page](screenshots/console-pods.jpg)
+
+**PODS** is each pod's health and its tools: identify it (its screens light
+up), test its displays and inputs, its volume, details and log, settings, take
+it out of service, restart the program or the PC, shut it down. **SETTINGS**
+holds the receipt printer, the pilots server's address and updates, which come
+on a USB stick and are pushed to the pods. Ctrl+Alt+Shift+F12 opens the
+service menu: restart the console, or exit to Windows.

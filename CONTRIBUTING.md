@@ -21,8 +21,10 @@ Nothing from the release goes in the repository, in any form: no ROM or
 resource bytes, no extracted models, images or sounds, no disassembly
 listings, no dumps, and no test fixtures built from any of them. Short
 sequences quoted in the docs as evidence for a specific claim are the
-exception, and only that. If your change needs the release to test, it reads
-it from `VWE_GAME_FILES` at run time and skips with a message without it.
+exception, and so are screenshots of the games being played, in
+`docs/screenshots/`, to show what the project does. If your change needs the
+release to test, it reads it from `VWE_GAME_FILES` at run time and skips with a
+message without it.
 
 ## Where your code comes from
 

@@ -134,6 +134,7 @@ runs instead of a desktop: four pod PCs and a console PC.
 
 | To | Start with |
 |---|---|
+| learn how each game and the console are operated | [docs/PLAYING.md](docs/PLAYING.md) |
 | play BattleTech 3.0 or Red Planet on one PC | `Setup.cmd` / `./setup.sh`, then the launcher - [docs/EMULATOR.md](docs/EMULATOR.md) |
 | run Firestorm or Ultimate | [firestorm/README.md](firestorm/README.md) |
 | run Red Planet 4 | the launcher's Red Planet 4 page; the shim is `make -C rp4` |
@@ -151,6 +152,7 @@ included:
 
 | Document | What it covers |
 |---|---|
+| [docs/PLAYING.md](docs/PLAYING.md) | how each game, the launcher, the Mech Bay and the console are operated, with screenshots |
 | [docs/EMULATOR.md](docs/EMULATOR.md) | the emulator step by step: building, booting a cockpit, its monitor, the research tools, every flag |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | the programs, how they fit together, where they are going |
 | [docs/DEVICES.md](docs/DEVICES.md) | the cockpit's hardware and firmware, measured: the memory map, the boards, the network protocol, the entity arena |
@@ -164,15 +166,21 @@ included:
 
 ## Screenshots
 
-![Walking toward the Loki on BadLands, drawn from the pod's own display list](docs/screenshots/cockpit-loki.png)
+How each game and the console are operated, with many more of these, is in
+[docs/PLAYING.md](docs/PLAYING.md).
 
-*BattleTech 3.0's main view: a MadCat walking up to a Loki on BadLands, every
-polygon placed by the pod's own display list.*
-
-![The operator's view: three CPU pilots fighting on BadLands](docs/screenshots/operator-view.png)
-
-*`tools/hub.py --bots 3 --arena --console`: three emulated cockpits flown by
-CPU pilots, seen from above.*
+| | |
+|---|---|
+| ![BattleTech 3.0](docs/screenshots/bt3-fight.jpg) | ![Red Planet](docs/screenshots/rp-race2.jpg) |
+| **BattleTech 3.0** on the emulator: the pod's own view, and the strip of weapons, throttle and radar | **Red Planet** on the same emulator: racing a corridor, the racer's systems below |
+| ![Firestorm](docs/screenshots/firestorm-view.jpg) | ![BattleTech: Ultimate](docs/screenshots/ultimate-view.jpg) |
+| **Firestorm** under the shim | **BattleTech: Ultimate**: Mercenaries' arenas, drawn by Direct3D 11 |
+| ![Red Planet 4](docs/screenshots/rp4-race.jpg) | ![The DAMAGE page](docs/screenshots/bt3-radar-damage.png) |
+| **Red Planet 4** with the pod's MFDs, radar and plasma sign | BattleTech 3.0's secondary display: **DAMAGE** |
+| ![The TeslaTech console](docs/screenshots/console-home.jpg) | ![Setting up a match](docs/screenshots/console-setup.jpg) |
+| **The TeslaTech console**: the game, the pods, the next match | seating pilots for a match |
+| ![The launcher](docs/screenshots/launcher-home.jpg) | ![The Mech Bay](docs/screenshots/mechbay.jpg) |
+| **The launcher**: every game on one PC | **The Mech Bay**: a pilot's garage, painted |
 
 ## Prior art
 
@@ -193,8 +201,9 @@ Entertainment LLC; BattleTech and MechWarrior are trademarks of The Topps
 Company and Microsoft, licensed to VWE. This project is not affiliated with
 any of them.
 
-No VWE or Microsoft material is in this repository - no images, resources,
-extracted assets or disassembly of theirs. The tools ship; the data does not.
+No VWE or Microsoft material is in this repository - no resources, extracted
+assets or disassembly of theirs; the only images are screenshots of the games
+being played, in `docs/screenshots/`. The tools ship; the data does not.
 You supply your own copies, and what the tools make from them stays on your
 PC.
 
