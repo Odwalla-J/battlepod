@@ -1,591 +1,208 @@
 # battlepod
 
-A bring-up harness for the Virtual World Entertainment BattleTech cockpit — the
-arcade pods that ran in BattleTech Centers from 1990 to the late nineties. It
-loads the pod's own software exactly the way the arcade's operator console did,
-runs the cockpit's 68020, and reports what the hardware underneath was asked to
-do.
+Software to run a Virtual World Entertainment pod centre again, from the 1990s
+BattleTech cockpits to the 2000s Tesla II pods, on ordinary PCs.
 
-There is no schematic for this board, and no emulator for it. That is not a
-guess - every published manual and patent has been checked, and
-[SOURCES.md](docs/SOURCES.md) says what each one does and does not contain.
-This is how you find out what it was.
+It began as a bring-up harness for one board: the BattleTech cockpit's 68020,
+which had no schematic and no emulator. It still is that, and the record of how
+that board was worked out is all here. But it has grown into everything a
+centre needs around it:
 
-It sits with the sp00nznet recomp projects and follows their house style
-(one repository per machine, a conformance harness, `--headless --record`,
-builds and tests on netlab), but it is not a recompiler: the pod's 68020 runs
-under an interpreter, which is all a 1996 board needs (see
-[ROADMAP.md](ROADMAP.md), *Deferred*).
+- **an emulator** that runs the original pods' own firmware, for BattleTech 3.0
+  and Red Planet;
+- **shims** that run VWE's later Windows pod games - Firestorm, and Red Planet 4
+  - on a modern PC, with a Direct3D 11 renderer for an enhanced edition;
+- **a launcher** for playing any of them on one PC, with pilot profiles,
+  careers, a Mech Bay and the cockpit hardware;
+- **firmware** for new cockpit hardware: MFD screens, the plasma sign, the
+  throttle, stick and pedals;
+- **TeslaTech**, the kiosk software for a real centre: four pods and an
+  operator console that boot straight into the games.
 
-## Status
+No VWE or Microsoft code or data is in this repository. You supply your own
+copies of the games; see [Provenance](#provenance).
 
-**v0.1.0 — alpha: a research tool, and now something you can play.** A game
-starts the way the operator console starts one, the main view draws the
-pod's own frames in a window, the keyboard is its throttle, stick and
-trigger, and pods joined over UDP can destroy each other. There is no sound,
-no secondary display, and the head-up display has its reticle but not yet
-its text. Conformance: **292/292**
-checkpoints (`make conformance`).
+## The games
 
-| | |
+| Game | Era | How it runs here | Multiplayer | Where |
+|---|---|---|---|---|
+| **BattleTech 3.0** | 1990s cockpit (VWE release 13.1.8) | the pod's own 68020 firmware on battlepod's emulator | pods over UDP through a hub, CPU pilots | `src/`, `tools/hub.py` |
+| **Red Planet** | 1990s cockpit, the same ROM's other game | the same emulator | pods through the hub, CPU racers | `src/`, `tools/hub.py`, `tools/rpnav.py` |
+| **Firestorm** | Tesla II pod (`MW4.exe` 5.07) | the game itself, under a DirectDraw shim | the game's own console and pods | `firestorm/` |
+| **BattleTech: Ultimate** | Firestorm, enhanced | Firestorm with MechWarrior 4: Mercenaries arenas ported in from your own discs, a Direct3D 11 renderer and HD textures | as Firestorm | `firestorm/` (the porting tools are not in this repository) |
+| **Red Planet 4** | Tesla pod, 2012 (`rpl4opt.exe` 4.11) | the game itself, with a `dinput8.dll` that stands in for the pod's controls board | the game's own network | `rp4/`, `firestorm/launcher/rp4.py` |
+
+Martian Football, the cockpit ROM's third mode, is in the firmware but has no
+content in the release ([docs/GAMES.md](docs/GAMES.md)).
+
+## What it does
+
+### The 1990s cockpit: BattleTech 3.0 and Red Planet
+
+`battlepod.exe` runs the cockpit's own image set - its 68020 under Musashi, the
+renderer, audio and Amiga boards stood in for - and starts a game the way the
+operator console did. `cockpit.exe` is the same emulator with windows:
+
+- **The main view, drawn from the pod's own display lists**: Mechs posed and
+  walking in their paint, Red Planet's racers and tracks, terrain at the
+  detail their distance picks, skies, day, dusk and night, searchlights,
+  explosions, the drop bay and the race intro. Every model is decoded from the
+  release's resource archive by running it, and checked against the bounding
+  box it states for itself.
+- **Sound** from the release's own samples (`src/sound.h`).
+- **The panel**: the Remote I/O lamps, displays and bar graphs, and a strip
+  under the view with the throttle, the weapons and their trigger groups, the
+  message line and a radar.
+- **The secondary display**, which on the pod was an Amiga: a radar window
+  with SECTOR, MAP, DAMAGE (every hit location of your Mech and the armour it
+  has left, read from the pod's own state) and CONTACTS pages, chosen by the
+  pod's own buttons. The firmware's messages to the Amiga are taken off its
+  ring as the Amiga took them.
+- **Controls**: keyboard, gamepads and USB controllers as throttle, stick,
+  pedals, triggers, torso and view.
+- **A centre in one program**: `tools/hub.py` is the operator console and the
+  network - several pods at once, on one PC or many, each a whole emulated
+  cockpit - with CPU pilots (BattleTech) and CPU racers (Red Planet), the
+  result of a match or a race over every cockpit's view, respawns, an
+  adjustable damage level, and an operator's view from above.
+- **Headless**: `--headless --record out.mp4` records the pod's own frames
+  without a window; `--share-view` hands them to a spectator screen.
+
+### Firestorm and BattleTech: Ultimate
+
+`firestorm/` - [firestorm/README.md](firestorm/README.md) - runs `MW4.exe` on a
+Windows PC without changing a game file: `ddraw.dll` stands in for the pod's
+three graphics cards and `fsrun.exe` starts the game with it loaded.
+
+- The main view, five MFDs and the radar, each windowed or on a screen of its
+  own, at widescreen resolutions; a whole centre - operator console, pods -
+  on one PC or several.
+- **Direct3D 11** for Ultimate's main view: multisampling, shadows from the
+  sun and from lights, bloom, ambient occlusion, HD textures, grass and water,
+  an HD radar ([firestorm/docs/D3D11.md](firestorm/docs/D3D11.md)).
+- **A new match console** that drives the game's own hidden console through
+  its memory rather than its screen: pilots from the roster, maps and modes,
+  bots in one click ([firestorm/docs/CONSOLE.md](firestorm/docs/CONSOLE.md)).
+- The MFDs streamed to real MFD boards; the plasma sign; battle reports.
+
+### The launcher
+
+`firestorm/launcher` is one program for every game on one PC: start
+Firestorm, Ultimate, BattleTech 3.0, Red Planet or Red Planet 4, set the
+displays and the controls, run a test match, and see what is wrong before a
+game starts. Around the games:
+
+- **Pilots and careers**: profiles with a PIN, ranks, kill and death records,
+  leaderboards, battle reports ([firestorm/docs/CAREERS.md](firestorm/docs/CAREERS.md)).
+- **The Mech Bay**: each pilot's garage of five, painted 3D models of their
+  Mechs and racers, and a phone page, served over the PC's own hotspot if
+  wanted.
+- **Cockpit hardware**: find, flash and number the MFD boards; drive the
+  plasma sign; map any controller.
+
+### Cockpit hardware
+
+`firestorm/firmware/`:
+
+| Board | What it is |
 |---|---|
-| Boots its own image set to the main game loop | yes |
-| Renderer, audio and Amiga boards | stubbed; the renderer's display lists are read and drawn in C |
-| Main view, from the pod's own frames | yes: Mechs posed and walking in their paint, buildings and terrain at the detail their distance picks, ground and shadows, the pod's sky |
-| Head-up display | the reticle and the drop bay - all the renderer is sent; the text readouts are not in its stream |
-| Explosions, day, dusk and night | yes: skies, ground colour and light from the environment, searchlights |
-| Panel: lamps, displays, bar graphs (Remote I/O) | yes, one window per device |
-| Keyboard, gamepad and USB controllers as throttle, stick, triggers, torso, view | yes |
-| A launcher: pick 'Mech, map, time of day, CPU pilots; window, controls; operator's view; careers | yes (`firestorm/launcher`, the BattleTech 3.0 pages) |
-| Several pods over UDP, CPU pilots, the operator's view | yes (`tools/hub.py`) |
-| Headless video, `--headless --record out.mp4` | yes |
-| The panel's state and a radar under the main view (`battletech.ini [view] strip`) | yes: message line, engine, throttle, weapons, Mechs within 500 m |
-| Secondary (Amiga) display | stood in for: a radar screen (sector, map, contacts) from the network's own messages; the Amiga board is not run |
-| Sound | no |
+| `esp32-mfd` | an MFD on an Elecrow CrowPanel 7": the game's MFD picture streamed over USB, with its keys and lamps |
+| `rp2040-plasma` | the pod's plasma sign, driven from an RP2040 |
+| `rp2040-controls` | the throttle, stick and pedals as USB game controllers |
 
-The cockpit boots from its own image set to `main game loop (SecCom 674 bytes).`
-with three boards stubbed, and **all four of its subsystem checks now pass**.
-A packet injected at the wire travels the firmware's own path - dispatch,
-router, identity filter, event queue, message table, handler - and moves real
-state in the cockpit's memory. It draws frames, and the display list decodes to
-a viewport, a camera and a transform built from a position sent over the wire.
-Ask it to, and it prints its own frame-rate, culling and queue statistics. And
-it turns out to carry a **162-opcode interpreter**: its missions are bytecode
-programs in its own ROM, and one of them runs. Along the way it parses its resource archive and
-prints the index — 418 resources whose format is now decoded, including 130 3D
-models with verified bounding volumes. The graphics processor
-has been identified and its command protocol decoded, and the firmware's own
-diagnostic monitor can be driven interactively over the modelled serial port —
-far enough to make the cockpit's lamps, bar graphs and alphanumeric displays
-emit real Remote I/O packets, checksums and all. See
-[DEVICES.md](docs/DEVICES.md) for the map, [RENDERING.md](docs/RENDERING.md) for what it
-would take to reproduce all four of a cockpit's surfaces,
-[GAMES.md](docs/GAMES.md) for the three game modes the ROM turns out to carry -
-BattleTech, Red Planet and Martian Football - and
-[ROADMAP.md](ROADMAP.md) for what's next,
-[docs/](docs/) for the whole technical record - including
-[what turned out to be wrong](docs/FALSE-TRAILS.md) and [what is still
-assumed or papered over](docs/UNRESOLVED.md) - and
-[ARCHITECTURE.md](docs/ARCHITECTURE.md) for the programs, how they fit
-together, and where they are going. What a BattleTech Center and its cockpits
-were is at the top of [DEVICES.md](docs/DEVICES.md#the-machine-at-a-glance).
+The protocols are in [docs/MFD_STREAMING_PROTOCOL.md](docs/MFD_STREAMING_PROTOCOL.md)
+and [docs/MODULE_PROTOCOL.md](docs/MODULE_PROTOCOL.md).
 
-It does not contain, and will never contain, any VWE code or data. You supply
-your own copy.
+### TeslaTech: a centre's kiosk
+
+`teslatech/` - [teslatech/README.md](teslatech/README.md),
+[docs/TESLATECH-DESIGN.md](docs/TESLATECH-DESIGN.md) - is what a real centre
+runs instead of a desktop: four pod PCs and a console PC.
+
+- The operator picks one of the five games, seats pilots from the roster,
+  and launches; each pod shows where it is on its screens and its plasma
+  sign, from idle to the final score.
+- A spectator screen on the console's second monitor: the lineup, live
+  standings, a map, and a pilot's own view.
+- A pilots server: sign-in from a phone, a garage per game, stats and
+  results, working offline and catching up later.
+- Thermal-printer receipts, updates from a USB stick, volume, power, and each
+  pod's health; Windows set up as a locked-down kiosk by
+  `install/setup-kiosk.ps1`.
+
+## Getting started
+
+| To | Start with |
+|---|---|
+| play BattleTech 3.0 or Red Planet on one PC | `Setup.cmd` / `./setup.sh`, then the launcher - [docs/EMULATOR.md](docs/EMULATOR.md) |
+| run Firestorm or Ultimate | [firestorm/README.md](firestorm/README.md) |
+| run Red Planet 4 | the launcher's Red Planet 4 page; the shim is `make -C rp4` |
+| set up a centre | [teslatech/README.md](teslatech/README.md) |
+| study the cockpit | [docs/EMULATOR.md](docs/EMULATOR.md), then [docs/DEVICES.md](docs/DEVICES.md) |
+
+Building needs MSYS2 on Windows: MINGW64 with SDL2 for the emulator (`make deps
+&& make && make cockpit`), MINGW32 for the Firestorm shim (`make -C firestorm`).
+The launcher and TeslaTech are Python 3; a packaged copy carries its own.
+
+## The record
+
+How each part was worked out is written down as it happened, wrong turns
+included:
+
+| Document | What it covers |
+|---|---|
+| [docs/EMULATOR.md](docs/EMULATOR.md) | the emulator step by step: building, booting a cockpit, its monitor, the research tools, every flag |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | the programs, how they fit together, where they are going |
+| [docs/DEVICES.md](docs/DEVICES.md) | the cockpit's hardware and firmware, measured: the memory map, the boards, the network protocol, the entity arena |
+| [docs/RENDERING.md](docs/RENDERING.md) | the renderer, the models, the images, the secondary display |
+| [docs/GAMES.md](docs/GAMES.md) | the game modes the ROM carries |
+| [docs/COCKPIT_INTERFACE.md](docs/COCKPIT_INTERFACE.md), [docs/HARDWARE_MAPPING.md](docs/HARDWARE_MAPPING.md) | what a cockpit's controls and displays are, and what drives them |
+| [docs/api.md](docs/api.md) | the emulator's network and Remote I/O ports |
+| [docs/FALSE-TRAILS.md](docs/FALSE-TRAILS.md), [docs/UNRESOLVED.md](docs/UNRESOLVED.md) | what turned out to be wrong, and what is still assumed |
+| [docs/SOURCES.md](docs/SOURCES.md) | every manual and patent checked, and what each does and does not say |
+| [CHANGELOG.md](CHANGELOG.md), [ROADMAP.md](ROADMAP.md) | what changed, what is next |
 
 ## Screenshots
 
 ![Walking toward the Loki on BadLands, drawn from the pod's own display list](docs/screenshots/cockpit-loki.png)
 
-*The main view on the netlab test VM: a MadCat walking up to the Loki on
-BadLands. Every polygon is placed by the pod's own display list, the Loki
-carries the arm its own record chooses and the shadow the pod sends, and the
-sky, the mountains and the reticle are the pod's own images.*
+*BattleTech 3.0's main view: a MadCat walking up to a Loki on BadLands, every
+polygon placed by the pod's own display list.*
 
 ![The operator's view: three CPU pilots fighting on BadLands](docs/screenshots/operator-view.png)
 
-*`tools/hub.py --bots 3 --arena --console`: three pods, each a whole emulated
-cockpit, flown by CPU pilots, seen from above.*
-
-## Getting Started
-
-### Quick start
-
-The easiest way in is the launcher in `firestorm/launcher` (its BattleTech 3.0
-pages, [firestorm/docs/BATTLETECH3.md](firestorm/docs/BATTLETECH3.md)): after
-`make && make cockpit`, `python firestorm/launcher/fslauncher.py --page bt3`
-(Setup leaves it as `Launcher.cmd`) and *Drop in*. The steps below set it up
-from scratch.
-
-
-1. Download the repository (the green *Code* button, *Download ZIP*) and
-   unzip it, or clone it.
-2. Get *VWE Release 13.1.8* from the Internet Archive:
-   <https://archive.org/details/vwe-release-13.1.8>, and extract it with
-   `unar` (or have the `.sit` to hand: setup extracts it if `unar` is there).
-3. Run **`Setup.cmd`** on Windows, or **`./setup.sh`** elsewhere.
-
-Setup checks the prerequisites below and asks before installing any that are
-missing (MSYS2 on Windows, through `winget`), asks where your release is,
-then runs exactly the commands in *Step by step*: `make deps`, `make`,
-`make cockpit`, `make test`. It ends with a launcher, `Play.cmd` (or
-`./play`), that starts a game. If it stops, it says what to do in one
-sentence and keeps the details in `setup.log`; run it again and it carries
-on. It never downloads or copies the VWE release: you point it at yours.
-
-### Step by step
-
-**Prerequisites**
-
-- A C compiler: GCC 9+ or Clang 10+. On Windows, MSYS2's MINGW64 shell
-  (`pacman -S mingw-w64-x86_64-gcc make`), not Git Bash, which has no
-  compiler.
-- GNU `make` 4+, `git`, and Python 3.8+ for `tools/` and `make deps`
-- SDL2 2.0.10+ and `pkg-config`, for the cockpit's windows (`make cockpit`,
-  `make view`, `make panel`); the emulator itself needs neither
-- [The Unarchiver CLI](https://theunarchiver.com/command-line) (`unar`), to
-  unpack the release - it is a StuffIt archive with Macintosh resource forks
-- Optional: `ffmpeg` on `PATH`, for `--record`
-
-The usual trip-ups: on Windows, `python` can be the Microsoft Store's alias,
-which opens the Store instead of running anything - inside MSYS2 install
-`mingw-w64-x86_64-python` (or turn the alias off under *App execution
-aliases*). Tools installed while a terminal is open are not on its `PATH`
-until you open a new one.
-
-**1. Get the release.** `battlepod` ships no game data. Download
-*VWE Release 13.1.8* from the Internet Archive:
-<https://archive.org/details/vwe-release-13.1.8>
-
-**2. Extract it.** Use a short destination path — the archive nests deeply
-enough to hit Windows' 260-character path limit.
-
-```
-unar -k visible -o /path/to/vwe "VWE Release 13.1.8.sit"
-```
-
-Both `.sit` files in that item contain the same 85 entries; one is a StuffIt 4.5
-re-stuff for compatibility. Either will do.
-
-**3. Build.**
-
-```
-git clone <this repo> battlepod && cd battlepod
-make deps      # clones Musashi into third_party/
-make
-make cockpit   # the emulator with its windows; needs SDL2
-make test      # -> selftest OK (cpu runs, unmapped writes logged, pc tracked)
-```
-
-**4. Boot a cockpit.**
-
-```
-GF="/path/to/vwe/.../VWE Release 13.1.8/VWE Center Kit/Mac Files/2.5-3.0 Related Files/VWE Release 13.1.8/BattleTech 13.1.8/Console Files/Game Files"
-
-./build/battlepod.exe "$GF/Full_Load_3_0" \
-    --duart 11000 --rstub 3FF00000 --astub --set 40000100=1234567
-```
-
-Expected output, in the `console output` block:
-
-```
-BTS2--Up
-...
-TI Reset Sent
-TI Reset Complete
-Allocating 2000 RAM for resource map
-Allocate handle 1, addr 10000000, error 0
-Building resource map
-
-Res Type 1 header found
-11 12 13 14 15 16 17 18 19 22 24 27 30 31 32 ...
-...
-Giving load resource map command, size 1268
-Load Resource Map, error 0
-Freeing resource map RAM
-Free, error 0
-
- main game loop (SecCom 674 bytes).
-```
-
-That text is the cockpit's own firmware narrating itself over its serial
-console. Every line of it comes out of the pod, not out of this tool.
-
-**5. Talk to it.** `ROM3_0` carries a complete diagnostic monitor, reached once
-the game initialisation returns. Patch an `RTS` over that call to land in it
-directly, and type at it:
-
-```
-./build/battlepod.exe "$GF/Full_Load_3_0"     --duart 11000 --set 2138A64=4E754E75 --duart-in 's
-3
-'
-```
-
-```
-BattleTech 2 Test Program
-
-a - Zero Real Time Clock
-...
-s - Test remote I/O devices
-y - START TEST GAME (starts Secondary, TI and 68020 in tandem
-z - Quit
-
-s   s  ok!
-1 - Display command
-2 - Bar Graph command
-3 - Lamp command
-3Lamp number in hex (00 - 3b, 50 - 53 and 60)
-```
-
-The valid ranges in those prompts are the cockpit's device map, given up by the
-firmware itself. Answer them and the packet reaches the wire:
-
-```
-remote i/o: 8 bytes sent on duart channel A
-  0000  01 00 03 03 D3 05 01 D9
-```
-
-`01` start, node `00`, length `03`, header checksum `03`, then the payload
-`D3 05 01` — lamp 5 at brightness 1 — and its checksum `D9`. The frames are
-decoded back into cockpit panel state:
-
-```
-remote i/o: 1 frames decoded
-  lamp 05 brightness 01
-```
-
-which is what a panel renderer consumes. See [RENDERING.md](docs/RENDERING.md).
-
-**6. Play it.**
-
-```
-VWE_GAME_FILES="$GF" tools/play.sh
-```
-
-The lamps, displays, bar graphs and main view open as four windows. Your Mech
-drops in, and after a few seconds the main view shows BadLands with a Loki
-150 metres ahead. W/S throttle, A/D stick, space fires, T targets, Esc quits;
-or a gamepad - left stick throttle and steering, right trigger fires, A
-targets. The panel windows light up as the game plays.
-
-## Usage
-
-Run with no arguments for the full option list. The ones that matter:
-
-| flag | what it does |
-|---|---|
-| `--duart BASE` | model the MC68681 DUART at `BASE`; channel B is the console, captured and fed |
-| `--duart-in TEXT` | type `TEXT` at the console receiver (`\r`, `\n` work) |
-| `--rstub ADDR` | stub the TMS340 renderer: comm block at `ADDR`, acknowledge every command, log the queue, serve allocations |
-| `--poke ADDR=HEX` | unmapped reads at `ADDR` return `HEX` |
-| `--set ADDR=HEX` | write a longword into RAM after loading, for answers a device would have left there |
-| `--tick ADDR` | unmapped long reads at `ADDR` return a rising counter — walks past a poll-until-it-changes handshake |
-| `--clock ADDR[:N]` | free-running counter at `ADDR`, one tick per `N` instructions — the firmware's timebase, which its boot monitor maintained |
-| `--vbr ADDR` | vector base register (default `02000000`, where the pod's monitor left it) |
-| `--irq-level N` | interrupt level the DUART asserts |
-| `--monitor [ADDR]` | install a stub boot-monitor service table (default `02000400`) and report which slots get called |
-| `--packet HEX` | hand the firmware one received packet (body bytes, first is the opcode) |
-| `--ram BASE:LEN` | declare a RAM region (hex); repeatable |
-| `--trace N` | disassemble the first `N` instructions, marking unmapped accesses inline |
-| `--dis ADDR[:N]` | disassemble `N` instructions at `ADDR` and exit |
-| `--watch BASE:LEN` | also log accesses inside a mapped region, so a loaded resource shows which offsets get read and from where |
-| `--csv FILE` | write the full unmapped-access table |
-| `--cpu TYPE` | `68020` / `68030` / `68040` |
-| `--realtime` | pace the pod's clock to the wall, as a real pod ran |
-| `--headless` | open no windows (`cockpit.exe`); for RDP and CI |
-| `--record FILE` | the pod's own frames as video, 25 a second of its clock, through `ffmpeg`; a `%d` becomes the pod's node |
-| `--mech-dump FILE` | every Mech record of every display list, one line each, for finding what moves; `%d` as for `--record` |
-
-Everything outside declared RAM is logged: address, width, read and write
-counts, the PC that first touched it, and the last value written. That log is
-how the device map in [DEVICES.md](docs/DEVICES.md) was built.
-
-**Disassemble the TMS340 renderer:**
-
-```
-python tools/tms340dis.py "$GF/Cockpit Software/R.BIN3_0" --skip 8 --base 0xFE000000
-python tools/tms340dis.py "$GF/Cockpit Software/R.BIN3_0" --skip 8 --base 0xFE000000     --count 20000 --validate
-```
-
-98% of the code segment is recognised, and 963 of 971 call and branch targets
-land inside the image, which is the check that it is in sync rather than
-confidently wrong. `--segments` shows the scatter-load layout; `--code`
-disassembles only the segment that holds code.
-
-**Walk the resource archive:**
-
-```
-python tools/resmap.py "$GF/Cockpit Software/battletech_ti_res"
-python tools/resmap.py "$GF/Cockpit Software/battletech_ti_res" --dump 11
-```
-
-**Read a 3D model.** A type 1 resource is not a mesh, it is a threaded program
-of 45 opcodes; `model.py` runs it and collects the vertices, polygons and
-materials it draws:
-
-```
-python tools/model.py "$GF/Cockpit Software/battletech_ti_res" --stats
-python tools/model.py "$GF/Cockpit Software/battletech_ti_res" --id 24
-python tools/model.py "$GF/Cockpit Software/battletech_ti_res" --id 24 --obj out/m24.obj
-```
-
-`--stats` runs all 130 and reports the checks the data itself provides — every
-model carries a bounding box its vertices have to reproduce, which is what
-makes a wrong decode fail loudly instead of quietly.
-
-**Read the roster.** The cockpit ROM carries 38 vehicle records — the skeleton
-each one is drawn on, its 21 hit locations with armour and sub-part ids, and
-its twelve weapon bays — plus a table of 20 weapons:
-
-```
-python tools/vehicles.py "$GF/Cockpit Software/ROM3_0"
-python tools/vehicles.py "$GF/Cockpit Software/ROM3_0" --id 8
-python tools/vehicles.py "$GF/Cockpit Software/ROM3_0" --weapons
-python tools/vehicles.py "$GF/Cockpit Software/ROM3_0" --check
-```
-
-`--check` decodes the three loadouts that a spreadsheet in the release also
-writes out in English, and compares them weapon for weapon.
-
-**Draw a whole map.** The release's scenario files place models by id, and the
-grammar came from the operator console that parses them:
-
-```
-./build/battlepod.exe "$GF/Full_Load_3_0" --scene "$GF/Scenarios/BadLands-16" --scene-out out/map.rgb
-./build/view.exe out/map.rgb
-```
-
-**Draw what the pod itself put on screen.** `--frame-out` takes the camera and
-the placed models out of the last display list the firmware posted and draws
-them. This one gives the pod a visibility range (`0xE5` `+0x44`/`+0x48`),
-creates a Mech from vehicle record `+0x08` (0 is the MadCat Prime), and stands
-the viewer 40 units off facing it:
-
-```
-E5="E5 $(printf '00 %.0s' $(seq 59))00 09 27 C0 00 00 00 00 00 00 01 F4 00 00 01 F4 $(printf '00 %.0s' $(seq 20))"
-F8="F8 00 00 00 00 01 00 00 00 00 $(printf '00 %.0s' $(seq 86))"
-./build/battlepod.exe "$GF/Full_Load_3_0" --duart 11000 --rstub 3FF00000 --rirq --astub \
-    --monitor --clock 2000808 --set 40000100=1234567 \
-    --set-at 02122154 21F99AE=00000001 --set-at 02122154 21F99D2=45FA0000 \
-    --set-at 02122154 21F99D6=45F8C000 --set-at 02122154 21F9AC4=41F00000 \
-    --set-at 02122154 21F9AA4=43340000 \
-    --packet "$E5" --packet "$F8" --frame-out out/podframe.rgb --steps 250000000
-./build/view.exe out/podframe.rgb
-```
-
-**Play it.** `make cockpit`, then:
-
-```
-tools/play.sh                      # BadLands-16, MadCat Prime
-tools/play.sh Nazca-24 12          # another map, a Thor Prime
-```
-
-starts a game the way the operator console does - range, vehicles, map,
-`PLAYER_LINK` - and opens the cockpit with the main view drawn from the pod's
-own frames, its clock paced to the wall. W/S throttle, A/D stick, space fires,
-T selects a target, L the searchlight, Esc quits. Your Mech drops in first and
-ignores the controls until it lands. A Loki stands 150 metres ahead.
-
-**Fly it with a gamepad.** Any controller SDL knows: the left stick's Y
-moves the throttle lever (push to open, pull to close), either stick's X
-steers, the right trigger fires, A selects a target, Y the searchlight, and
-the D-pad opens and closes the throttle all the way.
-
-**Hand the panel to other hardware.** `PLAY_ARGS="--rio-port 127.0.0.1:5180"`
-streams the Remote I/O link - every lamp, display and bar graph the game
-drives - over UDP, and takes button and analog reports back
-([docs/api.md](docs/api.md), *The cockpit's port*). `tools/riobridge.py`
-prints the stream and sends what you type: `tap 04` selects the map display.
-
-**A cockpit MFD, in software.** `Cockpit.cmd` (or `tools/cockpit.sh`)
-starts `tools/bridge.py` and `tools/vmfd.py` beside the game, joined by
-`--rio-port`: an eight-key MFD window whose keys light as the game lights them and whose
-screen carries the message line, engine status and a weapon. It is the
-first hardware milestone with the hardware simulated - the same protocol a
-real RP2040 module will speak ([docs/MODULE_PROTOCOL.md](docs/MODULE_PROTOCOL.md)).
-The same bridge flies Firestorm under firestorm-shim:
-`python tools/bridge.py --game firestorm`, and `vmfd.py --uid vmfd-1` to
-`vmfd-5` for its five MFDs.
-
-**Record it, without a window.** `--record` draws the pod's frames as
-`--frame-out` does and pipes them to `ffmpeg`, timed by the pod's own clock,
-so it works over RDP, on a test VM or in CI:
-
-```
-PLAY_PKT=out/play.pkt BIN=none tools/play.sh        # the start-of-game packets
-./build/cockpit.exe "$GF/Full_Load_3_0" --duart 11000 --rstub 3FF00000 --rirq --astub \
-    --monitor --clock 2000808 --set 40000100=1234567 --packet-file out/play.pkt \
-    --live-pod --steps 400000000 --headless --record out/game.mp4
-```
-
-`battlepod.exe` takes `--record` too (with `--realtime`, or the pod's clock
-runs about forty times fast).
-
-**Run a centre.** `tools/hub.py` runs several pods at once - each a whole
-emulated cockpit in its own process - joined over UDP, starts the game on all
-of them as the operator console did, and flies the bots with CPU pilots that
-use the panel controls like anyone else:
-
-```
-python tools/hub.py --bots 3 --arena --console          # watch three bots fight
-python tools/hub.py --human --bots 2 --arena --console  # you, two bots, and the operator's view
-```
-
-`--console` is the operator's view from above (Z follows the fighting).
-Pods' own output goes to `build/pod<N>.log`.
-
-**Start a game from a scenario.** `tools/mapsend.py` turns a scenario file
-into the `0xE4` packets the console sends for a map, and `--packet-file`
-feeds them. Add a vehicle and a `PLAYER_LINK` and the pod flies it with
-nothing patched; see scenario 4N in `tools/conformance.sh` for the full
-sequence.
-
-```
-python tools/mapsend.py "$GF/Scenarios/BadLands-16" > out/badlands.pkt
-```
-
-**Run the whole cockpit.** `make cockpit` builds the emulator with its windows
-- lamps, displays, bar graphs and the main view - in one process, drawing its
-own geometry in C as the firmware runs:
-
-```
-./build/cockpit.exe "$GF/Full_Load_3_0" --duart 11000 --live --mesh 463
-```
-
-**Watch the main view.** `make view` draws the pod's 480x360 in a window:
-
-```
-python tools/render.py "$GF/Cockpit Software/battletech_ti_res" --mech 452 --raw out/madcat.rgb --spin 60
-./build/view.exe out/madcat.rgb --fps 24
-```
-
-**See the cockpit panel.** `make panel` needs SDL2; nothing else here does.
-It draws a Remote I/O capture - lamps, displays and bar graphs - in three
-windows you can drag anywhere, and left/right scrub the stream a frame at a
-time:
-
-```
-./build/battlepod.exe "$GF/Full_Load_3_0" --duart 11000     --set 2138A64=4E754E75 --duart-in 's
-3
-05
-01
-' --rio-dump out/one.rio
-./build/panel.exe out/one.rio
-```
-
-**Stand a mech up.** The skeletons carry a rest pose and the parts hang on it:
-
-```
-python tools/render.py "$GF/Cockpit Software/battletech_ti_res" --mech 452 --out out/madcat.png
-python tools/render.py "$GF/Cockpit Software/battletech_ti_res" --mechs
-python tools/model.py "$GF/Cockpit Software/battletech_ti_res" --nodes
-python tools/model.py "$GF/Cockpit Software/battletech_ti_res" --zones "$GF/Cockpit Software/ROM3_0"
-```
-
-**Draw one:**
-
-```
-python tools/render.py "$GF/Cockpit Software/battletech_ti_res" --id 30 --out out/mesa.png
-```
-
-Z-buffered flat-shaded triangles at the pod's own 480x360, written as a PNG
-with nothing but the standard library. Model 30 comes out as one of the terrain
-mesas that stand behind the mechs in the period footage. See
-[RENDERING.md](docs/RENDERING.md) for what the pod looked like and why flat shading
-is the right target.
-
-**Extract Macintosh resources** (the operator console's code lives in them):
-
-```
-python tools/macres.py "$GF/../Console 1.5.12.a01.rsrc" CODE
-python tools/macres.py "$GF/../Console 1.5.12.a01.rsrc" CODE 1 out/code1.bin
-```
-
-**Recover the network protocol from an operator console log:**
-
-```
-python tools/logproto.py "$GF/../Console Log"            # message vocabulary
-python tools/opscon.py "$GF/../../Console 1.5.12.a01.rsrc"   # and from the sender
-python tools/opscon.py "$GF/../../Console 1.5.12.a01.rsrc" --formats
-python tools/logproto.py "$GF/../Console Log" --sequence # one game start, in order
-```
-
-The console logged every message it exchanged with the pods by name. A
-surviving log is a protocol specification written by the software itself.
-
-**Find the code behind any console message:**
-
-```
-python tools/xref.py "$GF/Cockpit Software/ROM3_0" 020FFFE4 "TI Reset Complete"
-#   TI Reset Complete    file 04CC59  addr 0214CC3D
-#       0214CB04  pea (d16,PC)
-./build/battlepod.exe "$GF/Full_Load_3_0" --dis 214CB04:20
-```
-
-The firmware is unusually talkative, so this is the fastest route into any
-driver in it.
-
-**Conformance:**
-
-```
-make conformance VWE_GAME_FILES="$GF"
-```
-
-Replays the boot and checks it still reaches every milestone it reached before,
-reporting a pass count (currently 292/292). Skips with a clear message if no
-release is present, since the corpus cannot be redistributed.
-
-### A note on the CPU profile
-
-The board is a 68020 with a 68881 FPU. Musashi only enables its FPU on the
-68040 profile, so that is the default here and the tool says so on every run.
-`--cpu 68020` is available and will take an F-line exception the moment the
-firmware uses floating point.
-
-## Building from source
-
-```
-make deps      # fetch Musashi
-make           # build/battlepod.exe
-make test      # self-check
-make clean
-```
-
-`make cockpit`, `make view` and `make panel` add SDL2. A cross build names
-its compiler, the build machine's compiler (for Musashi's table generator)
-and its pkg-config: `make CC=x86_64-w64-mingw32-gcc HOSTCC=gcc
-PKG_CONFIG=...`; `PYTHON=python3` where `python` is missing.
-
-Day to day, builds and test runs go to
-[netlab](https://github.com/sp00nznet/recomp-netlab) rather than a
-workstation: its mingw builder cross-builds every exe in seconds, and its
-Windows test VM runs the cockpit, plays a game and screenshots it. See
-[docs/netlab.md](docs/netlab.md) for the recipe and what it took.
-
-No dependencies beyond a C compiler and Musashi, which is MIT-licensed and
-fetched rather than vendored.
+*`tools/hub.py --bots 3 --arena --console`: three emulated cockpits flown by
+CPU pilots, seen from above.*
 
 ## Prior art
 
 [WarlockD/Battletech-VME-3.0-Decompile](https://github.com/WarlockD/Battletech-VME-3.0-Decompile)
-(June 2024) is the only other public work on this hardware. Despite the name it
-contains no decompilation — it is a research dossier: the release itself,
-board photographs, and the datasheets for the parts its author identified,
-with notes inviting someone to take a serious crack at it.
-
-Those notes are worth reading before this one. They independently reach the
-same load map, and the uncertainty they leave open about the renderer
-("TMS34010, maybe an 020, not sure yet") is now settled — it is an 020. They
-also name two parts this project had not yet
-identified: the sound board's **Analog Devices ADSP-21020** DSP — which is why
-`btAudio.dld` is a `.dld`, the Analog Devices downloadable-executable extension
-— and the **SMC COM90C66** ARCNET controller. The System 3.0 manual confirms
-the sound board carries "several Analog Devices ADSP's" with sample memory in
-DRAM.
-
-Nothing is copied from that repository into this one. It is GPL-3.0 and it
-distributes the VWE material directly; this project is MIT and distributes
-none. Part numbers are facts, and are credited above.
+(June 2024) is the only other public work on the cockpit hardware: a research
+dossier of the release, board photographs and datasheets, which independently
+reaches the same load map and names two parts this project had not
+identified - the sound board's Analog Devices ADSP-21020 DSP and the SMC
+COM90C66 ARCNET controller. Nothing is copied from it; part numbers are facts,
+and are credited here.
 
 ## Provenance
 
-The software this tool reads was published by the Battletech Pod Preservation
-Project at <https://archive.org/details/vwe-release-13.1.8>, with a stated hope
-that someone would build exactly this. Copyright in it belongs to Virtual World
-Entertainment LLC, which is still operating; BattleTech and MechWarrior are
-trademarks of The Topps Company and Microsoft, licensed to VWE. This project is
-not affiliated with any of them.
+The cockpit software this reads was published by the Battletech Pod
+Preservation Project at <https://archive.org/details/vwe-release-13.1.8>.
+Copyright in it, and in Firestorm and Red Planet 4, belongs to Virtual World
+Entertainment LLC; BattleTech and MechWarrior are trademarks of The Topps
+Company and Microsoft, licensed to VWE. This project is not affiliated with
+any of them.
 
-No VWE material is in this repository — no images, no resources, no extracted
-assets, no disassembly of theirs. The tool ships; the data does not. You supply
-your own copy of the release, and everything the tool generates lands in
-`out/`, which is gitignored.
+No VWE or Microsoft material is in this repository - no images, resources,
+extracted assets or disassembly of theirs. The tools ship; the data does not.
+You supply your own copies, and what the tools make from them stays on your
+PC.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md): evidence for every claim, no VWE material in
-any form, and code that is yours or MIT-compatible.
+See [CONTRIBUTING.md](CONTRIBUTING.md): evidence for every claim, no VWE material
+in any form, and code that is yours or MIT-compatible.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Applies to this tool only.
+MIT - see [LICENSE](LICENSE). Applies to this project's own code only.
