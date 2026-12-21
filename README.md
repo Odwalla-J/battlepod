@@ -144,8 +144,9 @@ windows.
   your 'Mech, read from the pod's own state) and CONTACTS, chosen by the
   pod's own buttons.
 - **`tools/hub.py`, a centre in one program** - several pods on one PC or
-  many; CPU pilots that hold a target, break off when badly hurt and manage
-  their heat; CPU racers; results over every cockpit, respawns, an adjustable
+  many; CPU pilots at three skill levels that hold a target, circle it and
+  plant to fire, lead their shots, break off when badly hurt and manage their
+  heat; CPU racers; results over every cockpit, respawns, an adjustable
   damage level, the game's own heat as an option - its shutdowns stopped with
   the override code on the keypad - and an operator's view from above.
 - **Headless**: `--headless --record out.mp4`, and `--share-view` for a
