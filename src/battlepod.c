@@ -3434,8 +3434,12 @@ static void heat_tick(void)
 		int16_t t10;
 		memcpy(&twist, &tf, 4);
 		t10 = (int16_t)(twist > 3000.0f ? 30000 : twist < -3000.0f ? -30000 : (int)(twist * 10.0f));
-		uint8_t t[9] = { 'T', (uint8_t)g_netnode, (uint8_t)(heat >> 8), (uint8_t)heat, (uint8_t)(v != 0),
-				 (uint8_t)((uint16_t)p10 >> 8), (uint8_t)p10, (uint8_t)((uint16_t)t10 >> 8), (uint8_t)t10 };
+		/* (and what is under its crosshair: the target record's entity,
+		 * +0x67C - pick_answer's work - 0 for nothing) */
+		uint32_t xe = m68k_read_memory_32(mech + 0x67C);
+		uint8_t t[11] = { 'T', (uint8_t)g_netnode, (uint8_t)(heat >> 8), (uint8_t)heat, (uint8_t)(v != 0),
+				  (uint8_t)((uint16_t)p10 >> 8), (uint8_t)p10, (uint8_t)((uint16_t)t10 >> 8), (uint8_t)t10,
+				  (uint8_t)(xe > 0xFFFF ? 0 : xe >> 8), (uint8_t)(xe > 0xFFFF ? 0 : xe) };
 		told = g_clock_val;
 		net_send(t, sizeof t);
 	}
@@ -4197,6 +4201,122 @@ static uint32_t dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
 }
 
 
+/* The crosshair: what is under it. A list's camera record carries pick
+ * queries (screen X, Y), and the pod's TI answered each as it drew - the
+ * entity drawn at that pixel (0: none), the $480 tag of the polygon there,
+ * and where that was in the list's space (DEVICES.md, pick queries). After
+ * the frame 0x0213A41A reads query 0 into the pilot's target record (+0x67C
+ * on a Mech): the entity, the part, the range, the point. Everything that
+ * fires reads that record - a laser damages its entity, a missile homes on
+ * it (0x0215A9B4, 0x02137888) - so a pod whose picks go unanswered has no
+ * target ever: its lasers hit nothing and its missiles fly blind.
+ *
+ * The TI's answer was a pixel of the drawn frame; this one is a ray, so a
+ * pod that draws nothing (the CPU pilots') answers too: from the camera
+ * through the pixel (as 0x0213A41A turns it back: (x - 240, 180 - y, focal)
+ * through the camera's rows) to the nearest Mech or racer in the list,
+ * each taken as an upright cylinder at its origin. The part is the hit
+ * location where the ray meets it - foot, leg, hips, an arm, a torso
+ * front or rear - tagged as the models tag their polygons (1-21,
+ * RENDERING.md). BATTLEPOD_PICK=0: unanswered, as before. */
+static uint32_t g_pick_ti, g_pick_at, g_pick_n;
+
+static int pick_on(void)
+{
+	static int on = -1;
+	if (on < 0) { const char *e = getenv("BATTLEPOD_PICK"); on = !(e && *e == '0'); }
+	return on;
+}
+
+static void pick_answer(void)
+{
+	int on = pick_on();
+	uint32_t k;
+	const float *c = g_frame_cur.cam;
+	float f = g_frame_cur.focal;
+	int rp = g_frame_cur.other_title;
+	/* Upright cylinders. The list's up is -y: a Mech's origin is at its
+	 * hips, some 7 m over the ground (y 0), its head some 7 above that;
+	 * a racer is small (its collision box 2.8 x 6.4 x 2.4).
+	 * BATTLEPOD_PICK_DIMS=radius,top,bottom (from the origin, -y up). */
+	float rad = rp ? 2.2f : 4.5f, top = rp ? -1.5f : -6.8f, bot = rp ? 1.0f : 7.2f;
+
+	{
+		const char *e = getenv("BATTLEPOD_PICK_DIMS");
+		if (e) sscanf(e, "%f,%f,%f", &rad, &top, &bot);
+	}
+	if (!on || !g_pick_n || !g_frame_cur.have_cam || !(f > 1.0f)) return;
+	for (k = 0; k < g_pick_n; k++) {
+		uint32_t q = g_pick_at + k * 7, best_e = 0, part = 0;
+		float sx = (float)(int32_t)dl_word(g_pick_ti, q) - 240.0f;
+		float sy = 180.0f - (float)(int32_t)dl_word(g_pick_ti, q + 1);
+		float d[3], best = 1e30f, hit[3] = { 0, 0, 0 };
+		int i, j, bi = -1;
+
+		for (j = 0; j < 3; j++) d[j] = c[j] * sx / f + c[3 + j] * sy / f + c[6 + j];
+		for (i = 0; i < g_frame_cur.n; i++) {
+			const float *o = g_frame_cur.obj[i].at;
+			float px = c[9] - o[0], py = c[10] - o[1], pz = c[11] - o[2];
+			float a = d[0] * d[0] + d[2] * d[2], b = 2 * (px * d[0] + pz * d[2]);
+			float cc = px * px + pz * pz - rad * rad, disc, t0, t1, ty0, ty1, t;
+
+			/* Mechs and racers only: they are the low entities (a pod's
+			 * node; the pool above holds shots, wrecks and smoke, 900 and
+			 * up - a pilot's own shots leaving would be "hit") */
+			if (g_frame_cur.obj[i].ground || !g_frame_cur.obj[i].entity || g_frame_cur.obj[i].entity >= 100) continue;
+			if (px * px + pz * pz < 36.0f) continue;		/* (the pilot's own) */
+			if (a < 1e-9f) continue;
+			disc = b * b - 4 * a * cc;
+			if (disc < 0) continue;
+			t0 = (-b - sqrtf(disc)) / (2 * a); t1 = (-b + sqrtf(disc)) / (2 * a);
+			if (fabsf(d[1]) < 1e-9f) {
+				if (py < top || py > bot) continue;
+				ty0 = -1e30f; ty1 = 1e30f;
+			} else {
+				ty0 = (top - py) / d[1]; ty1 = (bot - py) / d[1];
+				if (ty0 > ty1) { float s2 = ty0; ty0 = ty1; ty1 = s2; }
+			}
+			if (ty0 > t0) t0 = ty0;
+			if (ty1 < t1) t1 = ty1;
+			if (t0 > t1 || t1 <= 0) continue;
+			t = t0 > 0 ? t0 : t1;
+			if (t < best) { best = t; bi = i; }
+		}
+		if (bi >= 0) {
+			const float *o = g_frame_cur.obj[bi].at, *r = g_frame_cur.obj[bi].rot;
+			float lx, ly, lz, side, front, hf;
+			for (j = 0; j < 3; j++) hit[j] = c[9 + j] + d[j] * best;
+			lx = hit[0] - o[0]; ly = hit[1] - o[1]; lz = hit[2] - o[2];
+			hf = (bot - ly) / (bot - top);		/* 0 at the feet, 1 at the head */
+			/* its own across and ahead: the first and third rows of its
+			 * rotation, as the list carries the camera's */
+			side = (lx * r[0] + ly * r[1] + lz * r[2]) / rad;
+			front = lx * r[6] + ly * r[7] + lz * r[8];
+			best_e = g_frame_cur.obj[bi].entity;
+			if (rp) part = 1;
+			else if (hf < 0.12f) part = side < 0 ? 1 : 2;			/* feet */
+			else if (hf < 0.32f) part = side < 0 ? 3 : 4;			/* lower legs */
+			else if (hf < 0.50f) part = side < 0 ? 5 : 6;			/* upper legs */
+			else if (hf < 0.58f) part = 7;					/* hips */
+			else if (side < -0.6f) part = 8;				/* left arm */
+			else if (side > 0.6f) part = 9;					/* right arm */
+			else if (front >= 0)
+				part = side < -0.2f ? 12 : side > 0.2f ? 14 : hf < 0.7f ? 15 : 13;
+			else
+				part = side < -0.2f ? 20 : side > 0.2f ? 21 : hf < 0.7f ? 19 : 16;
+		}
+		m68k_write_memory_32(g_pick_ti + TI_TO_68K + (q + 2) * 4, best_e);
+		m68k_write_memory_32(g_pick_ti + TI_TO_68K + (q + 3) * 4, part);
+		for (j = 0; j < 3; j++) {
+			uint32_t v;
+			memcpy(&v, &hit[j], 4);
+			m68k_write_memory_32(g_pick_ti + TI_TO_68K + (q + 4 + j) * 4, best_e ? v : 0);
+		}
+		if (getenv("BATTLEPOD_PICKLOG") && best_e)		/* (each hit, to stdout) */
+			printf("pick (%d,%d): entity %u part %u at %.1f m\n", (int)sx + 240, 180 - (int)sy, best_e, part, best), fflush(stdout);
+	}
+}
+
 static void rstub_dlist(uint32_t ti_byte_addr)
 {
 	/* Two longwords of header - the count and one more - then the records
@@ -4226,6 +4346,7 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 	if (g_frame_keep) g_frame_last = g_frame_cur;
 	g_frame_keep = 0;
 	memset(&g_frame_cur, 0, sizeof g_frame_cur);
+	g_pick_n = 0;
 	memcpy(g_frame_cur.fill, g_fill, 3);
 	g_frame_cur.clock = g_clock_val;
 	g_frame_cur.seq = ++g_frames_walked;
@@ -4332,6 +4453,11 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 			 *
 			 * The item stream lives in a type 7 record instead,
 			 * named by +0x58. */
+			g_pick_ti = ti_byte_addr;
+			g_pick_at = at + 35;
+			g_pick_n = dl_word(ti_byte_addr, at + 34);
+			if (g_pick_n > 32) g_pick_n = 32;
+			while (g_pick_n && g_pick_at + g_pick_n * 7 > at + len) g_pick_n--;
 			for (r = 0; r < (int)dl_word(ti_byte_addr, at + 34) && r < 32; r++) {
 				uint32_t q = at + 35 + r * 7;
 				if (q + 6 >= at + len)
@@ -4442,10 +4568,12 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 		}
 		if (len == 0 || len > count + 1 - at) {
 			rslog("    record length %u does not fit; stopping\n", len);
+			pick_answer();
 			return;
 		}
 		at += len;
 	}
+	pick_answer();
 }
 
 /* --frame-out: the last list that placed a model (or --frame-at's), drawn
@@ -4709,8 +4837,10 @@ static void rstub_post(void)
 	if (g_rscmd <= 400) rslog("\n");
 	/* Past the logged window the list is still walked when a frame is
 	 * wanted, silently, so --frame-out sees the latest one rather than
-	 * the four-hundredth. */
-	if (w[0] == RS_OP_RENDER && n >= 2 && (g_rscmd <= 400 || g_frameout || g_capture)) {
+	 * the four-hundredth - and always while its pick queries are being
+	 * answered (pick_answer): a pod that draws nothing, the CPU pilots',
+	 * would otherwise never have a target after its drop. */
+	if (w[0] == RS_OP_RENDER && n >= 2 && (g_rscmd <= 400 || g_frameout || g_capture || pick_on())) {
 		g_rsquiet = g_rscmd > 400;
 		rstub_dlist(w[1]);
 		g_rsquiet = 0;

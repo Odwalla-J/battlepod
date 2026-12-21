@@ -82,6 +82,12 @@ The main view is the pod's own. Under it, the **strip**: the message line, the
 throttle, each weapon with its charge bar and which trigger groups fire it,
 engine status, and a short-range radar.
 
+**Aim with the crosshair.** When it lies on a 'Mech the reticle animates and
+its range shows beside it; that 'Mech is your target. Lasers and the other
+direct-fire weapons hit only a target under the crosshair - where on it (a
+leg, an arm, the torso, front or rear) is where they land - and missiles home
+on it. Fired at nothing, shots fly straight and fall short.
+
 | Keyboard | Gamepad | |
 |---|---|---|
 | W / S, X | left stick up and down, D-pad | throttle up and down; X closes it |
@@ -132,7 +138,7 @@ destroyed, gone from sight for three seconds or far out of reach. They close
 to where every weapon reaches, and fire only when the target is within a
 'Mech's half width of their line of fire and they have stopped swinging round.
 They aim where the target will be - leading it by its speed - and tip the
-torso up or down to its height on sloping ground. They keep moving - circling
+torso up to put the crosshair on its torso. They keep moving - circling
 the target and planting to fire each volley. They walk round a building
 that keeps eating their shots, and break off - running and weaving for a few seconds - when they are
 badly hurt and under heavy fire.

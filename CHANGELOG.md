@@ -177,6 +177,29 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **BattleTech 3.0's crosshair never had a target, so lasers never hit.** The
+  pod learns what is under its crosshair from the renderer: each frame's
+  camera record carries pick queries (a screen point), and the TI board
+  answered each with the entity drawn there, the hit-location tag of its
+  polygon and the point (DEVICES.md). After the frame `0x0213A41A` files the
+  answer as the 'Mech's target record (`+0x67C`), and everything that fires
+  reads it (`0x0215A9B4`): a direct-fire weapon damages that target at that
+  location, a missile homes on it (`0x02137888`), and with no target a shot
+  flies straight under gravity. The emulator never answered, so every pod -
+  people's and the CPU pilots' - fought with no target ever: lasers did
+  nothing, missiles flew blind, and only splash reached anyone. Now
+  `battlepod.c` answers them (`pick_answer`): a ray from the camera through
+  the point to the nearest 'Mech or racer in the list, each an upright
+  cylinder, the hit location by where the ray meets it. Pods without a screen
+  now walk every list so their picks are answered too. The reticle animates on
+  a target and shows its range, as on the pod. Three CPU 'Mechs, three
+  minutes in the arena: damage 77 before, 111 after; with the CPU pilots now
+  tipping their torsos up to the target's (`HUB_BOT_AIMUP`, 10 m) 236, and
+  'Mechs destroyed where none were. `BATTLEPOD_PICK=0` turns it off,
+  `BATTLEPOD_PICKLOG=1` prints each hit. Each 3.0 pod's `'T'` report now
+  carries the entity under its crosshair; `HUB_BOT_XHAIR=1/2` lets the CPU
+  pilots fire on it (measured: no better than their own estimate, so off).
+
 - BattleTech 3.0 and Red Planet's cockpit would not start on a clean PC:
   `SDL3.dll` needs `libiconv-2.dll`, found here only on the compiler's PATH.
   It ships beside it now.

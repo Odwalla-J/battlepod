@@ -4696,6 +4696,21 @@ it found and paints a marker; `0xFE01A5D0` restores the pixel afterwards; and
 `0xFE019D50` copies the answers back into the list for the 68020 to read. It is
 how the cockpit knows what the pilot has under the crosshairs.
 
+**What reads the answer** (2026-12-21): `0x0213A41A`, run after each frame,
+copies query 0 - the crosshair - into the viewer's target record (`+0x67C` on
+a Mech, `+0x3B8` on a racer): with an entity (1-999), the entity, the part
+and the range from the camera's translation to the answered point; with none,
+no target and, looking down, a point on the ground along the crosshair. The
+fire routine `0x0215A9B4` reads that record: a direct-fire weapon calls
+`0x0215B15E` on the target with the part as the hit location, a projectile
+homes on it (`0x02138166`, the update `0x02137888` steering at the target and
+bursting within 40 m) or flies to the point. Unanswered - lw2 left 0 - a pod
+has no target ever. The emulator answers them (`pick_answer` in
+`battlepod.c`): a ray through the point, `(x - 240, 180 - y, focal)` through
+the camera's rows, to the nearest object of entity 1-99 (Mechs and racers;
+the pool above holds shots) taken as an upright cylinder - the list's up is
+-y, a Mech's origin at its hips.
+
 The geometry lives in the archive, not in the display list — see the model
 format in RENDERING.md.
 

@@ -443,6 +443,9 @@ class Hub:
                         pod.pitch = struct.unpack_from(">h", data, 5)[0] / 10.0
                     if len(data) >= 9:              # its twist, degrees x 10 (+0xFC)
                         pod.twist = struct.unpack_from(">h", data, 7)[0] / 10.0
+                    if len(data) >= 11:             # what is under its crosshair (+0x67C), 0 for nothing
+                        pod.xhair = struct.unpack_from(">H", data, 9)[0]
+                        pod.xhair_at = time.time()
 
     def pod(self, node):
         return next((p for p in self.pods if p.node == node), None)
@@ -1023,7 +1026,12 @@ class Hub:
             # under. Measured from the drop points: 9.4 hits a minute untipped,
             # 10.6 and 13.1 tipped (HUB_BOT_PITCH=-1, the way that helps), 8.3
             # tipped the other way.
-            want_p = math.degrees(math.atan2(foe.z - me.z, max(dist, 1.0))) * sign
+            # (and up to its torso: the eye is some 4 m off the ground, the
+            # torso 14 - aimed level, the crosshair sat on the legs. All
+            # three-minute arena matches: damage 111 level, 168 at +6, 197
+            # at +8, 236 at +10, 123 at +12, 87 at +14; HUB_BOT_AIMUP)
+            up = float(os.environ.get("HUB_BOT_AIMUP", "10") or 0)
+            want_p = math.degrees(math.atan2(foe.z - me.z + up, max(dist, 1.0))) * sign
             rate_p = max(-0x40, min(0x40, int((want_p - pod.pitch) * 8)))
             out += rio([0xC0, 0xA3, (rate_p >> 8) & 0xFF, rate_p & 0xFF])
         # The trigger is held while the target is in front, as a pilot would
@@ -1034,6 +1042,18 @@ class Hub:
         if getattr(pod, "twist_cmd", None) is not None:
             tol = max(2.0, math.degrees(math.atan2(6.0, max(dist, 1.0)))) * sk["tol"]   # (strafing: a little looser)
         aimed = abs(err) < tol and dist < self.args.fire_range and not hold_fire
+        # The game's own crosshair: the pod says what is under it (the
+        # emulator answers the pick queries, battlepod.c pick_answer). On the
+        # target, fire whatever the estimate says; on nothing, or a friend,
+        # hold. Measured, it fires less and deals less (3-minute arena: 175
+        # damage on the estimate alone, 148 with the crosshair too, 128 on the
+        # crosshair only), so it is off: HUB_BOT_XHAIR=1 or 2 to try.
+        if smart and os.environ.get("HUB_BOT_XHAIR", "0") != "0" and time.time() - getattr(pod, "xhair_at", 0) < 1.0:
+            on = getattr(pod, "xhair", 0)
+            if on == foe.thing and dist < self.args.fire_range and not hold_fire:
+                aimed = True
+            elif os.environ.get("HUB_BOT_XHAIR", "1") == "2":
+                aimed = False       # (2: only ever on the crosshair)
         if smart and now - getattr(pod, "acquired", 0.0) < sk["react"]:
             aimed = False       # (still reacting to a new target)
         if (smart and abs(getattr(pod, "turn_rate", 0.0)) > 8.0

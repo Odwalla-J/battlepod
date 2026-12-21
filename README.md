@@ -137,6 +137,9 @@ windows.
   paint, racers and tracks, skies from day to night, searchlights,
   explosions. Every model is decoded by running it, and checked against the
   bounding box it states for itself.
+- **The crosshair answered**: the renderer's pick queries - what lies under
+  the crosshair, and where on it - answered as the pod's TI board did, so a
+  pilot has a target: lasers land on the location aimed at and missiles home.
 - **Sound** from the release's own samples.
 - **The panel**: lamps, displays and bar graphs, and a strip of throttle,
   weapons and trigger groups, the message line and a radar.
