@@ -528,6 +528,8 @@ static uint32_t g_mesh_base = 0x02B00000u;
  * come out with the same totals; the harness checks both against the same
  * floor, so a port that quietly drops an opcode fails here rather than looking
  * like a rendering bug much later. */
+static const uint8_t *res_bytes(uint32_t id, uint32_t *bytes);
+
 static void mesh_all(void)
 {
 	uint32_t at = g_mesh_base, limit = g_mesh_base + 0x200000u;
@@ -551,6 +553,99 @@ static void mesh_all(void)
 			mats += g_mesh.nmat;
 		}
 		at += 16 + inline_len;
+	}
+	/* BATTLEPOD_MESHAUDIT=1: every model as the renderer draws it -
+	 * mesh_eval at 5, 60, 300 and 1500 m, its variables 0 - against its
+	 * own stated box (header words 9-14: x, y, z, each min and max):
+	 * draws nothing at any distance; a face on a corner the model never
+	 * placed; a corner outside the box (by more than a tenth of its size
+	 * and a metre); an edge longer than the box's own diagonal - which no
+	 * face inside the box can have, a stretched polygon. One line for
+	 * each model with something to say, then the totals. */
+	if (getenv("BATTLEPOD_MESHAUDIT")) {
+		static const float dists[4] = { 5.0f, 60.0f, 300.0f, 1500.0f };
+		static uint32_t zero[MESH_VARMAX];
+		int nm = 0, nempty = 0, nunset = 0, nout = 0, nstretch = 0;
+		at = g_mesh_base;
+		while (at + 16 <= limit) {
+			uint32_t rid = mesh_be32(at), rtype = mesh_be32(at + 4);
+			uint32_t flags = mesh_be32(at + 8), count = mesh_be32(at + 12);
+			uint32_t inline_len = ((flags & 0xFF) & 0x10) ? 0 : count * 4;
+			if (rid == 0xFFFFFFFFu) break;
+			if (rtype == 1 && inline_len && inline_len <= sizeof g_meshbuf) {
+				uint32_t i, len;
+				const uint8_t *data = res_bytes(rid, &len);
+				int k, drew = 0, unset = 0, out = 0, stretch = 0, maxp = 0;
+				float worst = 0, diag = 0, b[6] = { 0 }, tol[3];
+				float ext[6] = { 1e30f, -1e30f, 1e30f, -1e30f, 1e30f, -1e30f };
+				if (!data) { at += 16 + inline_len; continue; }
+				nm++;
+				for (k = 0; k < 4; k++) {
+					struct mesh_env env = { zero, 0, dists[k], res_bytes };
+					int pi;
+					mesh_eval(&g_mesh, data, len, &env);
+					if (k == 0)
+						for (i = 0; i < 6; i++) b[i] = g_mesh.box[i];
+					diag = sqrtf((b[1] - b[0]) * (b[1] - b[0]) + (b[3] - b[2]) * (b[3] - b[2]) +
+						     (b[5] - b[4]) * (b[5] - b[4]));
+					for (i = 0; i < 3; i++) tol[i] = 0.1f * (b[i * 2 + 1] - b[i * 2]) + 1.0f;
+					if (g_mesh.npoly || g_mesh.nmark) drew = 1;
+					if (g_mesh.npoly > maxp) maxp = g_mesh.npoly;
+					for (pi = 0; pi < g_mesh.npoly; pi++) {
+						const struct mesh_poly *pp = &g_mesh.poly[pi];
+						int e, bad = 0, nv = pp->n < MESH_PIDX ? pp->n : MESH_PIDX;
+						for (e = 0; e < nv; e++) {
+							int v = pp->v[e], w2 = pp->v[(e + 1) % nv];
+							float dx, dy, dz, el;
+							if (v >= MESH_VERTS || !g_mesh.vset[v]) { bad = 1; continue; }
+							if (g_mesh.vx[v] < ext[0]) ext[0] = g_mesh.vx[v];
+							if (g_mesh.vx[v] > ext[1]) ext[1] = g_mesh.vx[v];
+							if (g_mesh.vy[v] < ext[2]) ext[2] = g_mesh.vy[v];
+							if (g_mesh.vy[v] > ext[3]) ext[3] = g_mesh.vy[v];
+							if (g_mesh.vz[v] < ext[4]) ext[4] = g_mesh.vz[v];
+							if (g_mesh.vz[v] > ext[5]) ext[5] = g_mesh.vz[v];
+							if (g_mesh.vx[v] < b[0] - tol[0] || g_mesh.vx[v] > b[1] + tol[0] ||
+							    g_mesh.vy[v] < b[2] - tol[1] || g_mesh.vy[v] > b[3] + tol[1] ||
+							    g_mesh.vz[v] < b[4] - tol[2] || g_mesh.vz[v] > b[5] + tol[2]) out++;
+							if (w2 >= MESH_VERTS || !g_mesh.vset[w2]) continue;
+							dx = g_mesh.vx[v] - g_mesh.vx[w2];
+							dy = g_mesh.vy[v] - g_mesh.vy[w2];
+							dz = g_mesh.vz[v] - g_mesh.vz[w2];
+							el = sqrtf(dx * dx + dy * dy + dz * dz);
+							if (diag > 0.5f && el > diag * 1.05f + 1.0f) {
+								if (getenv("BATTLEPOD_MESHAUDIT")[0] == '2' && stretch < 6)
+									printf("  stretched: model %u at %.0f m, face %d mat %u, corners %d (%.1f %.1f %.1f) - %d (%.1f %.1f %.1f)\n",
+									       rid, dists[k], pi, pp->mat, v, g_mesh.vx[v], g_mesh.vy[v], g_mesh.vz[v],
+									       w2, g_mesh.vx[w2], g_mesh.vy[w2], g_mesh.vz[w2]);
+								stretch++;
+								if (el / diag > worst) worst = el / diag;
+							}
+						}
+						unset += bad;
+					}
+				}
+				if (!drew) nempty++;
+				if (unset) nunset++;
+				if (out) nout++;
+				if (stretch) nstretch++;
+				if (!drew || unset || out || stretch)
+					printf("audit model %u: %s%d faces max; unset-corner faces %d, corners outside box %d, "
+					       "stretched edges %d (worst %.1fx diagonal); box x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f; "
+					       "drawn x %.1f..%.1f y %.1f..%.1f z %.1f..%.1f\n",
+					       rid, drew ? "" : "DRAWS NOTHING, ", maxp, unset, out, stretch, worst,
+					       b[0], b[1], b[2], b[3], b[4], b[5], ext[0], ext[1], ext[2], ext[3], ext[4], ext[5]);
+				if (out && getenv("BATTLEPOD_MESHAUDIT")[0] == '2') {
+					printf("  header");
+					for (i = 0; i < 22 && i * 4 + 3 < len; i++)
+						printf(" %08X", (uint32_t)data[i * 4] << 24 | (uint32_t)data[i * 4 + 1] << 16 |
+						       (uint32_t)data[i * 4 + 2] << 8 | data[i * 4 + 3]);
+					printf("\n");
+				}
+			}
+			at += 16 + inline_len;
+		}
+		printf("audit: %d models; %d draw nothing, %d with faces on unset corners, %d with corners outside their box, "
+		       "%d with stretched edges\n", nm, nempty, nunset, nout, nstretch);
 	}
 	printf("\nmodels decoded in C : %d\n", models);
 	printf("vertices decoded in C: %ld\n", verts);

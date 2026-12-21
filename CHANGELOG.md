@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A model audit through the renderer's own path**: `battlepod.exe ...
+  --mesh-all` with `BATTLEPOD_MESHAUDIT=1` runs every model as the renderer
+  does (`mesh_eval`, at 5, 60, 300 and 1500 m) against the box it states,
+  and reports models that draw nothing, faces on corners never placed,
+  corners outside the box and edges longer than the box's diagonal (`=2`:
+  the headers and the edges). BattleTech 3.0's 130 models: no faces on unset
+  corners, no stretched edges; nothing drawn only by the six skeletons
+  (drawn as their parts) and two empty models. Red Planet's 180: the same,
+  with the scoring zone and one empty model drawing nothing, and one
+  long-edged shape in racer models 37 and 98 - a 10 x 5 x 68 m beam on round
+  numbers 15-20 m over the racer, authored (the intro's crane, by its look),
+  not a decoding fault. Corners outside a box were mirror-image halves whose
+  tools copied their partner's box (148/149, 151/153, 477-480) and buildings'
+  states and ground shadows.
+
 - **CPU pilots aim on the move.** With the crosshair answered, a circling bot
   twists its torso onto its target as its legs go round - ahead of the error,
   against its own turn and with the target's bearing - and fires while its pod
