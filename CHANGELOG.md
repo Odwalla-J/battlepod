@@ -8,6 +8,22 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **BattleTech 3.0's CPU pilots hold a target and break off under fire.** A
+  bot now stays on one target until it is destroyed, unseen for 3 s or far
+  out of reach, rather than choosing again every tenth of a second, so the
+  hits pile up on one 'Mech; and a bot already badly hurt (30 hits since it
+  dropped in) that is taking heavy fire (6 hits in 6 s, or 3 with two foes
+  facing it) runs and weaves for 4 s, then fights again (not again for 20
+  s). Measured headless, three bots for 3.5 to 4.5 minutes: holding a target
+  is at least as effective as before (27 and 19 hits a minute against the
+  old bots' 21 and 31); breaking off at every sign of pressure halved it
+  (12), so it is kept for a bot about to be destroyed. `HUB_BOT_LOCK=0`,
+  `HUB_BOT_RETREAT=0` and `HUB_BOT_STAND=M` (stop at M metres) are switches
+  for testing.
+- `--rio-dump FILE` takes `%d` for the pod's node, so every pod of a battle
+  can record its panel.
+
+
 - **Red Planet 4's racers in the Mech Bay, and better BT3 and Red Planet
   models.** `tools/rp4gltf.py` builds each of RP4's nine racer bodies from
   the release's DirectX .X files - body, engine pods at the skeleton's
@@ -58,6 +74,13 @@ All notable changes to this project are documented here. The format follows
   controls its racer takes.
 
 ### Fixed
+
+- **The radar named other things after pilots.** When a 'Mech is destroyed
+  its pod makes a thing of its own for the pilot who ejected (a pool number
+  such as 893) until the 'Mech drops in again; the radar looked names up by
+  the number's last bits, so it showed as `POD 137` or under another pilot's
+  name. Names are now looked up by the whole number, and such a thing shows
+  as `EJECTED`, dimmed.
 
 - **Firestorm and Ultimate: the third mission in one run of the game no
   longer crashes.** The shim kept every DirectDraw object the game made in a
@@ -3030,6 +3053,15 @@ All notable changes to this project are documented here. The format follows
 
 - CI lint no longer fails on Musashi's macro `#include`; cppcheck now lints
   only this project's source.
+
+### Measured
+
+- **Heat is not on the panel.** Three CPU pilots firing for three minutes
+  sent display `0x8F` (`+0xA8` / 100) and bar graphs `0x8E`, `0x90`, `0x91`
+  not once, and no pod's message line ever warned of heat or shutdown, in
+  ADVANCED mode, which is the mode the pods run. No field of the pod's own
+  Mech rises with firing and falls at rest. The firmware's shutdown
+  messages may belong to the harder pilot modes; unconfirmed.
 
 ## [0.1.0] - 2026-09-14
 

@@ -306,17 +306,31 @@ static void rcircle(SDL_Renderer *r, int cx, int cy, int rad)
 }
 
 /* The name a blip goes by: its MECH_CLASS name, else its node. */
+/* A Mech or racer is the thing its pod's node numbers (MECH_CLASS's +0x09):
+ * 1 to 8. Anything else that reports a position is a thing a pod made of
+ * its own - when its Mech is destroyed, the pilot thrown clear, until it
+ * drops in again (pool numbers like 893). Looked up by the whole number:
+ * by the number's last bits, 893 had taken another pilot's name. */
+static const struct rmech *rmech_of(uint32_t thing)
+{
+	static const struct rmech none;
+	return thing < RMECH_MAX ? &g_rmech[thing] : &none;
+}
+
+static int rejected(const struct blip *b) { return b->thing >= RMECH_MAX; }
+
 static const char *rname(const struct blip *b, char *buf)
 {
-	const struct rmech *m = &g_rmech[(b->thing & 0xFF) % RMECH_MAX];
+	const struct rmech *m = rmech_of(b->thing);
 	if (m->set && m->name[0]) return m->name;
+	if (rejected(b)) return "EJECTED";
 	snprintf(buf, 12, "POD %u", (unsigned)(b->thing & 0xFF));
 	return buf;
 }
 
 static int rpaint(const struct blip *b)
 {
-	const struct rmech *m = &g_rmech[(b->thing & 0xFF) % RMECH_MAX];
+	const struct rmech *m = rmech_of(b->thing);
 	return m->set ? m->paint : 0;
 }
 
@@ -410,7 +424,7 @@ static void rsidebar(SDL_Renderer *r, Uint32 now, const struct rlay *L)
 		float brg, d;
 		if (!b->seen || b->thing == g_me.thing) continue;
 		d = rdist(b, &brg);
-		if (rlive(b, now)) raccent(r, rpaint(b), 0); else rcol(r, RG_DIM);
+		if (rlive(b, now) && !rejected(b)) raccent(r, rpaint(b), 0); else rcol(r, RG_DIM);
 		snprintf(s, sizeof s, "%-8.8s %5d %03d", rname(b, nm), (int)d, (int)brg % 360);
 		text(r, L->lx, L->ly + row * 12, 1, s, 20);
 		if (!rlive(b, now)) text(r, L->lx + 6 * 19, L->ly + row * 12, 1, "-", 1);
@@ -549,12 +563,12 @@ static void rcontacts(SDL_Renderer *r, Uint32 now, const struct rlay *L)
 	SDL_RenderDrawLine(r, 14, 26, L->box.x + L->box.w - 6, 26);
 	for (i = 0; i < RADAR_MAX && row < 26; i++) {
 		const struct blip *b = &g_blips[i];
-		const struct rmech *m = &g_rmech[(b->thing & 0xFF) % RMECH_MAX];
+		const struct rmech *m = rmech_of(b->thing);
 		float brg, d;
 		if (!b->seen || b->thing == g_me.thing) continue;
 		d = rdist(b, &brg);
 		rvehicle(m->cls, m->set ? m->vehicle : -1, veh, sizeof veh);
-		if (rlive(b, now)) raccent(r, rpaint(b), 0); else rcol(r, RG_DIM);
+		if (rlive(b, now) && !rejected(b)) raccent(r, rpaint(b), 0); else rcol(r, RG_DIM);
 		snprintf(s, sizeof s, "%-8.8s %-15.15s %5d %03d %s", rname(b, nm), veh, (int)d, (int)brg % 360,
 			 rlive(b, now) ? "" : "LOST");
 		text(r, 14, 34 + row * 13, 1, s, 44);

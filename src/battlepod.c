@@ -5689,6 +5689,11 @@ int main(int argc, char **argv)
 #endif
 	if (g_recpath) rec_open();
 	g_rio_byte = g_rio_baud ? (uint32_t)((uint64_t)g_clock_div * 1000 / g_rio_baud) : 0;
+	if (g_riodump) {			/* (%d in the name: the pod's node, as --record's) */
+		static char rp[512];
+		snprintf(rp, sizeof rp, g_riodump, g_netnode);
+		g_riodump = rp;
+	}
 	if (g_riodump && !(g_riodump_f = fopen(g_riodump, "wb")))
 		fprintf(stderr, "cannot write %s\n", g_riodump);
 	printf("running...\n\n");

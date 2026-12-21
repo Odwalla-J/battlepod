@@ -129,6 +129,7 @@ class Hub:
     def __init__(self, args):
         self.args = args
         self.damage = float(getattr(args, "damage", 1.0) or 1.0)
+        self.hit_times = {}     # thing -> times it was hit
         self.gf = os.environ.get("VWE_GAME_FILES")
         if not self.gf:
             sys.exit("hub: set VWE_GAME_FILES")
@@ -452,6 +453,9 @@ class Hub:
             thing, shooter, loc = struct.unpack_from(">lll", packet, 0x08)
             key = (src.node if src else 0, thing)
             self.hits[key] = self.hits.get(key, 0) + 1
+            # (when each Mech was hit, from any report: how hard it is
+            # pressed, for the CPU pilots)
+            self.hit_times.setdefault(thing, []).append(time.time())
             if shooter != thing:
                 self.last_hit[thing] = (shooter, time.time())
             if loc == -1:
@@ -791,12 +795,20 @@ class Hub:
         # (HUB_BOT=0: the first CPU pilot - nearest foe, turn by the error,
         # fire inside 6 degrees. Else the better one below.)
         smart = os.environ.get("HUB_BOT", "1") != "0"
+        hold_fire = False
         taken = lambda m: sum(n for (_, t), n in self.hits.items() if t == m.thing)
         if smart:
-            # A foe already hurt is worth more: finish it (a Loki takes about
-            # 75 hits), rather than spread the hits over every Mech.
-            foe = min(foes, key=lambda m: math.hypot(m.x - me.x, m.y - me.y) * (0.5 if m.thing in humans else 1.0)
-                      * (1.0 - min(0.5, taken(m) / 150.0)))
+            # One target until it is down, gone three seconds, or far out of
+            # reach: switching every tenth of a second spread the hits over
+            # every Mech and killed none. A new one is the nearest, a person
+            # counting half as far, one already hurt worth more.
+            cur = self.mechs.get(getattr(pod, "target", None)) if os.environ.get("HUB_BOT_LOCK", "1") != "0" else None
+            if (cur is None or cur.thing in down or cur.thing == pod.node or now - cur.seen > 3.0
+                    or math.hypot(cur.x - me.x, cur.y - me.y) > self.args.fire_range * 1.5):
+                cur = min(foes, key=lambda m: math.hypot(m.x - me.x, m.y - me.y)
+                          * (0.5 if m.thing in humans else 1.0) * (1.0 - min(0.5, taken(m) / 150.0)))
+                pod.target = cur.thing
+            foe = cur
         else:
             foe = min(foes, key=lambda m: math.hypot(m.x - me.x, m.y - me.y) * (0.5 if m.thing in humans else 1.0))
         dx, dy = foe.x - me.x, foe.y - me.y
@@ -816,21 +828,53 @@ class Hub:
             u = 6.0 * err - 1.5 * rate
             turn = min(0x80, int(abs(u)))
             a1, a2 = (0, turn) if u > 0 else (turn, 0)
-            # Every weapon in reach: small lasers and machine guns reach
-            # 150 m, medium lasers 350 (vehicles.py --weapons).
-            throttle = 0x340 if dist > 250 else (0x1A0 if dist > 120 else (0xD0 if dist > 70 else 0))
+            # Every weapon in reach - small lasers and machine guns 150 m,
+            # medium lasers 350 (vehicles.py --weapons): closing to 70 m,
+            # firing as it goes. (HUB_BOT_STAND=M: stop at M metres and
+            # stand - 140 m measured no better.)
+            stand = float(os.environ.get("HUB_BOT_STAND", "0"))
+            if stand > 0:
+                throttle = 0x340 if dist > stand + 110 else (0x1A0 if dist > stand else 0)
+            else:
+                throttle = 0x340 if dist > 250 else (0x1A0 if dist > 120 else (0xD0 if dist > 70 else 0))
+            # Pressed too hard - already badly hurt (30 hits since it dropped
+            # in) and hit six times in the last six seconds, or three with two
+            # foes within 300 m facing it - it breaks off: away from them at
+            # full speed for four seconds, weaving, no firing, and not again
+            # for twenty. (Breaking off at the first pressure, it spent the
+            # fight running: 12 hits a minute against 27.)
+            ts = [t for t in self.hit_times.get(pod.node, []) if now - t < 6.0]
+            hurt = sum(1 for t in self.hit_times.get(pod.node, []) if t > pod.started)
+            facing = [m for m in foes if math.hypot(m.x - me.x, m.y - me.y) < 300.0
+                      and abs((math.degrees(math.atan2(me.x - m.x, -(me.y - m.y))) - m.heading + 540.0) % 360.0 - 180.0) < 20.0]
+            if (os.environ.get("HUB_BOT_RETREAT", "1") != "0"
+                    and getattr(pod, "retreat_until", 0) <= now and now > getattr(pod, "retreat_ok", 0)
+                    and hurt >= 30 and (len(ts) >= 6 or (len(facing) >= 2 and len(ts) >= 3))):
+                pod.retreat_until, pod.retreat_ok = now + 4.0, now + 24.0
+                if self.args.debug:
+                    print("  pilot %d breaks off: %d hits in 6 s, %d facing" % (pod.node, len(ts), len(facing)), flush=True)
+            if getattr(pod, "retreat_until", 0) > now:
+                cx = sum(m.x for m in foes) / len(foes); cy = sum(m.y for m in foes) / len(foes)
+                away = (math.degrees(math.atan2(me.x - cx, -(me.y - cy))) + 30.0 * math.sin(now * 1.5)) % 360.0
+                err2 = (away - me.heading + 540.0) % 360.0 - 180.0
+                turn = min(0x80, int(abs(err2) * 6))
+                a1, a2 = (0, turn) if err2 > 0 else (turn, 0)
+                throttle = 0x340 if abs(err2) < 60 else 0x100
+                hold_fire = True                # (no firing while it runs)
         else:
             turn = min(0x80, int(abs(err) * 6))
             a1, a2 = (0, turn) if err > 0 else (turn, 0)     # A2 turns up, A1 down
             throttle = 0x340 if dist > 200 else (0x1A0 if dist > 90 else 0)
-        if abs(err) > 60:
+        if abs(err) > 60 and not hold_fire:
             throttle = min(throttle, 0x100)
         # Firing six seconds and the foe not hit - a building between them, a
         # ridge - it walks round for a few: two bots stood 74 m apart for a
         # whole match shooting the building in their way. (Hits are the 0xEA
         # damage reports, from any pod, naming the foe.)
         hit = sum(n for (_, t), n in self.hits.items() if t == foe.thing)
-        if getattr(pod, "around_until", 0) > now:
+        if getattr(pod, "retreat_until", 0) > now:
+            pass
+        elif getattr(pod, "around_until", 0) > now:
             want2 = (want + 80.0 * pod.around_dir) % 360.0
             err2 = (want2 - me.heading + 540.0) % 360.0 - 180.0
             turn = min(0x80, int(abs(err2) * 6))
@@ -853,7 +897,7 @@ class Hub:
         # (smart: inside a Mech's half width, 5 m, of the line of fire - 6
         # degrees is 30 m wide at 300 m - but never under a degree)
         tol = max(1.0, math.degrees(math.atan2(5.0, max(dist, 1.0)))) if smart else 6.0
-        aimed = abs(err) < tol and dist < self.args.fire_range
+        aimed = abs(err) < tol and dist < self.args.fire_range and not hold_fire
         if self.args.debug and int(now * 10) % 20 == 0:
             print("  pilot %d: me %.0f,%.0f h %.0f  foe %.0f,%.0f  want %.0f err %.0f dist %.0f%s"
                   % (pod.node, me.x, me.y, me.heading, foe.x, foe.y, want, err, dist,

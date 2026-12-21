@@ -101,9 +101,18 @@ the pod's own throttle, stick and pedals boards are found by name.
 
 The **radar window** stands in for the pod's secondary screen, and its pages
 are chosen as the pod's own buttons chose them (00 radar, 04 map, 08 damage).
-PgUp and PgDn change the range. A 'Mech dies when its centre torso is gone;
-with a time limit, the match ends with **MATCH OVER**, the winner and every
-pilot's kills and deaths over the view.
+PgUp and PgDn change the range. A 'Mech dies when its centre torso is gone,
+and its pilot ejects: until they drop in again, the radar shows them as
+**EJECTED**, dimmed. With a time limit, the match ends with **MATCH OVER**, the
+winner and every pilot's kills and deaths over the view.
+
+**The CPU pilots** each pick a target - the nearest, a person counting as half
+as far, one already hurt counting for more - and stay on it until it is
+destroyed, gone from sight for three seconds or far out of reach. They close
+to where every weapon reaches, fire only when the target is within a 'Mech's
+half width of their line of fire, walk round a building that keeps eating their
+shots, and break off - running and weaving for a few seconds - when they are
+badly hurt and under heavy fire.
 
 | | |
 |---|---|
