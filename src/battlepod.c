@@ -3546,7 +3546,21 @@ static void seccom_drain(void)
 	static int tried;
 	uint32_t base = mem32(0x02194452u), w, r, k, guard = 0;
 
-	if (mem32(0x021B74B2u)) return;	/* (3.0 only: Red Planet, the ROM's other game, keeps other things there) */
+	if (mem32(0x021B74B2u)) {	/* (3.0 only: Red Planet, the ROM's other game, keeps other things there) */
+		/* Red Planet: the same 'T' report, only what is under the racer's
+		 * crosshair (its target record, racer +0x3B8) filled in - the CPU
+		 * racers let a drill go on it */
+		static uint32_t rtold;
+		uint32_t racer = mem32(0x0218AEE4u);
+		if (racer >= 0x02000000u && racer < 0x02400000u && g_clock_val - rtold >= 20) {
+			uint32_t xe = mem32(racer + 0x3B8);
+			uint8_t t[11] = { 'T', (uint8_t)g_netnode, 0, 0, 0, 0, 0, 0, 0,
+					  (uint8_t)(xe > 0xFFFF ? 0 : xe >> 8), (uint8_t)(xe > 0xFFFF ? 0 : xe) };
+			rtold = g_clock_val;
+			net_send(t, sizeof t);
+		}
+		return;
+	}
 	heat_tick();
 	if (base < 0x40000000u || base > 0x4008FFFFu) return;
 	w = mem32(base + 0x12A) & 31;
@@ -4334,7 +4348,7 @@ static void pick_answer(void)
 	 * hips, some 7 m over the ground (y 0), its head some 7 above that;
 	 * a racer is small (its collision box 2.8 x 6.4 x 2.4).
 	 * BATTLEPOD_PICK_DIMS=radius,top,bottom (from the origin, -y up). */
-	float rad = rp ? 2.2f : 4.5f, top = rp ? -1.5f : -6.8f, bot = rp ? 1.0f : 7.2f;
+	float rad = rp ? 3.0f : 4.5f, top = rp ? -1.9f : -6.8f, bot = rp ? 0.6f : 7.2f;
 
 	{
 		const char *e = getenv("BATTLEPOD_PICK_DIMS");

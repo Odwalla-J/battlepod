@@ -102,6 +102,14 @@ class Mech:
         self.seen = 0.0
 
 
+# Red Planet's vehicles (Vehicle_List order) and their weapon slots, from
+# the ROM's loadouts (0x0217ACB0): (slot, how it fires).
+RP_WEAPONS = {7: [(6, "rivet")], 8: [(6, "charge")], 9: [(6, "drill")], 10: [(6, "rivet"), (7, "rivet")],
+              11: [(6, "drill")], 12: [(6, "rivet")], 13: [(6, "drill")], 14: [(6, "rivet")],
+              15: [(6, "charge")], 16: [(6, "rivet"), (7, "rivet")], 17: [(6, "drill"), (7, "drill")],
+              18: [(6, "drill"), (7, "drill")]}
+
+
 class Pod:
     def __init__(self, node, vehicle, human, name="", remote=False):
         self.node = node
@@ -133,6 +141,9 @@ class Hub:
         self.aimstats = {}      # press kind -> [presses, hits]
         self.dealt = {}         # node -> hits its pod sent (0xBA)
         self.dealt_ea = {}      # node -> hits the owners credit it with (0xEA, every weapon)
+        self.wshots = {}        # node -> a CPU racer's weapon uses
+        self.boosts = {}        # node -> its boosts (HUB_RP_BOOST)
+        self.chutes_used = {}   # node -> its chutes
         self.gf = os.environ.get("VWE_GAME_FILES")
         if not self.gf:
             sys.exit("hub: set VWE_GAME_FILES")
@@ -807,6 +818,103 @@ class Hub:
                 throttle = 0x340
             out = (rio([0xC0, 0xA0, throttle >> 8, throttle & 0xFF]) +
                    rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
+            # Weapons. A racer's items sit in slots (racer +0x52 + 0x20 each:
+            # +0xA2 the kind, +0xAA how many left, masks of the trigger groups
+            # that fire it): CHUTE, DROP, REARVU, SLIP, BOOST, and on most
+            # vehicles a weapon - rivet guns (held: they fire every tenth of
+            # a second); a charge gun - a charge left where the racer is, for
+            # 3 s, that bursts on a racer within 10 m (100 damage): for one
+            # close behind; drills - a beam at the racer under the crosshair
+            # within 400 m, its damage by the square of how long the button
+            # was held, all of it at 4 s (0x021586B6) (table 0x0217A33C; the vehicles'
+            # loadouts at 0x0217ACB0, 400 bytes each). Button slot*4+1 uses
+            # a slot whatever the trigger groups say (0x02154336). Since the
+            # pick queries are answered a shot finds the racer under the
+            # crosshair, so a CPU racer fires on a racer lined up ahead of it
+            # in reach. A wreck is 500 to the one who caused it and -500 to
+            # the wreck. (HUB_RP_WEAPONS=0: never.)
+            wl = RP_WEAPONS.get(pod.vehicle) if os.environ.get("HUB_RP_WEAPONS", "1") != "0" else None
+            if wl:
+                lined = behind = None
+                for t2, m2 in self.mechs.items():
+                    if t2 == pod.node or now - m2.seen > 1.0 or not 0 < t2 < 64:
+                        continue
+                    ddx, ddy = m2.x - me.x, m2.y - me.y
+                    dd = math.hypot(ddx, ddy)
+                    if dd < 8.0 or dd > float(os.environ.get("HUB_RP_RANGE", "250")):
+                        continue
+                    bear = math.degrees(math.atan2(ddx, -ddy)) % 360.0
+                    off = abs((bear - me.heading + 540.0) % 360.0 - 180.0)
+                    if off < max(1.5, math.degrees(math.atan2(2.5, dd))) and abs(getattr(m2, "z", 0) - getattr(me, "z", 0)) < 6.0:
+                        lined = t2
+                    if dd < 35.0 and off > 150.0:
+                        behind = t2
+                # the pod's own word for what is under its crosshair (racer
+                # +0x3B8 in its 'T' report)
+                xh = getattr(pod, "xhair", 0)
+                sighted = (time.time() - getattr(pod, "xhair_at", 0) < 0.5 and 0 < xh < 64 and xh != pod.node)
+                if sighted:
+                    lined = lined or xh
+                held = getattr(pod, "wheld", {})
+                pod.wheld = held
+                for slot, kind in wl:
+                    code = slot * 4 + 1
+                    if kind == "rivet":
+                        if lined and not held.get(slot):
+                            out += rio([0xB1, code]); held[slot] = now
+                            self.wshots[pod.node] = self.wshots.get(pod.node, 0) + 1
+                        elif not lined and held.get(slot):
+                            out += rio([0xB0, code]); held[slot] = 0
+                    elif kind == "charge":
+                        if held.get(slot) and now - held[slot] > 0.3:
+                            out += rio([0xB0, code]); held[slot] = 0
+                        elif behind and not held.get(slot) and now - getattr(pod, "wlast", 0) > 3.0:
+                            out += rio([0xB1, code]); held[slot] = now; pod.wlast = now
+                            self.wshots[pod.node] = self.wshots.get(pod.node, 0) + 1
+                    elif kind == "drill":
+                        # charged while a racer is in reach, let go when it is
+                        # under the crosshair at full charge (or past it)
+                        if held.get(slot) and ((sighted and now - held[slot] > 3.9) or now - held[slot] > 6.0):
+                            out += rio([0xB0, code]); held[slot] = 0
+                            self.wshots[pod.node] = self.wshots.get(pod.node, 0) + 1
+                        elif not held.get(slot) and any(
+                                0 < t3 < 64 and t3 != pod.node and now - m3.seen < 1.0
+                                and math.hypot(m3.x - me.x, m3.y - me.y) < 380.0 for t3, m3 in self.mechs.items()):
+                            out += rio([0xB1, code]); held[slot] = now
+            # Boost, with the chute to stop it (HUB_RP_BOOST=1). A boost cannot
+            # be braked by the throttle - some 4 s climbing to ~120 m/s - but
+            # the CHUTE (slot 0 on every vehicle, on no trigger; 2 a race,
+            # 3 on the Lepton) slows a racer about twice as hard as letting
+            # off. So: a boost (its own slot, 4 - A5 also fires the weapon
+            # on the armed ones) only with a chute left for it, only on a
+            # straight with 850 m clear on the map; the chute when the wall
+            # ahead comes nearer than the racer could stop from its speed.
+            if os.environ.get("HUB_RP_BOOST", "0") == "1" and self.nav and pod.vehicle not in (3, 6, 20, 21):
+                if not hasattr(pod, "chutes"):
+                    pod.chutes = 3 if pod.vehicle == 19 else 2
+                    pod.boosts_used = 0
+                hx, hy = math.sin(math.radians(me.heading)), -math.cos(math.radians(me.heading))
+                def clear_ahead(limit):
+                    d = 0.0
+                    while d < limit:
+                        d += 5.0
+                        if not self.nav.free(self.nav.cell(me.x + hx * d, me.y + hy * d)):
+                            return d
+                    return limit
+                bt = getattr(pod, "boost_at", 0)
+                if getattr(pod, "bdown", 0) and now - pod.bdown > 0.3:
+                    out += rio([0xB0, pod.bcode]); pod.bdown = 0
+                elif (pod.chutes > pod.boosts_used and now - bt > 12.0 and 25.0 < v < 40.0 and abs(err) < 5
+                        and not door_slow and clear_ahead(850.0) >= 850.0):
+                    pod.bcode = 4 * 4 + 1
+                    out += rio([0xB1, pod.bcode]); pod.bdown = now; pod.boost_at = now; pod.boosts_used += 1
+                    self.boosts[pod.node] = self.boosts.get(pod.node, 0) + 1
+                elif now - bt < 12.0 and v > 35.0 and pod.chutes > 0 and not getattr(pod, "chute_at", 0) > bt:
+                    wall = clear_ahead(400.0)
+                    if wall < v * v / (2 * 8.0) + 40.0:
+                        pod.bcode = 0 * 4 + 1
+                        out += rio([0xB1, pod.bcode]); pod.bdown = now; pod.chute_at = now; pod.chutes -= 1
+                        self.chutes_used[pod.node] = self.chutes_used.get(pod.node, 0) + 1
             # Trigger 1 (button A5) boosts - a racer goes three times as far
             # with it, and wrecks itself: it costs more in wrecks than it wins, so
             # it is off unless HUB_TRIGGER=A5. (Measured: a boost cannot be
@@ -1189,6 +1297,9 @@ class Hub:
                                  round(getattr(m, "dist", 0.0), 1) if m else 0,
                                  round(getattr(m, "score", 0.0)) if m else 0) for k, (pod, m) in enumerate(order)}
         print("hub: the race is over at %.0f s: %s" % (now - self.t0, exit_name), flush=True)
+        print("hub: weapon uses %s; boosts %s; chutes %s; wrecks %s; wrecks caused %s" % (
+            self.wshots, self.boosts, self.chutes_used, {q.node: getattr(q, "wrecks", 0) for q in self.pods},
+            {q.node: getattr(q, "wrecked", 0) for q in self.pods}), flush=True)
         # The result in the cockpits ('W'): the console showed it on its own
         # screen, and the pods' view goes empty under the exit script.
         lines = ["RACE OVER - %s WINS" % (order[0][0].name or "POD %d" % order[0][0].node).upper()]
@@ -1214,6 +1325,9 @@ class Hub:
                                  round(getattr(m, "dist", 0.0), 1) if m else 0,
                                  round(getattr(m, "score", 0.0)) if m else 0) for k, (pod, m) in enumerate(order)}
         print("hub: the race is over at %.0f s: %s" % (now - self.t0, why), flush=True)
+        print("hub: weapon uses %s; boosts %s; chutes %s; wrecks %s; wrecks caused %s" % (
+            self.wshots, self.boosts, self.chutes_used, {q.node: getattr(q, "wrecks", 0) for q in self.pods},
+            {q.node: getattr(q, "wrecked", 0) for q in self.pods}), flush=True)
         for k, (pod, m) in enumerate(order):
             print("hub: %d. %s - %d zones, %.0f m, score %.0f" % (k + 1, pod.name or "Pod %d" % pod.node,
                   getattr(m, "zones_passed", 0) if m else 0, getattr(m, "dist", 0.0) if m else 0,

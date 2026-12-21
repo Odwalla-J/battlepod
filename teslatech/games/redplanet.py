@@ -54,7 +54,15 @@ class RedPlanet(HubGame):
     @classmethod
     def hub_args(cls, settings, seats, bots):
         n = max(1, len(cls.racers()))
-        vehicles = [s["vehicle"] for s in seats] + [str(i % n) for i in (0, 2, 3, 4, 5, 6, 7, 1)][:bots]
+        # The CPU racers: armed, of the same weight, when the pilots' racers
+        # are (Chigger-Roach light, Vole-Gator medium, Ripper-Roadblock heavy;
+        # the ROM's loadouts carry weapons from 7 to 18) - so they fight back;
+        # else the first few, unarmed.
+        cpu = [str(i % n) for i in (0, 2, 3, 4, 5, 6, 7, 1)]
+        for lo in (7, 11, 15):
+            if seats and str(seats[0]["vehicle"]).isdigit() and lo <= int(seats[0]["vehicle"]) < lo + 4 and lo + 3 < n:
+                cpu = [str(lo + (i % 4)) for i in range(8)]
+        vehicles = [s["vehicle"] for s in seats] + cpu[:bots]
         paint = [str(s.get("color") or "1") for s in seats]
         paint += [str(c) for c in (2, 3, 4, 9, 6, 7, 5, 8)][:bots]                   # the CPU racers', each its own
         args = ["--scenario", settings.get("map") or "BrewersBane", "--vehicles", ",".join(vehicles),

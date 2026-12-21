@@ -179,6 +179,20 @@ Every bump costs points too, more the faster it is met.
 **The CPU racers** follow a planned route through the scoring
 zones, slow for bends, steps and doors, and keep to a speed they can stop in
 short of the next wall - a bump costs points, and enough of them wreck a racer.
+Racers from the Chigger to the Roadblock carry weapons, and the CPU racers use
+them: rivet guns on a racer lined up ahead, drills charged and let go when a
+racer is under the crosshair, the charge gun on one close behind. Wrecking a
+racer earns 500 and costs it 500. Pick an armed racer and the CPU racers get
+armed ones of the same weight - Chigger to Roach, Vole to Gator, Ripper to
+Roadblock - so they fight back.
+
+| Weapon | Racers | |
+|---|---|---|
+| rivet guns (light, medium, heavy) | Chigger, Roach, Grunt, Gator, Spitter | hold the trigger: a burst every tenth of a second |
+| drills | Skeeter, Vole, Battle Barge, Mantis, Roadblock | hold to charge (full at 4 s), let go with a racer under the crosshair |
+| charge gun | Flea, Ripper | leaves a charge for 3 s that bursts on a racer within 10 m |
+
+Every racer also carries two chutes (three on the Lepton), a brake for after a boost.
 
 | | | |
 |---|---|---|

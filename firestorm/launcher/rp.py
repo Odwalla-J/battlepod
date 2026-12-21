@@ -60,6 +60,20 @@ def find_home():
     return None
 
 
+def cpu_racers(me, nveh):
+    """The CPU racers' vehicles when none are chosen: armed ones of the same
+    weight as the pilot's if the pilot's is armed - Chigger to Roach light,
+    Vole to Gator medium, Ripper to Roadblock heavy (the ROM's loadouts carry
+    rivet guns, charges and drills from 7 to 18) - so they fight back; else
+    the first few, unarmed, as before."""
+    v = int(me) if str(me).isdigit() else 1
+    for lo in (7, 11, 15):
+        if lo <= v < lo + 4 and lo + 3 < nveh:
+            tier = [str(x) for x in range(lo, lo + 4) if str(x) != str(v)] + [str(v)]
+            return [tier[i % len(tier)] for i in range(8)]
+    return [str(i % nveh) for i in range(8)]
+
+
 class RP(bt3.BT3):
     def __init__(self, project=None):
         super().__init__(project)
@@ -179,7 +193,7 @@ class RP(bt3.BT3):
         if pods is not None:
             rn = [re.sub(r"[^ -~]", "", p.get("pilot") or p.get("name") or "").replace(",", "")[:8] for p in pods]
         me = s["game.vehicle"] if ok(s["game.vehicle"] or "") else "1"
-        vehicles = [me] + (rv + ["0", "2", "3"])[:remote] + (opp + [str(i % nveh) for i in range(8)])[:bots]
+        vehicles = [me] + (rv + ["0", "2", "3"])[:remote] + (opp + cpu_racers(me, nveh))[:bots]
         names = ([s["game.pilot"] or "Pilot"] + [(rn[i] if i < len(rn) and rn[i] else "Guest%d" % (i + 2))
                                                  for i in range(remote)] + BOT_NAMES[:bots])
         if not local:

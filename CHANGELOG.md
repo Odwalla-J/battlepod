@@ -8,6 +8,23 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Red Planet's CPU racers fight.** Decoded the racers' items (table
+  `0x0217A33C`: BOOST x3, CHUTE, DROP, REARVU, SLIP, LDRILL/MDRILL/HDRILL,
+  CHARGE, LRIVET/MRIVET/HRIVET, SLAVER, DIVE) and every vehicle's loadout
+  (`0x0217ACB0`, 400 bytes each: slots of kind, count and the trigger groups
+  in each mode). Button `slot*4+1` uses a slot whatever the groups say
+  (`0x02154336`). The CPU racers now hold their rivet guns on a racer lined up
+  ahead, charge drills and let them go when their pod reports a racer under
+  the crosshair (drills hit what the crosshair picks, damage by the square of
+  the charge, full at 4 s - `0x021586B6`), and drop charges on a racer close
+  behind. Three rivet-gun racers on Otto Bahn and Charlie Horse: racers
+  wrecked by fire where none were (`HUB_RP_WEAPONS=0` off). The launcher and
+  the console give the CPU racers armed vehicles of the pilot's weight when
+  the pilot's is armed. Each Red Planet pod now sends the `'T'` report too,
+  with the racer under its crosshair (`+0x3B8`); a racer's pick shape is 3 m
+  round. Chute found: slot 0, on no trigger, twice the braking of letting
+  off; `HUB_RP_BOOST=1` tries boosting with one in hand.
+
 - **A model audit through the renderer's own path**: `battlepod.exe ...
   --mesh-all` with `BATTLEPOD_MESHAUDIT=1` runs every model as the renderer
   does (`mesh_eval`, at 5, 60, 300 and 1500 m) against the box it states,
