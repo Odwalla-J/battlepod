@@ -772,6 +772,21 @@ class Hub:
                     ah = self.nav.waypoint(me.x, me.y, (zx, zy), max(2, int(max(30.0, v) / cm)))
                     if self.nav.is_slow(me.x, me.y) or (ah and self.nav.is_slow(*ah)):
                         limit = min(limit, 24.0)
+                # A wall straight ahead (along the way it is heading, on the
+                # route map): slow enough to stop - or turn - short of it. A
+                # bump costs points by the speed it is met at (some 15 at
+                # 22 m/s, 70 at 35) and enough of them wreck a racer (-500);
+                # most were at the end wall of a turn, met too fast.
+                decel = float(os.environ.get("HUB_RP_WALLBRAKE", "8") or 0)
+                if decel > 0:
+                    hx, hy = math.sin(math.radians(me.heading)), -math.cos(math.radians(me.heading))
+                    d = 0.0
+                    while d < 160.0:
+                        d += 5.0
+                        if not self.nav.free(self.nav.cell(me.x + hx * d, me.y + hy * d)):
+                            break
+                    room = max(0.0, d - 15.0)
+                    limit = min(limit, max(12.0, math.sqrt(2.0 * decel * room)))
                 if v > limit + 3:
                     throttle = 0
                 elif v > limit:

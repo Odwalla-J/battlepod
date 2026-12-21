@@ -168,6 +168,11 @@ SLIP and BOOST, with how many of each are left.
 Score comes from speed - the faster, the more - with a catch-up bonus for
 whoever is far behind; a wreck costs 500 and wrecking someone earns 500.
 Places follow score, then scoring zones passed, then distance.
+Every bump costs points too, more the faster it is met.
+
+**The CPU racers** follow a planned route through the scoring
+zones, slow for bends, steps and doors, and keep to a speed they can stop in
+short of the next wall - a bump costs points, and enough of them wreck a racer.
 
 | | | |
 |---|---|---|

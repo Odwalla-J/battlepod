@@ -8,6 +8,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Red Planet's CPU racers brake for walls.** Measured first: a racer's
+  score starts at 1000 and speed earns only some 1-4 points a second, while
+  every bump costs points by the speed it is met at (some 15 at 22 m/s, 70 at
+  35) and enough of them wreck it (-500). Most bumps were at the end wall of
+  a turn, met too fast. Now a racer looks along its heading on the route map
+  and keeps to a speed it can stop in short of the first wall (8 m/s/s,
+  15 m spare; `HUB_RP_WALLBRAKE`, 0 off). Over all 16 tracks, three racers
+  each, two minutes: mean score 590 against 529, better on ten tracks,
+  driving some 10% less far. Worse on Kiwis' Karma, where racers die at a
+  walking pace in the small room by (230, -250) and slower ones linger there.
+  Tried and dropped: backing out in reverse when stuck (mean 172 on six
+  tracks), and marking every hard hit as wall for the routes (526).
+
 - **CPU pilots' skill: rookie, regular, veteran.** `hub.py --bot-skill 1-3`
   (`HUB_BOT_SKILL`), *CPU skill* on the launcher's BattleTech 3.0 page and
   *CPU pilots* in the console's match setup; regular by default. A rookie
