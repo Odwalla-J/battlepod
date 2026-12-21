@@ -135,7 +135,7 @@ BATTLE = [("scenario", "BadLands-16"), ("vehicle", "0"), ("pilot", "Pilot"), ("p
           ("bots", "2"),
           ("opponents", "8,12,30,34,4,26,13"), ("env", "0"), ("arena", "1"), ("minutes", "0"),
           ("remote", "0"), ("remote_names", "Guest2,Guest3,Guest4"), ("remote_vehicles", "8,12,30"),
-          ("join_host", ""), ("join_seat", "2"), ("respawn", "10"), ("local", "1"), ("damage", "2"), ("heat", "0")]
+          ("join_host", ""), ("join_seat", "2"), ("respawn", "10"), ("local", "1"), ("damage", "2"), ("heat", "0"), ("bot_skill", "2")]
 HUB_PORT = 5170
 
 
@@ -359,6 +359,7 @@ class BT3:
         # Each hit's damage times this (hub.py --damage): at the game's own,
         # a Loki takes some 75 hits and a match can end with no one down.
         argv += ["--damage", str(float(s["game.damage"] or 1))]
+        argv += ["--bot-skill", s["game.bot_skill"] if s["game.bot_skill"] in ("1", "2", "3") else "2"]
         if s["game.heat"] == "1":
             argv.append("--heat")          # the game's own heat: shutdowns, ammunition cooking off
         if human_args:

@@ -848,12 +848,14 @@ class Hub:
                 cur = min(foes, key=lambda m: math.hypot(m.x - me.x, m.y - me.y)
                           * (0.5 if m.thing in humans else 1.0) * (1.0 - min(0.5, taken(m) / 150.0)))
                 pod.target = cur.thing
+                pod.acquired = now              # (a new target: the reaction time starts)
             foe = cur
         else:
             foe = min(foes, key=lambda m: math.hypot(m.x - me.x, m.y - me.y) * (0.5 if m.thing in humans else 1.0))
         dx, dy = foe.x - me.x, foe.y - me.y
         dist = math.hypot(dx, dy)
-        if smart and os.environ.get("HUB_BOT_LEAD", "1") != "0":
+        sk = self.skill()
+        if smart and sk["lead"] and os.environ.get("HUB_BOT_LEAD", "1") != "0":
             # Where the foe will be, not where it was: its position here is a
             # tenth of a second old and more by the time the pod turns and
             # fires, and a shell flies some 800 m a second.
@@ -893,7 +895,7 @@ class Hub:
             # the way round - analog A4, some 22 degrees a second for 0x40 -
             # but the shots follow the legs, so it is kept centred.)
             nodes = os.environ.get("HUB_BOT_STRAFE_NODES", "")
-            strafe = (os.environ.get("HUB_BOT_STRAFE", "1") != "0" and hasattr(pod, "twist")
+            strafe = (sk["strafe"] and os.environ.get("HUB_BOT_STRAFE", "1") != "0" and hasattr(pod, "twist")
                       and (not nodes or str(pod.node) in nodes.split(",")) and dist < 400)
             if strafe:
                 if now >= getattr(pod, "orbit_flip", 0) or len([t for t in self.hit_times.get(pod.node, [])
@@ -993,7 +995,7 @@ class Hub:
             tw = tw or 0
             out += rio([0xC0, 0xA4, (tw >> 8) & 0xFF, tw & 0xFF])
             pod.twisting = tw != 0
-        sign = float(os.environ.get("HUB_BOT_PITCH", "-1") or 0)
+        sign = float(os.environ.get("HUB_BOT_PITCH", "-1") or 0) if sk["pitch"] else 0.0
         if smart and sign and hasattr(pod, "pitch"):
             # The torso tipped to the foe's height (analog A3 moves the tip,
             # +0x100, at a rate; the pod reports it): on open ground the torso
@@ -1008,10 +1010,12 @@ class Hub:
         # hold it; the weapons recycle at their own rate.
         # (smart: inside a Mech's half width, 5 m, of the line of fire - 6
         # degrees is 30 m wide at 300 m - but never under a degree)
-        tol = max(1.0, math.degrees(math.atan2(5.0, max(dist, 1.0)))) if smart else 6.0
+        tol = max(1.0, math.degrees(math.atan2(5.0, max(dist, 1.0)))) * sk["tol"] if smart else 6.0
         if getattr(pod, "twist_cmd", None) is not None:
-            tol = max(2.0, math.degrees(math.atan2(6.0, max(dist, 1.0))))   # (strafing: the torso a little looser)
+            tol = max(2.0, math.degrees(math.atan2(6.0, max(dist, 1.0)))) * sk["tol"]   # (strafing: a little looser)
         aimed = abs(err) < tol and dist < self.args.fire_range and not hold_fire
+        if smart and now - getattr(pod, "acquired", 0.0) < sk["react"]:
+            aimed = False       # (still reacting to a new target)
         if (smart and abs(getattr(pod, "turn_rate", 0.0)) > 8.0
                 and (getattr(pod, "twist_cmd", None) is None or os.environ.get("HUB_BOT_STRAFE_GATE", "1") == "1")):
             aimed = False       # still swinging: every such press missed (HUB_AIMSTATS)
@@ -1058,7 +1062,7 @@ class Hub:
             pod.press_kind = kind
             self.aimstats[kind] = self.aimstats.get(kind, [0, 0])
             self.aimstats[kind][0] += 1
-            pod.firing, pod.fire_at = True, now + 1.5
+            pod.firing, pod.fire_at = True, now + sk["cadence"]
         elif not aimed and pod.firing:
             out += rio([0xB0, 0xA5]) + rio([0xB0, 0xA6]) + rio([0xB0, 0xA7])
             pod.firing = False
@@ -1139,6 +1143,18 @@ class Hub:
             print("hub: %d. %s - %d zones, %.0f m, score %.0f" % (k + 1, pod.name or "Pod %d" % pod.node,
                   getattr(m, "zones_passed", 0) if m else 0, getattr(m, "dist", 0.0) if m else 0,
                   getattr(m, "score", 0.0) if m else 0), flush=True)
+
+    # The CPU pilots' skill (--bot-skill): 1 a rookie - sloppy aim, slow to
+    # react, slow on the trigger, standing to trade fire; 2 a regular -
+    # strafes, leads, tips the torso, a little looser and slower than
+    # 3, a veteran - everything at its sharpest (the pilots as they were
+    # before there were levels).
+    SKILLS = {1: {"tol": 3.0, "react": 1.2, "cadence": 2.5, "lead": False, "pitch": False, "strafe": False},
+              2: {"tol": 1.6, "react": 0.6, "cadence": 1.8, "lead": True, "pitch": True, "strafe": True},
+              3: {"tol": 1.0, "react": 0.25, "cadence": 1.5, "lead": True, "pitch": True, "strafe": True}}
+
+    def skill(self):
+        return self.SKILLS.get(int(getattr(self.args, "bot_skill", 3) or 3), self.SKILLS[3])
 
     def credited(self):
         """Kills as scored: a Mech destroyed may be told by more than one
@@ -1473,6 +1489,8 @@ def main(argv):
     ap.add_argument("--settle", type=float, default=12.0,
                     help="seconds before a CPU pilot touches the controls")
     ap.add_argument("--fire-range", type=float, default=800.0)
+    ap.add_argument("--bot-skill", type=int, choices=(1, 2, 3), default=int(os.environ.get("HUB_BOT_SKILL", "2") or 2),
+                    help="3.0: the CPU pilots' skill - 1 rookie, 2 regular, 3 veteran")
     ap.add_argument("--heat", action="store_true", default=bool(os.environ.get("HUB_HEAT")),
                     help="3.0: heat on - overheating shuts a Mech down, cooks off its ammunition (the game's options bit 0)")
     ap.add_argument("--damage", type=float, default=float(os.environ.get("HUB_DAMAGE", "1") or 1),

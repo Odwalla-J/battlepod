@@ -68,6 +68,7 @@ The 1990s cockpit's game, run from its own firmware. On the launcher's
 | Start | at the map's drop points, or in a ring on open ground |
 | Destroyed | drop in again after 10 or 20 seconds, or out of the battle |
 | Damage | each hit as the game made it, twice that (the default) or three times |
+| CPU skill | rookie (stands and trades fire, slow to react), regular (the default: strafes, leads) or veteran (sharpest aim, quickest trigger) |
 | Heat | off (the default), or on: the game's own heat - see below |
 | Keypad | off (the default), or on: the number keys are the pod's keypad |
 | Time limit | none, or a length; the match ends with its result on every screen |

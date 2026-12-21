@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **CPU pilots' skill: rookie, regular, veteran.** `hub.py --bot-skill 1-3`
+  (`HUB_BOT_SKILL`), *CPU skill* on the launcher's BattleTech 3.0 page and
+  *CPU pilots* in the console's match setup; regular by default. A rookie
+  stands and trades fire, takes 1.2 s to react to a new target, aims three
+  times as loosely and presses the trigger every 2.5 s; a regular strafes,
+  leads and tips its torso, reacts in 0.6 s, aims 1.6 times as loosely and
+  fires every 1.8 s; a veteran is everything at its sharpest (0.25 s, every
+  1.5 s) - the pilots as they were before levels.
+
 - **CPU pilots strafe: stop and pop.** Within 400 m a bot circles its foe at
   about 110 m, turning the other way every 6-14 s or when hit hard, and plants
   for each volley - legs turned to face the foe, since the shots follow the
@@ -17,8 +26,7 @@ All notable changes to this project are documented here. The format follows
   3.5 minutes: it took 0-9 hits against 4 standing, and dealt 13-21 against
   33 - much harder to hit, a third less damage. `HUB_BOT_STRAFE=0` off,
   `HUB_BOT_POP=move,plant` (1,2 s). The hub now credits hits by shooter from
-  the owners' `0xEA` reports (`hub: pod N dealt`). Unfinished: skill levels
-  and Red Planet's racers.
+  the owners' `0xEA` reports (`hub: pod N dealt`). 
 
 - **CPU pilots aim better.** Measured first (`hub: aim` at the end of every
   hub run: trigger presses by what made them hard, and the hits each
