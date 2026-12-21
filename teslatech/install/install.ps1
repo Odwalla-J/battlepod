@@ -21,19 +21,19 @@
 #   6. the pod's number (data\pod.ini) - the console can change it later
 #   7. setup-kiosk.ps1: automatic sign-in, TeslaTech as the shell, no sleep,
 #      USB power saving off, firewall, lock-down
-#   8. the computer's name: TT-POD1..4 / TT-CONSOLE (-KeepName to leave it)
+#   8. the computer's name: TT-POD1..16 / TT-CONSOLE (-KeepName to leave it)
 #   9. with -Address: a fixed address on the centre's network adapter (last,
 #      as it can cut an SSH session that came in on that adapter)
 # Then restart (-Restart does it): the PC comes up in TeslaTech.
 # A log of every step: <Dest>\data\logs\install-<date>.log
 param(
     [ValidateSet("pod", "console")][string]$Role = "pod",
-    [ValidateRange(0, 4)][int]$Pod = 0,
+    [ValidateRange(0, 16)][int]$Pod = 0,     # a centre has up to 16 pods
     [string]$Source = "",
     [string]$Dest = "C:\TeslaTech",
     [string]$User = $env:USERNAME,
     [string]$Password = "",
-    [string]$Address = "",          # e.g. 10.10.0.11/24 ("auto": console .10, pod N .1N on 10.10.0.0/24)
+    [string]$Address = "",          # e.g. 10.10.0.11/24 ("auto": console .10, pod N .(10+N): .11-.26, on 10.10.0.0/24)
     [string]$Adapter = "",          # the centre's network adapter (default: the one wired adapter that is up)
     [switch]$KeepName,
     [switch]$SkipCopy,
@@ -83,7 +83,7 @@ $os = Get-CimInstance Win32_OperatingSystem
 Say "TeslaTech $Role$(if ($Role -eq 'pod') { " $Pod" }) on $($env:COMPUTERNAME): $($os.Caption) $($os.Version), $([math]::Round($os.TotalVisibleMemorySize / 1MB, 1)) GB"
 if (-not [Environment]::Is64BitOperatingSystem) { throw "TeslaTech needs 64-bit Windows" }
 if ([int]$os.BuildNumber -lt 17763) { throw "TeslaTech needs Windows 10 1809 or later (this is build $($os.BuildNumber))" }
-if ($Role -eq "pod" -and ($Pod -lt 1 -or $Pod -gt 4)) { throw "a pod needs its number: -Pod 1, 2, 3 or 4" }
+if ($Role -eq "pod" -and ($Pod -lt 1 -or $Pod -gt 16)) { throw "a pod needs its number: -Pod 1 to 16" }
 if (-not $SkipCopy) {
     if (-not (Test-Path (Join-Path $Source "teslatech\boot.py"))) { throw "no TeslaTech at -Source $Source" }
     if ((Resolve-Path $Source).Path.TrimEnd("\") -ieq $Dest.TrimEnd("\")) { $SkipCopy = $true; Say "(already in ${Dest}: nothing to copy)" }
@@ -176,7 +176,7 @@ if (-not $KeepName -and $env:COMPUTERNAME -ne $name) {
 # 9. the centre's network
 if ($Address) {
     if ($Address -eq "auto") {
-        $Address = if ($Role -eq "pod") { "10.10.0.1$Pod/24" } else { "10.10.0.10/24" }
+        $Address = if ($Role -eq "pod") { "10.10.0.$(10 + $Pod)/24" } else { "10.10.0.10/24" }
     }
     $ip, $bits = $Address.Split("/")
     if (-not $bits) { $bits = 24 }

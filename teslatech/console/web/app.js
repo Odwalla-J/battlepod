@@ -18,6 +18,13 @@ const STATE = { idle: "Idle", selected: "Awaiting setup", setup: "Set up - stand
   ingame: "In game", ended: "Match over" };
 
 let S = null;                   // the engine's state, as last pushed
+// The centre's pods, 1..N (Settings: up to 16; 4 by default). Their grids
+// take up to 8 a row.
+const podNums = () => Array.from({ length: (S && S.pod_count) || 4 }, (_, i) => i + 1);
+function podColumns() {
+  const n = podNums().length;
+  document.documentElement.style.setProperty("--pod-cols", String(n <= 8 ? n : 8));
+}
 let screen = "home", focus = 0, service = false;
 const stage = createStage($("#stage"));
 
@@ -69,7 +76,7 @@ function confirmBox(title, text, yes, danger) {
 })();
 
 const es = new EventSource("/api/events");
-es.onmessage = e => { const first = !S; S = JSON.parse(e.data); if (first) start(); render(); };
+es.onmessage = e => { const first = !S; S = JSON.parse(e.data); podColumns(); if (first) start(); render(); };
 
 // ------------------------------------------------------------ screens
 function go(name) {
@@ -111,6 +118,9 @@ function render() {
     if (S.volume && document.activeElement !== vol) { vol.value = S.volume.centre; $("#vol-all-v").textContent = S.volume.centre; }
     renderUpdates();
     if (document.activeElement !== $("#camera")) $("#camera").value = S.camera ? "1" : "0";
+  if (!$("#pod-count").options.length)
+    $("#pod-count").innerHTML = Array.from({ length: S.max_pods || 16 }, (_, i) => `<option>${i + 1}</option>`).join("");
+  if (document.activeElement !== $("#pod-count")) $("#pod-count").value = String(S.pod_count || 4);
     const sv = S.server || {}, ro = sv.roster || {};
     const since = t => t ? new Date(t * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "";
     const ok = sv.online === true || (sv.online == null && ro.source === "server");
@@ -184,7 +194,7 @@ function renderGame() {
   $("#game-name").textContent = g.name;
   $("#game-blurb").textContent = BLURB[g.id] || "";
   renderMatch(g);
-  $("#game-pods").innerHTML = [1, 2, 3, 4].map(n => {
+  $("#game-pods").innerHTML = podNums().map(n => {
     const p = S.pods.find(p => p.num === n);
     const [cls, txt] = podLook(p, g);
     return `<li><span class="dot ${cls}"></span><span class="n">POD ${n}</span><span class="s">${esc(txt)}</span></li>`;
@@ -210,7 +220,7 @@ function seatsList(m) {
     const o = f && f.options.find(o => o[0] === v);
     return o ? o[1] : v;
   };
-  return `<ul class="match-seats">${[1, 2, 3, 4].map(n => {
+  return `<ul class="match-seats">${podNums().map(n => {
     const s = m.seats[n];
     return `<li><b>POD ${n}</b>${s ? `${esc(s.pilot)} &middot; <span style="color:var(--muted)">${esc(name("vehicle", s.vehicle))}, ${esc(s.color || "")}</span>` : `<span style="color:var(--dim)">empty</span>`}</li>`;
   }).join("")}</ul>`;
@@ -305,7 +315,7 @@ async function openSetup() {
     toast("The pilots server is not answering: seating from the console's copy", true);
   const cur = S.match && S.match.game === S.game ? S.match : null;
   SETUP.draft = { settings: Object.assign({}, cur ? cur.settings : su.settings), seats: {} };
-  for (const n of [1, 2, 3, 4]) {
+  for (const n of podNums()) {
     const d = su.seats[n].defaults, prev = cur ? cur.seats[n] : su.seats[n].last;
     SETUP.draft.seats[n] = Object.assign({}, d, prev || {}, prev ? {} : { pilot: "" });
   }
@@ -342,7 +352,7 @@ function buildSetup() {
     const img = $(`[data-pic="${el.dataset.set}"]`);
     if (img) { const p = picOf(sc.settings.find(f => f.key === el.dataset.set), el.value); img.hidden = !p; if (p) img.src = p; }
   }));
-  $("#setup-seats").innerHTML = [1, 2, 3, 4].map(n => {
+  $("#setup-seats").innerHTML = podNums().map(n => {
     const st = d.seats[n], p = S.pods.find(p => p.num === n), [cls, txt] = podLook(p, g);
     const vf = sc.seat.find(f => f.key === "vehicle"), others = sc.seat.filter(f => f.key !== "vehicle");
     return `<div class="seat ${st.pilot ? "" : "empty"}" data-n="${n}">
@@ -396,7 +406,7 @@ function wireSeat(card, n) {
 $("#setup-cancel").onclick = () => go("game");
 $("#setup-send").onclick = async () => {
   const d = SETUP.draft, seats = {};
-  for (const n of [1, 2, 3, 4]) seats[n] = d.seats[n].pilot ? d.seats[n] : null;
+  for (const n of podNums()) seats[n] = d.seats[n].pilot ? d.seats[n] : null;
   const r = await act("/api/match/setup", { settings: d.settings, seats });
   if (r) go("game");
 };
@@ -415,8 +425,8 @@ function podLook(p, g) {
 // ---- the pods along the bottom
 function renderPodbar() {
   const bar = $("#podbar");
-  if (bar.children.length !== 4) {
-    bar.innerHTML = [1, 2, 3, 4].map(n => `<div class="podtab" data-n="${n}"><span class="num">${n}</span>
+  if (bar.children.length !== podNums().length) {
+    bar.innerHTML = podNums().map(n => `<div class="podtab" data-n="${n}"><span class="num">${n}</span>
       <div class="what"><div class="st"></div><div class="sub"></div></div><span class="dot"></span></div>`).join("");
     $$(".podtab", bar).forEach(t => (t.onclick = () => go("pods")));
   }
@@ -435,7 +445,7 @@ function ago(s) { return s < 90 ? s + " s ago" : s < 5400 ? Math.round(s / 60) +
 function renderPods() {
   const grid = $("#pod-grid");
   if (document.activeElement && document.activeElement.dataset && document.activeElement.dataset.podvol) return;   // (a level being set)
-  grid.innerHTML = [1, 2, 3, 4].map(n => {
+  grid.innerHTML = podNums().map(n => {
     const p = S.pods.find(p => p.num === n);
     if (!p) return `<div class="podcard empty"><div>Pod ${n}<br><small>not found on the network</small></div></div>`;
     const [cls, txt] = podLook(p, game(S.game));
@@ -473,7 +483,7 @@ function renderPods() {
     <span class="pill warn">${p.num ? "Pod " + p.num + " twice" : "New pod"}</span>
     <span style="font-size:19px">${esc(p.name)} at ${esc(p.address)}</span>
     <span style="color:var(--muted)">Make this pod number:</span>
-    ${[1, 2, 3, 4].map(n => `<button class="small" data-num="${n}">${n}</button>`).join("")}
+    ${podNums().map(n => `<button class="small" data-num="${n}">${n}</button>`).join("")}
     <button class="small" data-a="identify">Identify</button></div>`).join("");
   $$("#pod-extra .panel").forEach(el => {
     $$("[data-num]", el).forEach(b => (b.onclick = () => act(`/api/pod/${encodeURIComponent(el.dataset.key)}/config`, { number: +b.dataset.num }, "Pod number set")));
@@ -619,6 +629,8 @@ async function loadPrinters() {
   $("#paper").value = String(pr.width || 576);
 }
 $("#printer").onchange = () => act("/api/printer", { name: $("#printer").value }, "Receipt printer set");
+$("#pod-count").onchange = () => act("/api/centre/pods", { pods: +$("#pod-count").value },
+  `The centre has ${$("#pod-count").value} pods`);
 $("#camera").onchange = () => act("/api/spectator/camera", { on: $("#camera").value === "1" },
   $("#camera").value === "1" ? "The camera joins from the next setup" : "No camera from the next setup");
 $("#paper").onchange = () => act("/api/printer", { width: $("#paper").value }, "Paper width set");

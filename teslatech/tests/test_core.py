@@ -167,6 +167,37 @@ class ConsoleSetup(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.match_setup({"seats": {}})
 
+    def test_sixteen_pods(self):
+        """A centre of up to 16 pods: seats past the fourth, the defaults
+        round again, and a game's own limit (MW4: 16 players, bots too)."""
+        from teslatech.console import main as cm
+        from teslatech.common import proto
+        c = cm.Console.__new__(cm.Console)
+        c.s = conf.Settings("console-test16.ini", cm.DEFAULTS)
+        c.game, c.match, c.setups = "rp4", None, {}
+        c.save_state = lambda: None
+        c.push_setup = c.prepare = c.bump = c.cancel_prepare = lambda *a: None
+        self.assertEqual(c.pod_count(), 4)
+        c.s.set("centre", "pods", 40)
+        self.assertEqual(c.pod_count(), proto.MAX_PODS)                       # 16 at most
+        c.s.set("centre", "pods", 16)
+        self.assertEqual(list(c.pod_numbers()), list(range(1, 17)))
+        su = c.setup_for("rp4")
+        self.assertEqual(len(su["seats"]), 16)
+        self.assertEqual(su["seats"]["5"]["defaults"]["color"], su["seats"]["1"]["defaults"]["color"])
+        r = c.match_setup({"settings": {"map": "wise"},
+                           "seats": {"14": {"pilot": "Ace", "vehicle": "speck"}, "3": {"pilot": "Bo", "vehicle": "speck"}}})
+        self.assertEqual(r["message"], "Sent to the pods")
+        self.assertEqual(c.match["seats"]["14"]["pilot"], "Ace")
+        c.s.set("centre", "pods", 4)
+        c.match_setup({"settings": {"map": "wise"}, "seats": {"14": {"pilot": "Ace", "vehicle": "speck"},
+                                                              "1": {"pilot": "Bo", "vehicle": "speck"}}})
+        self.assertIsNone(c.match["seats"].get("14"))                         # not a pod of a 4-pod centre
+        from teslatech import games
+        ad = games.adapter("firestorm")
+        if ad is not None:
+            self.assertEqual(getattr(ad, "MAX_SEATS", None), 16)
+
 
 def tearDownModule():
     shutil.rmtree(TMP, ignore_errors=True)

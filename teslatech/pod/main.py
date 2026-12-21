@@ -27,7 +27,7 @@ Commands (TCP 8895, HTTP, JSON; only from the centre's own network):
     POST /service           {"in": true | false}
     POST /identify          {"seconds": 8}
     POST /test              {"pattern": "bars" | "grid" | "white" | ... | "off", "seconds": 30}
-    POST /config            {"number": 1-4, "name": "..."}
+    POST /config            {"number": 1-16, "name": "..."}
     POST /app               {"action": "restart" | "exit"}     (exit: to Windows)
     POST /power             {"action": "restart" | "shutdown"}
     POST /volume            {"volume": 0-100} - this PC's sound (Windows' master volume)
@@ -124,7 +124,7 @@ class Pod:
     # ------------------------------------------------------------ settings
     def num(self):
         n = self.s.int("pod", "number", 0)
-        return n if 1 <= n <= 4 else 0
+        return n if 1 <= n <= proto.MAX_PODS else 0
 
     def name(self):
         return self.s.get("pod", "name") or sysinfo.computer_name()
@@ -378,7 +378,7 @@ class Pod:
     def cmd_config(self, b):
         if "number" in b:
             n = int(b["number"])
-            if not 1 <= n <= 4:
+            if not 1 <= n <= proto.MAX_PODS:
                 raise ValueError("a pod is number 1 to 4")
             self.s.set("pod", "number", n)
             log.info("pod number set to %d", n)

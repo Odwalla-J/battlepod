@@ -34,7 +34,7 @@ record of how that board was worked out is all here. But it has grown into
 everything a centre needs around it: an emulator for the original pods' own
 firmware, shims that run VWE's later Windows pod games on a modern PC, a
 launcher with pilots and careers, firmware for new cockpit hardware, and
-**TeslaTech**, the kiosk software that runs a real centre of four pods and an
+**TeslaTech**, the kiosk software that runs a real centre of up to 16 pods (four to start) and an
 operator console.
 
 > **No VWE or Microsoft code or data is in this repository.** You supply your

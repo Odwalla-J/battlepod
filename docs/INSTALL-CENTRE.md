@@ -1,6 +1,7 @@
 # Installing the centre: pods and console on Windows 10
 
-The centre is five PCs on their own switch: four pods and the console. Each
+The centre is its pods - up to 16, the system's limit; four to start - and the
+console, on their own switch. Each
 one runs Windows 10 and boots straight into TeslaTech, the centre's software
 (`teslatech/`, see [TESLATECH-DESIGN.md](TESLATECH-DESIGN.md)). One set-up kit
 installs any of them.
@@ -16,7 +17,7 @@ bash teslatech/tools/make-installer.sh          (in battlepod: the kit, ..\Tesla
 
 ```
 TeslaTech-Setup\
-  Install-Pod.cmd        a pod: asks its number (1-4), the account's password, the fixed address
+  Install-Pod.cmd        a pod: asks its number (1-16), the account's password, the fixed address
   Install-Console.cmd    the console
   Check-PC.cmd           a report on the PC; changes nothing
   Uninstall.cmd          back to a normal desktop
@@ -98,8 +99,8 @@ will run TeslaTech. Leave out `-Address` while the PCs are on another network
 | Windows quietened | `tidy-windows.ps1`, below |
 | Pod number | `data\pod.ini`; the console can change it later |
 | Kiosk | `setup-kiosk.ps1`: automatic sign-in, TeslaTech as the account's shell (no desktop, no taskbar), no sleep or screen-off, USB and PCIe power saving off, TeslaTech's firewall rules (local subnet only), no Task Manager, Ctrl+Alt+Del with only restart and shut down |
-| Name | TT-POD1..4 or TT-CONSOLE (`-KeepName` to leave it) |
-| Address | with `-Address auto`: 10.10.0.10 for the console, 10.10.0.11-14 for the pods, no gateway, the network Private (`-Adapter` names the console's centre adapter) |
+| Name | TT-POD1..16 or TT-CONSOLE (`-KeepName` to leave it) |
+| Address | with `-Address auto`: 10.10.0.10 for the console, 10.10.0.(10+N) for pod N - .11 to .26 - no gateway, the network Private (`-Adapter` names the console's centre adapter) |
 
 `tidy-windows.ps1` - every value and service it touches is journalled first
 (`data\tidy-undo.json`) so `-Undo` puts it back:

@@ -101,7 +101,7 @@ button.small.on { background: rgba(var(--accent-rgb), .25); border-color: rgba(v
 #game-pods .s { flex: 1; }
 
 /* ---- pods */
-#pod-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+#pod-grid { display: grid; grid-template-columns: repeat(var(--pod-cols, 4), 1fr); gap: 18px; }
 .podcard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; min-height: 420px;
   display: flex; flex-direction: column; gap: 12px; transition: border-color .3s; }
 .podcard.offline { opacity: .55; }
@@ -131,7 +131,7 @@ button.small.on { background: rgba(var(--accent-rgb), .25); border-color: rgba(v
 
 /* ---- the pods along the bottom */
 #podbar { position: fixed; left: 0; right: 0; bottom: 0; height: 132px; z-index: 5; display: grid;
-  grid-template-columns: repeat(4, 1fr); gap: 14px; padding: 16px 40px 26px;
+  grid-template-columns: repeat(var(--pod-cols, 4), 1fr); gap: 14px; padding: 16px 40px 26px;
   background: linear-gradient(0deg, rgba(0,0,0,.75), transparent); }
 .podtab { display: flex; align-items: center; gap: 16px; padding: 14px 20px; border-radius: var(--radius);
   background: var(--panel); border: 1px solid var(--line); cursor: pointer; transition: border-color .3s, background .3s; }

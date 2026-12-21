@@ -1,7 +1,7 @@
 TeslaTech set-up kit - Windows 10, 64-bit
 ==========================================
 
-One kit for every PC of the centre: four pods and the console.
+One kit for every PC of the centre: the pods (up to 16) and the console.
 
 Before: Windows 10 (22H2), a local account that signs in, the PC's drivers
 (graphics, chipset; Windows Update finds them), and in the BIOS
@@ -9,7 +9,7 @@ Before: Windows 10 (22H2), a local account that signs in, the PC's drivers
 
 On each PC, signed in as the account that will run TeslaTech:
 
-  Install-Pod.cmd       a pod: asks its number (1-4)
+  Install-Pod.cmd       a pod: asks its number (1-16)
   Install-Console.cmd   the console
   Check-PC.cmd          a report on the PC (changes nothing)
   Uninstall.cmd         back to a normal desktop

@@ -54,7 +54,8 @@ DEFAULTS = {
     "models": {"dir": "", "bt3": "atlas", "firestorm": "mad_cat", "ultimate": "daishi"},
     "printer": {"name": "", "width": "576", "cut": "1"},
     "server": {"url": "http://127.0.0.1:8770"},
-    "volume": {"centre": "80", "pod1": "100", "pod2": "100", "pod3": "100", "pod4": "100"},
+    "volume": {"centre": "80"},                # podN: each pod's own level, 100 when unset
+    "centre": {"pods": "4"},                   # how many pods this centre has, 1 to proto.MAX_PODS
 }
 EXIT_TO_WINDOWS, EXIT_RESTART = 3, 4
 POD_GET = {"status", "inputs", "log", "settings"}
@@ -162,15 +163,15 @@ class Console:
 
     def volumes(self):
         return {"centre": self.s.int("volume", "centre", 80),
-                "pods": {n: self.s.int("volume", "pod%d" % n, 100) for n in range(1, 5)}}
+                "pods": {n: self.s.int("volume", "pod%d" % n, 100) for n in self.pod_numbers()}}
 
     def set_volume(self, body):
         if "centre" in body:
             self.s.set("volume", "centre", max(0, min(100, int(body["centre"]))))
         if "pod" in body:
             n = int(body["pod"])
-            if not 1 <= n <= 4:
-                raise ValueError("pods are 1 to 4")
+            if not 1 <= n <= proto.MAX_PODS:
+                raise ValueError("pods are 1 to %d" % proto.MAX_PODS)
             self.s.set("volume", "pod%d" % n, max(0, min(100, int(body.get("level", 100)))))
         self.pushed_volume = {}
         with self.lock:
@@ -280,7 +281,16 @@ class Console:
                 "models": self.models(), "windowed": self.windowed, "seq": self.seq,
                 "playable": sorted(games.ADAPTERS), "match": self.match_state(), "server": self.uploads.status(),
                 "updates": self.updater.state(), "volume": self.volumes(),
-                "stray": self.stray(), "camera": self.s.get("spectator", "camera", "0").strip() == "1"}
+                "stray": self.stray(), "camera": self.s.get("spectator", "camera", "0").strip() == "1",
+                "pod_count": self.pod_count(), "max_pods": proto.MAX_PODS}
+
+    def pod_count(self):
+        """How many pods this centre has (Settings; 4 by default, 16 at most)."""
+        st = getattr(self, "s", None)
+        return max(1, min(proto.MAX_PODS, st.int("centre", "pods", 4) if st else 4))
+
+    def pod_numbers(self):
+        return range(1, self.pod_count() + 1)
 
     # ------------------------------------------------------------ what the operator does
     def select(self, gid):
@@ -311,9 +321,10 @@ class Console:
         settings = {f["key"]: f["default"] for f in sc["settings"]}
         settings.update({k: v for k, v in (last.get("settings") or {}).items() if k in settings})
         seats = {}
-        for n in range(1, 5):
+        sd = sc.get("seat_defaults") or [{}]
+        for n in self.pod_numbers():
             d = {f["key"]: f["default"] for f in sc["seat"]}
-            d.update(sc.get("seat_defaults", [{}] * 4)[n - 1])
+            d.update(sd[(n - 1) % len(sd)])         # (a game's defaults go round again past its list)
             seats[str(n)] = {"defaults": d, "last": (last.get("seats") or {}).get(str(n))}
         return {"game": gid, "schema": sc, "settings": settings, "seats": seats}
 
@@ -332,7 +343,7 @@ class Console:
                 raise ValueError("%s: no such choice %s" % (f["label"], v))
             settings[f["key"]] = v
         seats, names = {}, set()
-        for n in range(1, 5):
+        for n in self.pod_numbers():
             raw = (body.get("seats") or {}).get(str(n))
             if not raw or not str(raw.get("pilot") or "").strip():
                 seats[str(n)] = None
@@ -350,6 +361,10 @@ class Console:
             seats[str(n)] = seat
         if not names:
             raise ValueError("seat at least one pilot")
+        most = getattr(ad, "MAX_SEATS", None)
+        bots = int(settings.get("bots") or 0) if str(settings.get("bots") or "0").isdigit() else 0
+        if most and len(names) + bots > most:
+            raise ValueError("%s takes %d players at most, CPU pilots included" % ((game(gid) or {}).get("name", gid), most))
         self.setups[gid] = {"settings": settings, "seats": seats}
         self.save_state()
         self.cancel_prepare()
@@ -366,7 +381,7 @@ class Console:
         """The seated pods with their addresses, in pod order."""
         pods = {p["num"]: p for p in self.pod_list() if p["num"] and p["online"] and p["service"]}
         out = []
-        for n in range(1, 5):
+        for n in self.pod_numbers():
             seat = m["seats"].get(str(n))
             if not seat:
                 continue
@@ -915,6 +930,13 @@ class Console:
                             con.s.set("printer", "name", str(body["name"] or ""))
                         if str(body.get("width", "")) in ("384", "512", "576"):
                             con.s.set("printer", "width", body["width"])
+                        return self.reply(200, {"ok": True})
+                    if p == "/api/centre/pods":            # how many pods the centre has
+                        n = int(body.get("pods", 0))
+                        if not 1 <= n <= proto.MAX_PODS:
+                            raise ValueError("a centre has 1 to %d pods" % proto.MAX_PODS)
+                        con.s.set("centre", "pods", n)
+                        con.bump()
                         return self.reply(200, {"ok": True})
                     if p == "/api/spectator/camera":       # Firestorm's and Ultimate's own camera (games/mw4.py)
                         con.s.set("spectator", "camera", "1" if body.get("on") else "0")

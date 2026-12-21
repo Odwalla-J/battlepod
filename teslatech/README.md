@@ -55,7 +55,7 @@ Windows). The 3D 'Mechs are the Mech Bay's models (`game\profiles\mechbay\models
 
 | Section | Keys |
 |---|---|
-| `[pod]` | `number` (1-4, set from the console), `name` |
+| `[pod]` | `number` (1-16, set from the console), `name` |
 | `[screens]` | `monitorN = main / mfd / radar / aux / off` (default: monitor 1 main, 1280x480 the MFD card, 640x480 the radar) |
 | `[mfd]` | `tiles` - which head and channel each MFD is (`L:R,L:G,L:B,R:R,R:G`) |
 | `[radar]` | `rotate` = 0, 90 or 270 |

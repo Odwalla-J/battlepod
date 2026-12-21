@@ -537,6 +537,7 @@ def make(edition):
     class A:
         GAME_ID = edition
         MW4 = True              # its pod side starts at setup and runs on between matches
+        MAX_SEATS = 16          # MW4's console takes 16 players, its bots among them
 
         @staticmethod
         def schema():

@@ -80,7 +80,11 @@ everything marked *proposed* is open to change.
       pod 1     pod 2      pod 3     pod 4
 ```
 
-*Proposed* addresses: console 10.10.0.10, pods 10.10.0.11-14, so a pod's
+A centre takes up to **16 pods** (the system's limit; Firestorm's console also
+takes 16 players): the console's Settings say how many this one has, 4 to
+start, and every screen, setup and match follows that number.
+
+*Proposed* addresses: console 10.10.0.10, pods 10.10.0.11-26 (pod N at .10+N), so a pod's
 number also shows in its address. The pod number itself is set in TeslaTech's
 pod settings at install time (it does not come from the address), so a pod can
 be swapped by re-numbering it.

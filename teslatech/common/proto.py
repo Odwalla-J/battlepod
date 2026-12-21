@@ -24,6 +24,10 @@ BEACON_PORT = 5298
 WHO_PORT = 5297
 POD_PORT = 8895
 CONSOLE_PORT = 8896
+# A centre has up to 16 pods (the system's limit; Firestorm's console also
+# takes 16 players). How many this one has is the console's setting
+# [centre] pods, 4 by default.
+MAX_PODS = 16
 BEACON_EVERY = 2.0
 OFFLINE_AFTER = 6.0
 

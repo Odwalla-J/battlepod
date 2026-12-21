@@ -6,9 +6,10 @@ cd /d "%~dp0"
 echo.
 echo  TeslaTech - install a POD
 echo.
-set /p POD=Which pod is this (1, 2, 3 or 4)? 
+set /p POD=Which pod is this (1 to 16)? 
 set /p PW=This Windows account's password (Enter if it has none): 
-set /p ADDR=Give it the centre's fixed address 10.10.0.1%POD%? (y/n): 
+set /a OCTET=10+POD
+set /p ADDR=Give it the centre's fixed address 10.10.0.%OCTET%? (y/n): 
 set EXTRA=
 if /i "%ADDR%"=="y" set EXTRA=-Address auto
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0TeslaTech\teslatech\install\install.ps1" -Role pod -Pod %POD% -Password "%PW%" %EXTRA% -Apply

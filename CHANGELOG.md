@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Up to 16 pods.** TeslaTech had four built in; a centre now has as many
+  as the console's Settings say - *Pods in this centre*, 1 to 16 (the
+  system's limit), 4 by default. The console's screens lay out up to 8 pods
+  a row; setups seat any of them, a game's per-pod defaults (colours, teams)
+  going round again past its list; Firestorm and Ultimate refuse more than
+  16 players, CPU pilots included (MW4's console's limit). Pods take numbers
+  1-16; the installer names them TT-POD1..16 and gives pod N 10.10.0.(10+N)
+  (pods 1-4 keep .11-.14).
+
 - **A set-up kit for the centre's PCs** ([docs/INSTALL-CENTRE.md](docs/INSTALL-CENTRE.md)):
   `teslatech/install/install.ps1` makes a Windows 10 PC a pod (1-4) or the
   console - copies TeslaTech to `C:\TeslaTech` (keeping a reinstalled PC's data
