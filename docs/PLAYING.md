@@ -128,9 +128,11 @@ pending).
 **The CPU pilots** each pick a target - the nearest, a person counting as half
 as far, one already hurt counting for more - and stay on it until it is
 destroyed, gone from sight for three seconds or far out of reach. They close
-to where every weapon reaches, fire only when the target is within a 'Mech's
-half width of their line of fire, walk round a building that keeps eating their
-shots, and break off - running and weaving for a few seconds - when they are
+to where every weapon reaches, and fire only when the target is within a
+'Mech's half width of their line of fire and they have stopped swinging round.
+They aim where the target will be - leading it by its speed - and tip the
+torso up or down to its height on sloping ground. They walk round a building
+that keeps eating their shots, and break off - running and weaving for a few seconds - when they are
 badly hurt and under heavy fire.
 
 | | |

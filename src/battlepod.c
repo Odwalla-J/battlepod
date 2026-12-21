@@ -3420,8 +3420,16 @@ static void heat_tick(void)
 		}
 		printf("auto-override: typed %04X\n", (unsigned)(v & 0xFFFF));
 	}
-	if (g_clock_val - told >= 100) {
-		uint8_t t[5] = { 'T', (uint8_t)g_netnode, (uint8_t)(heat >> 8), (uint8_t)heat, (uint8_t)(v != 0) };
+	if (g_clock_val - told >= 20) {			/* (five times a second) */
+		/* (and the torso's tip, degrees x 10 - +0x100, which analog A3
+		 * moves: the CPU pilots aim up and down by it) */
+		uint32_t pf = m68k_read_memory_32(mech + 0x100);
+		float pitch;
+		int16_t p10;
+		memcpy(&pitch, &pf, 4);
+		p10 = (int16_t)(pitch > 3000.0f ? 30000 : pitch < -3000.0f ? -30000 : (int)(pitch * 10.0f));
+		uint8_t t[7] = { 'T', (uint8_t)g_netnode, (uint8_t)(heat >> 8), (uint8_t)heat, (uint8_t)(v != 0),
+				 (uint8_t)((uint16_t)p10 >> 8), (uint8_t)p10 };
 		told = g_clock_val;
 		net_send(t, sizeof t);
 	}

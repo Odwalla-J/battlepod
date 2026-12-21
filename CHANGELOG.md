@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **CPU pilots aim better.** Measured first (`hub: aim` at the end of every
+  hub run: trigger presses by what made them hard, and the hits each
+  earned): presses while the bot was still turning hit nothing, so a bot no
+  longer fires while it swings faster than 8 degrees a second. It leads a
+  moving foe - aiming where it will be, from the velocity of its position
+  reports, 0.15 s plus the distance at 800 m/s ahead. And it tips its torso
+  to the foe's height: analog `A3` moves the torso's tip (`+0x100`, degrees,
+  at a rate) and `A4` its twist (`+0xFC`); each 3.0 pod now reports the tip
+  five times a second in its `'T'`, and the hub steers it to the angle to
+  the foe (`HUB_BOT_PITCH`, -1; 0 off). From the drop points: 9.4 hits a
+  minute untipped, 10.6 and 13.1 tipped, 8.3 tipped the wrong way. Leading
+  made no measurable difference in these fights, where most targets stand;
+  TARGET SELECT (button 40) made none to accuracy. `HUB_BOT_LEAD=0` turns
+  leading off.
+
 - **BattleTech 3.0's CPU pilots hold a target and break off under fire.** A
   bot now stays on one target until it is destroyed, unseen for 3 s or far
   out of reach, rather than choosing again every tenth of a second, so the

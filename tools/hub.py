@@ -130,6 +130,7 @@ class Hub:
         self.args = args
         self.damage = float(getattr(args, "damage", 1.0) or 1.0)
         self.hit_times = {}     # thing -> times it was hit
+        self.aimstats = {}      # press kind -> [presses, hits]
         self.gf = os.environ.get("VWE_GAME_FILES")
         if not self.gf:
             sys.exit("hub: set VWE_GAME_FILES")
@@ -436,6 +437,8 @@ class Hub:
                 pod = self.pod(data[1])
                 if pod:
                     pod.heat, pod.heat_pending, pod.heat_at = (data[2] << 8) | data[3], bool(data[4]), time.time()
+                    if len(data) >= 7:              # the torso's tip, degrees x 10 (+0x100)
+                        pod.pitch = struct.unpack_from(">h", data, 5)[0] / 10.0
 
     def pod(self, node):
         return next((p for p in self.pods if p.node == node), None)
@@ -455,6 +458,11 @@ class Hub:
             return
         if src:
             src.ops[op] = src.ops.get(op, 0) + 1
+        if op == 0xBA and src and getattr(src, "press_kind", None):
+            # (HUB_AIMSTATS: a hit, credited to the shooter's last press)
+            k = src.press_kind
+            self.aimstats[k] = self.aimstats.get(k, [0, 0])
+            self.aimstats[k][1] += 1
         if op == 0xBA and len(packet) >= 0x20 and self.damage != 1.0:
             # A hit on a Mech another pod owns: the shooter's pod sends the
             # owner the target (+0x08), the shooter (+0x0C), where it struck
@@ -588,7 +596,14 @@ class Hub:
             thing, = struct.unpack_from(">l", packet, 0x08)
             x, y, z, h, _fc, sp = struct.unpack_from(">ffffff", packet, 0x0C)
             m = self.mechs.setdefault(thing, Mech(thing))
-            m.x, m.y, m.z, m.heading, m.speed, m.seen = x, y, z, h, sp, time.time()
+            t = time.time()
+            if m.seen and 0.03 < t - m.seen < 1.0:
+                # (its velocity in metres a second, smoothed: what the CPU
+                # pilots lead it by)
+                dt = t - m.seen
+                m.vx = 0.6 * getattr(m, "vx", 0.0) + 0.4 * (x - m.x) / dt
+                m.vy = 0.6 * getattr(m, "vy", 0.0) + 0.4 * (y - m.y) / dt
+            m.x, m.y, m.z, m.heading, m.speed, m.seen = x, y, z, h, sp, t
         if op in CONSOLE_OPS:
             return
         if node == 0xFE:
@@ -830,6 +845,13 @@ class Hub:
             foe = min(foes, key=lambda m: math.hypot(m.x - me.x, m.y - me.y) * (0.5 if m.thing in humans else 1.0))
         dx, dy = foe.x - me.x, foe.y - me.y
         dist = math.hypot(dx, dy)
+        if smart and os.environ.get("HUB_BOT_LEAD", "1") != "0":
+            # Where the foe will be, not where it was: its position here is a
+            # tenth of a second old and more by the time the pod turns and
+            # fires, and a shell flies some 800 m a second.
+            lead = 0.15 + dist / 800.0
+            dx += getattr(foe, "vx", 0.0) * lead
+            dy += getattr(foe, "vy", 0.0) * lead
         # Heading h walks along (sin h, -cos h): 0 is -Y, 90 is +X.
         want = math.degrees(math.atan2(dx, -dy)) % 360.0
         err = (want - me.heading + 540.0) % 360.0 - 180.0
@@ -842,6 +864,7 @@ class Hub:
             if last and now > last[0]:
                 rate = ((me.heading - last[1] + 540.0) % 360.0 - 180.0) / (now - last[0])
             pod.aim_last = (now, me.heading)
+            pod.turn_rate = rate
             u = 6.0 * err - 1.5 * rate
             turn = min(0x80, int(abs(u)))
             a1, a2 = (0, turn) if u > 0 else (turn, 0)
@@ -909,12 +932,25 @@ class Hub:
             pod.aim_foe, pod.aim_at, pod.aim_hits = foe.thing, now, hit
         out = (rio([0xC0, 0xA0, throttle >> 8, throttle & 0xFF]) +
                rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
+        sign = float(os.environ.get("HUB_BOT_PITCH", "-1") or 0)
+        if smart and sign and hasattr(pod, "pitch"):
+            # The torso tipped to the foe's height (analog A3 moves the tip,
+            # +0x100, at a rate; the pod reports it): on open ground the torso
+            # stands level, on the maps' slopes a level torso shoots over or
+            # under. Measured from the drop points: 9.4 hits a minute untipped,
+            # 10.6 and 13.1 tipped (HUB_BOT_PITCH=-1, the way that helps), 8.3
+            # tipped the other way.
+            want_p = math.degrees(math.atan2(foe.z - me.z, max(dist, 1.0))) * sign
+            rate_p = max(-0x40, min(0x40, int((want_p - pod.pitch) * 8)))
+            out += rio([0xC0, 0xA3, (rate_p >> 8) & 0xFF, rate_p & 0xFF])
         # The trigger is held while the target is in front, as a pilot would
         # hold it; the weapons recycle at their own rate.
         # (smart: inside a Mech's half width, 5 m, of the line of fire - 6
         # degrees is 30 m wide at 300 m - but never under a degree)
         tol = max(1.0, math.degrees(math.atan2(5.0, max(dist, 1.0)))) if smart else 6.0
         aimed = abs(err) < tol and dist < self.args.fire_range and not hold_fire
+        if smart and abs(getattr(pod, "turn_rate", 0.0)) > 8.0:
+            aimed = False       # still swinging: every such press missed (HUB_AIMSTATS)
         if aimed and self.args.heat and smart and now - getattr(pod, "heat_at", 0) < 3.0:
             # Heat on, and the pod saying how hot its Mech is: hold fire from
             # 9 until it is down to 4 - shutdowns start at 12, the ammunition
@@ -949,6 +985,13 @@ class Hub:
             if pod.firing:
                 out += rio([0xB0, 0xA5]) + rio([0xB0, 0xA6]) + rio([0xB0, 0xA7])
             out += rio([0xB1, 0xA5]) + rio([0xB1, 0xA6]) + rio([0xB1, 0xA7])
+            # (each press, by what made it hard: the foe moving, this Mech
+            # still turning - for HUB_AIMSTATS)
+            kind = ("moving" if foe.speed * 360.0 > 8.0 else "still") + "/" + (
+                "turning" if abs(getattr(pod, "turn_rate", 0.0)) > 8.0 else "steady")
+            pod.press_kind = kind
+            self.aimstats[kind] = self.aimstats.get(kind, [0, 0])
+            self.aimstats[kind][0] += 1
             pod.firing, pod.fire_at = True, now + 1.5
         elif not aimed and pod.firing:
             out += rio([0xB0, 0xA5]) + rio([0xB0, 0xA6]) + rio([0xB0, 0xA7])
@@ -1334,6 +1377,8 @@ class Hub:
                 print("hub: closest two Mechs ended %.0f apart" % d)
             print("hub: relayed %d packets, %d of them to one pod; dropped %d forwarded"
                   % (self.relayed, self.unicast, self.forwards))
+            for kind, (presses, hit) in sorted(self.aimstats.items()):
+                print("hub: aim %-15s %4d presses, %4d hits, %.2f a press" % (kind, presses, hit, hit / max(1, presses)))
             for (sender, thing), n in sorted(self.hits.items()):
                 print("hub: pod %d reported %d damage to thing %d" % (sender, n, thing))
             for t, thing, shooter in self.kills:
