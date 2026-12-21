@@ -3428,8 +3428,14 @@ static void heat_tick(void)
 		int16_t p10;
 		memcpy(&pitch, &pf, 4);
 		p10 = (int16_t)(pitch > 3000.0f ? 30000 : pitch < -3000.0f ? -30000 : (int)(pitch * 10.0f));
-		uint8_t t[7] = { 'T', (uint8_t)g_netnode, (uint8_t)(heat >> 8), (uint8_t)heat, (uint8_t)(v != 0),
-				 (uint8_t)((uint16_t)p10 >> 8), (uint8_t)p10 };
+		/* (and its twist, +0xFC, which analog A4 moves: degrees x 10) */
+		uint32_t tf = m68k_read_memory_32(mech + 0xFC);
+		float twist;
+		int16_t t10;
+		memcpy(&twist, &tf, 4);
+		t10 = (int16_t)(twist > 3000.0f ? 30000 : twist < -3000.0f ? -30000 : (int)(twist * 10.0f));
+		uint8_t t[9] = { 'T', (uint8_t)g_netnode, (uint8_t)(heat >> 8), (uint8_t)heat, (uint8_t)(v != 0),
+				 (uint8_t)((uint16_t)p10 >> 8), (uint8_t)p10, (uint8_t)((uint16_t)t10 >> 8), (uint8_t)t10 };
 		told = g_clock_val;
 		net_send(t, sizeof t);
 	}

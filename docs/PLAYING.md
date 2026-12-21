@@ -131,7 +131,8 @@ destroyed, gone from sight for three seconds or far out of reach. They close
 to where every weapon reaches, and fire only when the target is within a
 'Mech's half width of their line of fire and they have stopped swinging round.
 They aim where the target will be - leading it by its speed - and tip the
-torso up or down to its height on sloping ground. They walk round a building
+torso up or down to its height on sloping ground. They keep moving - circling
+the target and planting to fire each volley. They walk round a building
 that keeps eating their shots, and break off - running and weaving for a few seconds - when they are
 badly hurt and under heavy fire.
 

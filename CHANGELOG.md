@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **CPU pilots strafe: stop and pop.** Within 400 m a bot circles its foe at
+  about 110 m, turning the other way every 6-14 s or when hit hard, and plants
+  for each volley - legs turned to face the foe, since the shots follow the
+  legs, not the torso's twist (twisted: 3 hits a match; facing: 21). Analog
+  `A4` turns the torso all the way round (`+0xFC`, reported in the pod's
+  `'T'`); it is kept centred. One strafing bot against two standing ones, in
+  3.5 minutes: it took 0-9 hits against 4 standing, and dealt 13-21 against
+  33 - much harder to hit, a third less damage. `HUB_BOT_STRAFE=0` off,
+  `HUB_BOT_POP=move,plant` (1,2 s). The hub now credits hits by shooter from
+  the owners' `0xEA` reports (`hub: pod N dealt`). Unfinished: skill levels
+  and Red Planet's racers.
+
 - **CPU pilots aim better.** Measured first (`hub: aim` at the end of every
   hub run: trigger presses by what made them hard, and the hits each
   earned): presses while the bot was still turning hit nothing, so a bot no
