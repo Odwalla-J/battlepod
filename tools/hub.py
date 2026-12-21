@@ -806,7 +806,12 @@ class Hub:
                    rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
             # Trigger 1 (button A5) boosts - a racer goes three times as far
             # with it, and wrecks itself: it costs more in wrecks than it wins, so
-            # it is off unless HUB_TRIGGER=A5. When on, only where the way is straight
+            # it is off unless HUB_TRIGGER=A5. (Measured: a boost cannot be
+            # braked - some 4 s climbing to ~120 m/s, throttle shut or not,
+            # ~400 m, then slowing ~15 m/s each second; A6/A7 do not stop it.
+            # It earns 60-90 points; a wall met at that speed costs ~1300. All
+            # 16 tracks: no boost 471 a racer, this rule 125, only with 850 m
+            # clear on the map and never twice running 325.) When on, only where the way is straight
             # and clear: lined up on the route 150 m and 400 m ahead, at
             # speed, no door near. (HUB_TRIGGER=A6 etc. tries another; =0
             # none.)
