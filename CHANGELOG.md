@@ -30,9 +30,18 @@ All notable changes to this project are documented here. The format follows
   off. CPU pilots fire in bursts with it on (3 s firing, 6 s cooling;
   `HUB_BOT_BURST`). Measured, three bots for 3.5 minutes: a Thor Prime
   overheated and cooked off its ammunition every 46 to 56 s whatever its
-  pilot's firing; the Loki and the Sunder did not. The keypad that answers a
-  shutdown's override code is not on the keyboard yet: a shutdown runs its
-  course, then the reactor restarts.
+  pilot's firing; the Loki and the Sunder did not.
+- **The keypad, for the override code.** A shutdown shows a four-digit code
+  on display `0x8F` (`"  %04X%02d"`: the code, the seconds left); typed on
+  the pod's keypad in time it is `SHUTDOWN AVOIDED`. With *Keypad* on (the
+  BattleTech 3.0 page; `[keypad] enabled=1`, off by default) the number keys,
+  top row or number pad, send the keypad's `D0 digit` reports. The handler
+  at `0x021328C0` passes each to the checker at `0x0213561E`, which takes the
+  digits from the first; the Mech's `+0xD0` holds the code in its low 16 bits
+  with bit 30 set while one is pending. Checked end to end with
+  `BATTLEPOD_AUTOCODE=1`, which has the cockpit type each code itself:
+  `+0xD0` `40001585`, typed 1585, `0`. An ammunition fire past heat 16 is no
+  shutdown and no code stops it.
 
 
 - **Red Planet 4's racers in the Mech Bay, and better BT3 and Red Planet

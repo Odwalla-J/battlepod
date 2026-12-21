@@ -2031,6 +2031,7 @@ static SDL_Texture *g_vt;
 static uint8_t *g_frames_buf;
 static long g_frames_n;
 static int g_view_w = 480, g_view_h = 360;
+static int  g_keypad;			/* [keypad] enabled: the number keys are the keypad */
 static int g_quit;
 
 /* ---- the cockpit's settings
@@ -2514,6 +2515,7 @@ static int live_open(const char *frames)
 	if (g_frames_n > 0 || g_mesh_id || g_rig_id || g_capture) {
 		int x = SDL_WINDOWPOS_UNDEFINED, y = SDL_WINDOWPOS_UNDEFINED, w, h;
 		g_strip = g_capture && ini_int("view", "strip", 0);
+		g_keypad = ini_int("keypad", "enabled", 0);
 		w = g_view_w * 2;
 		h = (g_view_h + (g_strip ? STRIP_H : 0)) * 2;
 		Uint32 fl = SDL_WINDOW_RESIZABLE;
@@ -2712,8 +2714,33 @@ static void live_pitch(int src, int v)
 	}
 }
 
+/* The keypad on the coaming ([keypad] enabled=1 in the settings; off, the
+ * number keys do nothing in 3.0). Its one job in a game: the override code.
+ * With heat on (hub.py --heat), a Mech past 12 counts down to a shutdown and
+ * shows a four-digit code on display 0x8F ("  CCCCss": the code, then the
+ * seconds left); typed in order on the keypad before the count runs out, it
+ * is SHUTDOWN AVOIDED. A key is a D0 report with the digit, 0 to 9 - the
+ * handler at 0x021328C0 hands it to the checker at 0x0213561E, which takes
+ * the digits from the first, as the Mech's +0xD0 holds them (the code in
+ * its low 16 bits, which digit is next above). The top row and the number
+ * pad both type. */
+
+static void live_keypad(int digit)
+{
+	uint8_t d[2] = { 0xD0, (uint8_t)digit };
+	live_report(d, 2);
+}
+
+static int live_rp(void);
+
 static void live_key(SDL_Keycode k, int down, int repeat)
 {
+	if (g_keypad && down && !repeat && !live_rp()) {
+		int digit = k >= SDLK_0 && k <= SDLK_9 ? (int)(k - SDLK_0)
+			  : k >= SDLK_KP_1 && k <= SDLK_KP_9 ? (int)(k - SDLK_KP_1) + 1
+			  : k == SDLK_KP_0 ? 0 : -1;
+		if (digit >= 0) { live_keypad(digit); return; }
+	}
 	if (down && !repeat && !g_live_moded &&
 	    (k == SDLK_a || k == SDLK_d)) {
 		live_button(0x33, 1); live_button(0x33, 0);
@@ -2937,6 +2964,25 @@ static void live_pump(uint64_t step)
 	}
 	radar_draw();
 	if (g_capture) { live_pad(); live_joy(); }
+	if (g_capture && g_keypad && getenv("BATTLEPOD_AUTOCODE") && !live_rp()) {
+		/* (BATTLEPOD_AUTOCODE: the cockpit types the override code itself
+		 * as each shutdown starts - for testing the keypad without a pilot) */
+		static uint32_t typed;
+		uint32_t mech = m68k_read_memory_32(0x0218AEE4u), v = 0;
+		if (mech >= 0x02000000u && mech < 0x02400000u) v = m68k_read_memory_32(mech + 0xD0);
+		static uint32_t seen;
+		if (v != seen) {
+			seen = v;
+			printf("autocode: +0xD0 = %08X\n", (unsigned)v);
+		}
+		if ((v & 0x40000000u) && ((v >> 26) & 0xFF) == 16 && v != typed) {
+			int sh;
+			typed = v;
+			printf("autocode: typing %04X\n", (unsigned)(v & 0xFFFF));
+			fflush(stdout);
+			for (sh = 12; sh >= 0; sh -= 4) live_keypad((int)((v >> sh) & 0xF));
+		}
+	}
 	if (g_capture) {
 		/* A weapon's recycle bar falling from ready is that weapon fired:
 		 * the shot effects take this cockpit's own shots from here. */

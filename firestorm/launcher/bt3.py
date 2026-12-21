@@ -119,6 +119,7 @@ SETTINGS = [
     ("radar", "show", "1"), ("radar", "x", ""), ("radar", "y", ""), ("radar", "w", "960"), ("radar", "h", "600"),
     ("radar", "fullscreen", "0"), ("radar", "monitor", "2"), ("radar", "page", "0"), ("radar", "range", "1"),
     ("radar", "layout", ""),
+    ("keypad", "enabled", "0"),         # the number keys as the pod's keypad: the overheat override code
     ("lamps", "x", ""), ("lamps", "y", ""), ("displays", "x", ""), ("displays", "y", ""),
     ("bargraphs", "x", ""), ("bargraphs", "y", ""),
     ("joy", "enabled", "1"), ("joy", "deadzone", "4"),

@@ -69,6 +69,7 @@ The 1990s cockpit's game, run from its own firmware. On the launcher's
 | Destroyed | drop in again after 10 or 20 seconds, or out of the battle |
 | Damage | each hit as the game made it, twice that (the default) or three times |
 | Heat | off (the default), or on: the game's own heat - see below |
+| Keypad | off (the default), or on: the number keys are the pod's keypad |
 | Time limit | none, or a length; the match ends with its result on every screen |
 
 **Drop in** starts it: your 'Mech drops from the bay, and the controls take
@@ -91,6 +92,7 @@ engine status, and a short-range radar.
 | T | A | select a target |
 | L | Y | searchlight |
 | F1 F2 F3 F4 | | radar pages: sector, map, damage, contacts |
+| 0-9 | | the keypad, for the override code (with **Keypad** on) |
 
 Any USB controller can be bound instead on **BattleTech 3.0 > Controls**, and
 the pod's own throttle, stick and pedals boards are found by name.
@@ -111,9 +113,12 @@ winner and every pilot's kills and deaths over the view.
 the game's own heat scale applies: fire too much and the heat climbs; past 12
 the message line counts **SHUTDOWN IN n SECONDS** and the 'Mech stops until
 **REACTOR RESTARTING**, and past 16 an ammunition bay can catch fire and take
-the 'Mech with it. On the pod, a keypad code (its number on the two-digit
-display) overrode a shutdown; the keypad is not on the keyboard here yet. CPU
-pilots fire in bursts with heat on. Some 'Mechs run hot whatever their pilot
+the 'Mech with it. A shutdown can be stopped as on the pod: the message line's
+display shows a four-digit **override code** (and the seconds left); type it on
+the keypad before the count runs out and it is **SHUTDOWN AVOIDED**. With
+**Keypad** on (the BattleTech 3.0 page, off by default) the number keys - the
+top row or the number pad - are the pod's keypad. CPU pilots fire in bursts
+with heat on. Some 'Mechs run hot whatever their pilot
 does - a Thor Prime cooked off its ammunition about once a minute in testing.
 
 **The CPU pilots** each pick a target - the nearest, a person counting as half

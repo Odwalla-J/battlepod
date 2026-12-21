@@ -146,7 +146,8 @@ windows.
 - **`tools/hub.py`, a centre in one program** - several pods on one PC or
   many, CPU pilots that hold a target and break off when badly hurt, CPU
   racers, results over every cockpit, respawns, an
-  adjustable damage level, the game's own heat as an option, an operator's
+  adjustable damage level, the game's own heat as an option - its shutdowns
+  stopped with the override code on the keypad - an operator's
   view from above.
 - **Headless**: `--headless --record out.mp4`, and `--share-view` for a
   spectator screen.
