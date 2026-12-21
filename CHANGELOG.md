@@ -22,6 +22,17 @@ All notable changes to this project are documented here. The format follows
   for testing.
 - `--rio-dump FILE` takes `%d` for the pod's node, so every pod of a battle
   can record its panel.
+- **Heat, as an option** - BattleTech 3.0's own: `hub.py --heat`
+  (`HUB_HEAT`), the launcher's and the console's *Heat* setting, off by
+  default. It sets the game's options bit the console set (the welcome's
+  `+0x30`), so every pod, on this PC or another, runs the heat the release
+  carries: past 12 a shutdown counts down, past 16 the ammunition can cook
+  off. CPU pilots fire in bursts with it on (3 s firing, 6 s cooling;
+  `HUB_BOT_BURST`). Measured, three bots for 3.5 minutes: a Thor Prime
+  overheated and cooked off its ammunition every 46 to 56 s whatever its
+  pilot's firing; the Loki and the Sunder did not. The keypad that answers a
+  shutdown's override code is not on the keyboard yet: a shutdown runs its
+  course, then the reactor restarts.
 
 
 - **Red Planet 4's racers in the Mech Bay, and better BT3 and Red Planet
@@ -3061,17 +3072,20 @@ All notable changes to this project are documented here. The format follows
   not once, and no pod's message line ever warned of heat or shutdown, in
   ADVANCED mode, which is the mode the pods run. No field of the pod's own
   Mech rises with firing and falls at rest.
-- **Why: 3.0's heat effects are never called.** The overheat routine at
-  `0x021352B2` reads the Mech's `+0x98`, caps it at 33 and looks it up in
-  BattleTech's heat scale at `0x02179760` (34 rows of 14 bytes: a shutdown
-  chance from heat 12, a speed factor falling from 1.0 to 0.45, more
-  penalties), then prints `SHUTDOWN IN %d SECONDS`, puts a two-digit number
-  on display `0x8F` and builds the override code the keypad answers. Nothing
-  in the ROM calls it - no call, no branch, no pointer to it - and in a
-  fight `+0x98` climbs to 195, 215, 523 while the Mechs move and fire at full
-  pace. So heat accumulates and does nothing in release 13.1.8.
-  `STANDARD`/`VETERAN`/`MASTER MODE` are Red Planet's racer modes
-  (`0x021547xx`), not 3.0's, which has `BASIC` and `ADVANCED` only.
+- **Why: heat is a game option the hub never set.** The overheat routine
+  at `0x021352B2` is an event handler: no code calls it, but the drop of a
+  Mech schedules it ten seconds on (`0x0213504E`, `0x0213521C`) and it
+  schedules itself every second after (`0x021355AE`) - when bit 0 of the
+  game's options byte `0x02193C13` is set. That word comes straight from the
+  welcome (`0xE5` `+0x30`), which the hub sent as 0. The routine reads the
+  Mech's heat (`+0x98`, the update's integral `+0xC4` / 1000), caps it at
+  33, and looks it up in BattleTech's heat scale at `0x02179760` (34 rows of
+  14 bytes: a shutdown chance out of 256 from heat 12, its countdown in
+  hundredths, an ammunition-fire chance from 16, ...); it prints `SHUTDOWN IN
+  %d SECONDS`, puts the override code's number on display `0x8F`, `REACTOR
+  RESTARTING`, `AMMO BAY FIRE`. `STANDARD`/`VETERAN`/`MASTER MODE` are Red
+  Planet's racer modes (`0x021547xx`), not 3.0's, which has `BASIC` and
+  `ADVANCED` only.
 
 ## [0.1.0] - 2026-09-14
 

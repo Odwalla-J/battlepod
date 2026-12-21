@@ -68,6 +68,7 @@ The 1990s cockpit's game, run from its own firmware. On the launcher's
 | Start | at the map's drop points, or in a ring on open ground |
 | Destroyed | drop in again after 10 or 20 seconds, or out of the battle |
 | Damage | each hit as the game made it, twice that (the default) or three times |
+| Heat | off (the default), or on: the game's own heat - see below |
 | Time limit | none, or a length; the match ends with its result on every screen |
 
 **Drop in** starts it: your 'Mech drops from the bay, and the controls take
@@ -105,6 +106,15 @@ PgUp and PgDn change the range. A 'Mech dies when its centre torso is gone,
 and its pilot ejects: until they drop in again, the radar shows them as
 **EJECTED**, dimmed. With a time limit, the match ends with **MATCH OVER**, the
 winner and every pilot's kills and deaths over the view.
+
+**Heat** is a match option, off by default as the hub had always run it. On,
+the game's own heat scale applies: fire too much and the heat climbs; past 12
+the message line counts **SHUTDOWN IN n SECONDS** and the 'Mech stops until
+**REACTOR RESTARTING**, and past 16 an ammunition bay can catch fire and take
+the 'Mech with it. On the pod, a keypad code (its number on the two-digit
+display) overrode a shutdown; the keypad is not on the keyboard here yet. CPU
+pilots fire in bursts with heat on. Some 'Mechs run hot whatever their pilot
+does - a Thor Prime cooked off its ammunition about once a minute in testing.
 
 **The CPU pilots** each pick a target - the nearest, a person counting as half
 as far, one already hurt counting for more - and stay on it until it is

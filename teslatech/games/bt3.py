@@ -59,6 +59,8 @@ class BT3(HubGame):
         if float(settings.get("respawn") or 0) > 0:
             args += ["--respawn", settings["respawn"]]
         args += ["--damage", str(float(settings.get("damage") or 2))]      # each hit's, times this
+        if settings.get("heat") == "1":
+            args.append("--heat")                                         # the game's own heat
         minutes = float(settings.get("minutes") or 0)
         if minutes > 0:
             args += ["--seconds", str(int(minutes * 60) + 20)]           # the drop takes a little
@@ -99,6 +101,8 @@ def schema():
              "options": [("0", "Is out"), ("10", "Drops in again after 10 s"), ("20", "Drops in again after 20 s")]},
             {"key": "damage", "label": "Damage", "type": "choice", "default": "2",
              "options": [("1", "The game's own"), ("2", "Twice the game's"), ("3", "Three times")]},
+            {"key": "heat", "label": "Heat", "type": "choice", "default": "0",
+             "options": [("0", "Off"), ("1", "On: overheating shuts a 'Mech down")]},
         ],
         "seat": [
             {"key": "vehicle", "label": "'Mech", "type": "choice", "default": mechs[0][0] if mechs else "0",

@@ -230,7 +230,16 @@ class Hub:
             f = line.split()
             if len(f) == 5 and f[4] == "-1":
                 drops.append([float(v) for v in f[:4]])
-        world = [pkt(0xE5, 0x60, [(0x3C, ">l", int(os.environ.get("HUB_GAME_HUNDREDTHS", "600000"))), (0x40, ">l", self.args.env),
+        # +0x30 goes straight to the game's options word (0x02193C10, the
+        # 0xE5 handler at 0x0210E212). Its lowest bit is heat: with it, each
+        # Mech as it drops schedules the overheat routine (0x021352B2) ten
+        # seconds on, and that routine every second after - BattleTech's heat
+        # scale (0x02179760): SHUTDOWN IN n SECONDS from heat 12, the
+        # override code on the keypad, AMMO BAY FIRE from 16. Off, heat is
+        # kept and does nothing - as every game here ran until --heat.
+        options = 1 if self.args.heat else 0
+        world = [pkt(0xE5, 0x60, [(0x30, ">l", options),
+                                  (0x3C, ">l", int(os.environ.get("HUB_GAME_HUNDREDTHS", "600000"))), (0x40, ">l", self.args.env),
                                   (0x44, ">l", self.args.range_near if self.args.range_near >= 0 else self.args.range),
                                   (0x48, ">l", self.args.range)]),
                  addressed(bytes.fromhex(mapsend.reset_world()), 0)]
@@ -898,6 +907,19 @@ class Hub:
         # degrees is 30 m wide at 300 m - but never under a degree)
         tol = max(1.0, math.degrees(math.atan2(5.0, max(dist, 1.0)))) if smart else 6.0
         aimed = abs(err) < tol and dist < self.args.fire_range and not hold_fire
+        if aimed and self.args.heat and smart:
+            # Heat on, a pilot fires in bursts and lets the Mech cool: held
+            # down, the trigger takes it past 12 in some six seconds - the
+            # shutdown - and past 16, where the ammunition cooks off.
+            # (HUB_BOT_BURST=fire,cool seconds)
+            burst, cool = (float(x) for x in os.environ.get("HUB_BOT_BURST", "3,6").split(","))
+            if not getattr(pod, "burst_from", 0):
+                pod.burst_from = now
+            if now - pod.burst_from > burst:
+                if now - pod.burst_from < burst + cool:
+                    aimed = False
+                else:
+                    pod.burst_from = now
         if self.args.debug and int(now * 10) % 20 == 0:
             print("  pilot %d: me %.0f,%.0f h %.0f  foe %.0f,%.0f  want %.0f err %.0f dist %.0f%s"
                   % (pod.node, me.x, me.y, me.heading, foe.x, foe.y, want, err, dist,
@@ -1318,6 +1340,8 @@ def main(argv):
     ap.add_argument("--settle", type=float, default=12.0,
                     help="seconds before a CPU pilot touches the controls")
     ap.add_argument("--fire-range", type=float, default=800.0)
+    ap.add_argument("--heat", action="store_true", default=bool(os.environ.get("HUB_HEAT")),
+                    help="3.0: heat on - overheating shuts a Mech down, cooks off its ammunition (the game's options bit 0)")
     ap.add_argument("--damage", type=float, default=float(os.environ.get("HUB_DAMAGE", "1") or 1),
                     help="3.0: each hit's damage times this (the 0xBA a shooter sends the owner); 1 the game's own")
     ap.add_argument("--arena", action="store_true",

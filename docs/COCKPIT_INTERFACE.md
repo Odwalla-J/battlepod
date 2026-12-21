@@ -403,7 +403,7 @@ for each side - slots 0-3 and 6-9.
 | lamp `60` | sent 0 at game start; **unknown** | **measured** |
 | lamps `50`, `52` | never sent in this audit; **unknown** | |
 | displays `0x8C`-`0x8E` | the **24-character message line** | **measured** |
-| display `0x8F` | a 2-character numeric readout, `+0xA8` / 100 | **firmware**; what `+0xA8` is is **unknown** (heat is the obvious **hypothesis**). **Measured** (December 2026): never sent in three minutes of three pods firing, nor any heat or shutdown message. It is the overheat routine's (`0x021352B2`: `SHUTDOWN IN %d SECONDS` and the override code), and nothing in release 13.1.8 calls that routine - heat (`+0x98` of the Mech) accumulates and has no effect |
+| display `0x8F` | a 2-character numeric readout, `+0xA8` / 100 | **firmware**; what `+0xA8` is is **unknown** (heat is the obvious **hypothesis**). **Measured** (December 2026): never sent in three minutes of three pods firing, nor any heat or shutdown message. It is the overheat routine's (`0x021352B2`: `SHUTDOWN IN %d SECONDS` and the override code), an event the game schedules only when its heat option is on - bit 0 of the welcome's `+0x30`, which the hub had sent as 0 (`hub.py --heat`) |
 | display `0x90` | **engine status**, `ENGINEOK` | **measured** |
 | display `0x91`, bar graphs `0x8E` `0x90` `0x91` | **unknown**; never sent in this audit. The heat scale the hardware notes mention is presumably among them | |
 
