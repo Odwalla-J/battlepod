@@ -913,10 +913,9 @@ class Hub:
             # Strafing: a Mech that stands to trade fire is easy to hit, one
             # that keeps moving is not. The legs circle the foe at a fighting
             # range, turning the other way every 6 to 14 s and when hit hard,
-            # and plant for each volley. (HUB_BOT_STRAFE=0 off;
-            # HUB_BOT_STRAFE_NODES=1,3 for some pods only. The torso turns all
-            # the way round - analog A4, some 22 degrees a second for 0x40 -
-            # but the shots follow the legs, so it is kept centred.)
+            # and the torso - analog A4 turns it all the way round, some 22
+            # degrees a second for 0x40 - keeps the crosshair on the foe.
+            # (HUB_BOT_STRAFE=0 off; HUB_BOT_STRAFE_NODES=1,3 for some pods.)
             nodes = os.environ.get("HUB_BOT_STRAFE_NODES", "")
             strafe = (sk["strafe"] and os.environ.get("HUB_BOT_STRAFE", "1") != "0" and hasattr(pod, "twist")
                       and (not nodes or str(pod.node) in nodes.split(",")) and dist < 400)
@@ -951,11 +950,40 @@ class Hub:
                     u2 = 6.0 * ((want - me.heading + 540.0) % 360.0 - 180.0) - 1.5 * rate
                     t2 = min(0x80, int(abs(u2)))
                     a1, a2 = (0, t2) if u2 > 0 else (t2, 0)
-                # The torso stays centred (A4 > 0 turns the twist down): the
-                # shots go where the legs point, so the legs aim.
-                tw_err = (pod.twist + 540.0) % 360.0 - 180.0
-                pod.twist_cmd = max(-0x60, min(0x60, int(tw_err * 4)))
-                err = (want - me.heading + 540.0) % 360.0 - 180.0
+                pod.twist_aim = os.environ.get("HUB_BOT_TWISTAIM", "1") == "1"
+                if pod.twist_aim:
+                    # No planting: the torso twisted onto the foe as the legs
+                    # circle - the crosshair, which turns with it, is what
+                    # aims now that the picks are answered - and the trigger
+                    # pressed while the pod reports the foe under it. One
+                    # such bot against two that stand: it dealt 141 and took
+                    # 9, where planting dealt 61-72 and took 102-161
+                    # (HUB_BOT_TWISTAIM=0: plant to fire, legs aiming).
+                    pod.planted = False
+                    throttle = 0x280 if abs(lerr) < 60 else 0x140
+                    u2 = 6.0 * lerr - 1.5 * rate
+                    t2 = min(0x80, int(abs(u2)))
+                    a1, a2 = (0, t2) if u2 > 0 else (t2, 0)
+                    tsign = float(os.environ.get("HUB_BOT_TWISTSIGN", "1"))
+                    torso = (me.heading + tsign * pod.twist) % 360.0
+                    terr = (want - torso + 540.0) % 360.0 - 180.0
+                    # ahead of the error: against the legs' own turn, with the
+                    # foe's bearing as it moves round (A4 0x40 is some 22
+                    # degrees a second, A4 > 0 turning the twist down)
+                    lastw = getattr(pod, "want_last", None)
+                    wrate = 0.0
+                    if lastw and 0.02 < now - lastw[0] < 1.0:
+                        wrate = ((want - lastw[1] + 540.0) % 360.0 - 180.0) / (now - lastw[0])
+                    pod.want_last = (now, want)
+                    ff = (rate - wrate) * (0x40 / 22.0) / tsign if os.environ.get("HUB_BOT_TWISTFF", "1") != "0" else 0.0
+                    pod.twist_cmd = max(-0xC0, min(0xC0, int(ff - tsign * terr * 5)))
+                    err = terr
+                else:
+                    # The torso stays centred (A4 > 0 turns the twist down):
+                    # the legs aim.
+                    tw_err = (pod.twist + 540.0) % 360.0 - 180.0
+                    pod.twist_cmd = max(-0x60, min(0x60, int(tw_err * 4)))
+                    err = (want - me.heading + 540.0) % 360.0 - 180.0
             else:
                 pod.twist_cmd = None
             # Pressed too hard - already badly hurt (30 hits since it dropped
@@ -1056,10 +1084,17 @@ class Hub:
                 aimed = False       # (2: only ever on the crosshair)
         if smart and now - getattr(pod, "acquired", 0.0) < sk["react"]:
             aimed = False       # (still reacting to a new target)
-        if (smart and abs(getattr(pod, "turn_rate", 0.0)) > 8.0
+        if (smart and abs(getattr(pod, "turn_rate", 0.0)) > 8.0 and not getattr(pod, "twist_aim", False)
                 and (getattr(pod, "twist_cmd", None) is None or os.environ.get("HUB_BOT_STRAFE_GATE", "1") == "1")):
             aimed = False       # still swinging: every such press missed (HUB_AIMSTATS)
-        if getattr(pod, "twist_cmd", None) is not None and not getattr(pod, "planted", False):
+        if getattr(pod, "twist_cmd", None) is not None and getattr(pod, "twist_aim", False):
+            # twist-aiming on the move: fire on the crosshair alone
+            aimed = (time.time() - getattr(pod, "xhair_at", 0) < 1.0 and getattr(pod, "xhair", 0) == foe.thing
+                     and dist < self.args.fire_range and not hold_fire)
+            pod.xstats = getattr(pod, "xstats", [0, 0])
+            pod.xstats[0] += 1
+            pod.xstats[1] += getattr(pod, "xhair", 0) == foe.thing
+        elif getattr(pod, "twist_cmd", None) is not None and not getattr(pod, "planted", False):
             aimed = False       # strafing: fire only when planted
         if aimed and self.args.heat and smart and now - getattr(pod, "heat_at", 0) < 3.0:
             # Heat on, and the pod saying how hot its Mech is: hold fire from
@@ -1499,6 +1534,9 @@ class Hub:
                 print("hub: closest two Mechs ended %.0f apart" % d)
             print("hub: relayed %d packets, %d of them to one pod; dropped %d forwarded"
                   % (self.relayed, self.unicast, self.forwards))
+            for q in self.pods:
+                if getattr(q, "xstats", None):
+                    print("hub: pod %d crosshair on its foe %d of %d ticks" % (q.node, q.xstats[1], q.xstats[0]))
             for node in sorted(set(self.dealt) | set(self.dealt_ea)):
                 print("hub: pod %d dealt %d hits (%d sent as 0xBA)" % (node, self.dealt_ea.get(node, 0), self.dealt.get(node, 0)))
             for kind, (presses, hit) in sorted(self.aimstats.items()):

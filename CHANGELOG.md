@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **CPU pilots aim on the move.** With the crosshair answered, a circling bot
+  twists its torso onto its target as its legs go round - ahead of the error,
+  against its own turn and with the target's bearing - and fires while its pod
+  reports the target under the crosshair (the `'T'` report). Planting to fire
+  is gone: one circling bot against two standing ones dealt 141 and took 9,
+  where planting dealt 61-72 and took 102-161; its crosshair is on its target
+  a fifth of the time. `HUB_BOT_TWISTAIM=0` brings planting back. Rookies
+  still stand and trade fire.
+
 - **Up to 16 pods.** TeslaTech had four built in; a centre now has as many
   as the console's Settings say - *Pods in this centre*, 1 to 16 (the
   system's limit), 4 by default. The console's screens lay out up to 8 pods

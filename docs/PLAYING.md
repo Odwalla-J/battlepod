@@ -139,7 +139,7 @@ to where every weapon reaches, and fire only when the target is within a
 'Mech's half width of their line of fire and they have stopped swinging round.
 They aim where the target will be - leading it by its speed - and tip the
 torso up to put the crosshair on its torso. They keep moving - circling
-the target and planting to fire each volley. They walk round a building
+the target with the torso twisted onto it, firing as they go. They walk round a building
 that keeps eating their shots, and break off - running and weaving for a few seconds - when they are
 badly hurt and under heavy fire.
 
