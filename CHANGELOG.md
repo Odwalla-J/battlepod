@@ -3060,8 +3060,18 @@ All notable changes to this project are documented here. The format follows
   sent display `0x8F` (`+0xA8` / 100) and bar graphs `0x8E`, `0x90`, `0x91`
   not once, and no pod's message line ever warned of heat or shutdown, in
   ADVANCED mode, which is the mode the pods run. No field of the pod's own
-  Mech rises with firing and falls at rest. The firmware's shutdown
-  messages may belong to the harder pilot modes; unconfirmed.
+  Mech rises with firing and falls at rest.
+- **Why: 3.0's heat effects are never called.** The overheat routine at
+  `0x021352B2` reads the Mech's `+0x98`, caps it at 33 and looks it up in
+  BattleTech's heat scale at `0x02179760` (34 rows of 14 bytes: a shutdown
+  chance from heat 12, a speed factor falling from 1.0 to 0.45, more
+  penalties), then prints `SHUTDOWN IN %d SECONDS`, puts a two-digit number
+  on display `0x8F` and builds the override code the keypad answers. Nothing
+  in the ROM calls it - no call, no branch, no pointer to it - and in a
+  fight `+0x98` climbs to 195, 215, 523 while the Mechs move and fire at full
+  pace. So heat accumulates and does nothing in release 13.1.8.
+  `STANDARD`/`VETERAN`/`MASTER MODE` are Red Planet's racer modes
+  (`0x021547xx`), not 3.0's, which has `BASIC` and `ADVANCED` only.
 
 ## [0.1.0] - 2026-09-14
 
