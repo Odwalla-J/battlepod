@@ -228,8 +228,10 @@ desktop: **four pod PCs and a console PC** that boot straight into it
 
 A **pilots server** handles sign-in from phones, a garage per game, stats and
 results - and keeps working offline. Receipts print on a thermal printer,
-updates come on a USB stick, and `install/setup-kiosk.ps1` turns Windows into a
-locked-down kiosk.
+updates come on a USB stick, and a set-up kit installs each pod and the console
+on Windows 10 - from a USB stick or over SSH - so it boots straight into
+TeslaTech with Windows quietened down
+([installing the centre](docs/INSTALL-CENTRE.md)).
 
 ## Getting started
 
@@ -239,7 +241,7 @@ locked-down kiosk.
 | 🤖 **play BattleTech 3.0 or Red Planet on one PC** | `Setup.cmd` / `./setup.sh`, then the launcher - [docs/EMULATOR.md](docs/EMULATOR.md) |
 | 🔥 **run Firestorm or Ultimate** | [firestorm/README.md](firestorm/README.md) |
 | 🏁 **run Red Planet 4** | the launcher's Red Planet 4 page; the shim is `make -C rp4` |
-| 🏢 **set up a centre** | [teslatech/README.md](teslatech/README.md) |
+| 🏢 **set up a centre** | [docs/INSTALL-CENTRE.md](docs/INSTALL-CENTRE.md), then [teslatech/README.md](teslatech/README.md) |
 | 🔬 **study the cockpit** | [docs/EMULATOR.md](docs/EMULATOR.md), then [docs/DEVICES.md](docs/DEVICES.md) |
 
 **Building** needs MSYS2 on Windows: MINGW64 with SDL2 for the emulator

@@ -1,0 +1,207 @@
+# TeslaTech installer for Windows 10: makes this PC a pod or the console of
+# the centre, booting straight into TeslaTech. Run from an administrator
+# PowerShell (or Install-Pod.cmd / Install-Console.cmd beside the TeslaTech
+# folder, which ask for the pod number and do this), signed in as the account
+# that will run TeslaTech:
+#
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Role pod -Pod 1           (shows what it would do)
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Role pod -Pod 1 -Apply    (does it)
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Role console -Apply
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -Undo -Apply               (a normal desktop again)
+#
+# In order:
+#   1. checks: administrator, 64-bit Windows 10, disk space
+#   2. copies the TeslaTech folder (-Source, default the one beside this
+#      installer kit) to -Dest (C:\TeslaTech). Installing again keeps the
+#      machine's own data (data\) and the pilots' (game*\profiles, reports, stats)
+#   3. Windows' DirectPlay (Firestorm and Ultimate's MW4 asks for it)
+#   4. Defender leaves C:\TeslaTech alone (the games' shims hook DirectDraw and
+#      DirectInput, which scanners dislike; scans mid-match stutter the games)
+#   5. tidy-windows.ps1: Windows quietened down (see there; all undoable)
+#   6. the pod's number (data\pod.ini) - the console can change it later
+#   7. setup-kiosk.ps1: automatic sign-in, TeslaTech as the shell, no sleep,
+#      USB power saving off, firewall, lock-down
+#   8. the computer's name: TT-POD1..4 / TT-CONSOLE (-KeepName to leave it)
+#   9. with -Address: a fixed address on the centre's network adapter (last,
+#      as it can cut an SSH session that came in on that adapter)
+# Then restart (-Restart does it): the PC comes up in TeslaTech.
+# A log of every step: <Dest>\data\logs\install-<date>.log
+param(
+    [ValidateSet("pod", "console")][string]$Role = "pod",
+    [ValidateRange(0, 4)][int]$Pod = 0,
+    [string]$Source = "",
+    [string]$Dest = "C:\TeslaTech",
+    [string]$User = $env:USERNAME,
+    [string]$Password = "",
+    [string]$Address = "",          # e.g. 10.10.0.11/24 ("auto": console .10, pod N .1N on 10.10.0.0/24)
+    [string]$Adapter = "",          # the centre's network adapter (default: the one wired adapter that is up)
+    [switch]$KeepName,
+    [switch]$SkipCopy,
+    [switch]$Restart,
+    [switch]$Apply,
+    [switch]$Undo
+)
+$ErrorActionPreference = "Stop"
+$kit = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent        # ...\TeslaTech (this script is in teslatech\install)
+if (-not $Source) { $Source = $kit }
+
+function Say($s) { Write-Output $s }
+function Step($what, [scriptblock]$do) {
+    if ($Apply) { & $do; Say "done: $what" } else { Say "would: $what" }
+}
+
+if ($Apply) {
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $admin) { throw "run this from an administrator PowerShell" }
+    if ($User -ne $env:USERNAME) { throw "run this signed in as $User (the shell and the quieter settings are that account's own)" }
+    New-Item -ItemType Directory -Force -Path (Join-Path $Dest "data\logs") | Out-Null
+    Start-Transcript -Path (Join-Path $Dest ("data\logs\install-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".log")) | Out-Null
+} else {
+    Say "(a dry run: nothing is changed without -Apply)"
+}
+
+$installed = Join-Path $Dest "teslatech\install"
+
+if ($Undo) {
+    if (-not (Test-Path $installed)) { throw "no TeslaTech at $Dest" }
+    $a = @("-ExecutionPolicy", "Bypass", "-File")
+    if ($Apply) {
+        & powershell @a (Join-Path $installed "setup-kiosk.ps1") -Root $Dest -Undo -Apply
+        & powershell @a (Join-Path $installed "tidy-windows.ps1") -Journal (Join-Path $Dest "data\tidy-undo.json") -Undo -Apply
+        Remove-MpPreference -ExclusionPath $Dest -ErrorAction SilentlyContinue
+        Say "done: a normal desktop again after a restart. C:\TeslaTech itself is left in place."
+        Stop-Transcript | Out-Null
+    } else {
+        Say "would: setup-kiosk.ps1 -Undo, tidy-windows.ps1 -Undo, Defender's exclusion of $Dest removed"
+    }
+    exit 0
+}
+
+# 1. checks
+$os = Get-CimInstance Win32_OperatingSystem
+Say "TeslaTech $Role$(if ($Role -eq 'pod') { " $Pod" }) on $($env:COMPUTERNAME): $($os.Caption) $($os.Version), $([math]::Round($os.TotalVisibleMemorySize / 1MB, 1)) GB"
+if (-not [Environment]::Is64BitOperatingSystem) { throw "TeslaTech needs 64-bit Windows" }
+if ([int]$os.BuildNumber -lt 17763) { throw "TeslaTech needs Windows 10 1809 or later (this is build $($os.BuildNumber))" }
+if ($Role -eq "pod" -and ($Pod -lt 1 -or $Pod -gt 4)) { throw "a pod needs its number: -Pod 1, 2, 3 or 4" }
+if (-not $SkipCopy) {
+    if (-not (Test-Path (Join-Path $Source "teslatech\boot.py"))) { throw "no TeslaTech at -Source $Source" }
+    if ((Resolve-Path $Source).Path.TrimEnd("\") -ieq $Dest.TrimEnd("\")) { $SkipCopy = $true; Say "(already in ${Dest}: nothing to copy)" }
+}
+$drive = Get-PSDrive -Name ($Dest.Substring(0, 1))
+if (-not $SkipCopy -and $drive.Free -lt 8GB) { throw "$([math]::Round($drive.Free / 1GB, 1)) GB free on $($Dest.Substring(0, 2)) - TeslaTech needs 8" }
+
+# 2. the files
+if (-not $SkipCopy) {
+    $keep = @()
+    if (Test-Path (Join-Path $Dest "teslatech")) {
+        # installing again: this machine's own data and the pilots' stay as they are
+        foreach ($d in "data", "game\profiles", "game\reports", "game\stats", "game-combined\profiles",
+                       "game-combined\reports", "game-combined\stats") {
+            $p = Join-Path $Dest $d
+            if (Test-Path $p) { $keep += $p }
+        }
+    }
+    Step "copy $Source to $Dest$(if ($keep) { " (keeping " + ($keep.Count) + " folders of data as they are)" })" {
+        $rcArgs = @($Source, $Dest, "/E", "/R:1", "/W:1", "/NFL", "/NDL", "/NP", "/NJH", "/XD", "teslatech.old-*")
+        if ($keep) { $rcArgs += $keep }
+        & robocopy @rcArgs | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+        Get-ChildItem -Path $Dest -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue
+    }
+}
+
+# 3. DirectPlay
+Step "Windows' DirectPlay feature on" {
+    $f = Get-WindowsOptionalFeature -Online -FeatureName DirectPlay -ErrorAction SilentlyContinue
+    if ($f -and $f.State -ne "Enabled") {
+        Enable-WindowsOptionalFeature -Online -FeatureName DirectPlay -All -NoRestart | Out-Null
+    }
+}
+
+# 4. Defender
+Step "Defender leaves $Dest alone" {
+    try { Add-MpPreference -ExclusionPath $Dest } catch { Say "  (Defender not available: $($_.Exception.Message))" }
+}
+
+# 5. Windows quietened
+$tidy = Join-Path $installed "tidy-windows.ps1"
+if (-not (Test-Path $tidy)) { $tidy = Join-Path $PSScriptRoot "tidy-windows.ps1" }
+$tidyArgs = @("-ExecutionPolicy", "Bypass", "-File", $tidy, "-Role", $Role, "-Journal", (Join-Path $Dest "data\tidy-undo.json"))
+if ($Apply) { $tidyArgs += "-Apply" }
+& powershell @tidyArgs
+if ($LASTEXITCODE) { throw "tidy-windows.ps1 failed" }
+
+# 6. the pod's number
+if ($Role -eq "pod") {
+    Step "this is pod $Pod (data\pod.ini)" {
+        $ini = Join-Path $Dest "data\pod.ini"
+        $lines = @()
+        if (Test-Path $ini) { $lines = @(Get-Content $ini) }
+        $out = @(); $inPod = $false; $done = $false
+        foreach ($l in $lines) {
+            if ($l -match "^\s*\[(.+)\]") {
+                if ($inPod -and -not $done) { $out += "number = $Pod"; $done = $true }
+                $inPod = $Matches[1] -eq "pod"
+            } elseif ($inPod -and $l -match "^\s*number\s*=") { $l = "number = $Pod"; $done = $true }
+            $out += $l
+        }
+        if ($inPod -and -not $done) { $out += "number = $Pod"; $done = $true }
+        if (-not $done) { $out += "[pod]"; $out += "number = $Pod" }
+        Set-Content -Path $ini -Value $out -Encoding UTF8
+    }
+}
+
+# 7. the kiosk
+if (-not $Password) {
+    Say "(no -Password: automatic sign-in works only if $User has no password; give it with -Password otherwise)"
+}
+$kiosk = Join-Path $installed "setup-kiosk.ps1"
+if (-not (Test-Path $kiosk)) { $kiosk = Join-Path $PSScriptRoot "setup-kiosk.ps1" }
+$kArgs = @("-ExecutionPolicy", "Bypass", "-File", $kiosk, "-Role", $Role, "-Root", $Dest, "-User", $User)
+if ($Password) { $kArgs += @("-Password", $Password) }
+if ($Apply) { $kArgs += "-Apply" }
+& powershell @kArgs
+if ($LASTEXITCODE) { throw "setup-kiosk.ps1 failed" }
+
+# 8. the computer's name (and automatic sign-in told the new one)
+$name = if ($Role -eq "pod") { "TT-POD$Pod" } else { "TT-CONSOLE" }
+if (-not $KeepName -and $env:COMPUTERNAME -ne $name) {
+    Step "this PC is called $name (after the restart)" {
+        Rename-Computer -NewName $name -Force -WarningAction SilentlyContinue
+        Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" -Name DefaultDomainName -Value $name
+    }
+}
+
+# 9. the centre's network
+if ($Address) {
+    if ($Address -eq "auto") {
+        $Address = if ($Role -eq "pod") { "10.10.0.1$Pod/24" } else { "10.10.0.10/24" }
+    }
+    $ip, $bits = $Address.Split("/")
+    if (-not $bits) { $bits = 24 }
+    $nic = $null
+    if ($Adapter) { $nic = Get-NetAdapter -Name $Adapter -ErrorAction Stop }
+    else {
+        $up = @(Get-NetAdapter -Physical | Where-Object { $_.Status -eq "Up" -and $_.MediaType -eq "802.3" })
+        if ($up.Count -ne 1) {
+            throw "$($up.Count) wired adapters are up ($(($up | ForEach-Object Name) -join ', ')): name the centre's with -Adapter"
+        }
+        $nic = $up[0]
+    }
+    Step "address $ip/$bits on '$($nic.Name)', no gateway (the centre's network has no internet); the network is Private" {
+        Say "  (an SSH session on this adapter ends here: reconnect to $ip)"
+        Set-NetIPInterface -InterfaceIndex $nic.ifIndex -Dhcp Disabled
+        Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false
+        Get-NetRoute -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.DestinationPrefix -eq "0.0.0.0/0" } | Remove-NetRoute -Confirm:$false
+        New-NetIPAddress -InterfaceIndex $nic.ifIndex -IPAddress $ip -PrefixLength ([int]$bits) | Out-Null
+        Set-NetConnectionProfile -InterfaceIndex $nic.ifIndex -NetworkCategory Private -ErrorAction SilentlyContinue
+    }
+}
+
+if ($Apply) {
+    Say "Installed. On restart this PC comes up in TeslaTech as $(if ($Role -eq 'pod') { "pod $Pod" } else { 'the console' })."
+    Stop-Transcript | Out-Null
+    if ($Restart) { Restart-Computer -Force }
+}

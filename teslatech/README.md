@@ -15,6 +15,8 @@ it. Design: [docs/TESLATECH-DESIGN.md](../docs/TESLATECH-DESIGN.md).
 | `tools/ttctl.py` | Drives pods from a command line (the console's side of the protocol, for testing) |
 | `tools/vendor.py` | Puts Pillow into `vendor/` for the bundled Python 3.13 |
 | `install/setup-kiosk.ps1` | Makes a PC boot into TeslaTech (dry run unless `-Apply`; `-Undo` reverses it) |
+| `install/install.ps1` | The whole install of a pod or the console on Windows 10: files to `C:\TeslaTech`, DirectPlay, Defender, Windows quietened (`tidy-windows.ps1`), pod number, name, kiosk, fixed address. `check-pc.ps1` reports on a PC. `install/kit/` is the set-up kit's double-click files - see [docs/INSTALL-CENTRE.md](../docs/INSTALL-CENTRE.md) |
+| `tools/make-installer.sh`, `deploy.sh`, `add-key.sh` | Build the set-up kit from the release; install a PC over SSH from the development PC |
 
 Each PC's own settings and logs go in `data\` beside `teslatech\` (never touched
 by an update): `data\pod.ini`, `data\pod-state.json`, `data\logs\`.

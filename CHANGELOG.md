@@ -8,6 +8,22 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **A set-up kit for the centre's PCs** ([docs/INSTALL-CENTRE.md](docs/INSTALL-CENTRE.md)):
+  `teslatech/install/install.ps1` makes a Windows 10 PC a pod (1-4) or the
+  console - copies TeslaTech to `C:\TeslaTech` (keeping a reinstalled PC's data
+  and the pilots'), turns on DirectPlay for MW4, keeps Defender off the games'
+  shims, sets the pod number, name and (optionally) the centre's fixed
+  address, and runs the kiosk set-up. `tidy-windows.ps1` quietens Windows - no
+  Game Bar or full-screen optimisations, crash dialogs, tips, Cortana, system
+  sounds, background apps, maintenance or update restarts; idle services
+  stopped; OneDrive removed - journalling every change so `-Undo` restores it.
+  `check-pc.ps1` reports a PC's Windows, graphics, screens, serial boards and
+  set-up. `teslatech/tools/make-installer.sh` builds the kit (double-click
+  `Install-Pod.cmd` / `Install-Console.cmd`); `deploy.sh` and `add-key.sh` do
+  it all over SSH. Everything is a dry run unless `-Apply`.
+- `tools/check-deps.py`: does every program in a release find its DLLs on a
+  clean Windows 10? The release build runs it.
+
 - **Red Planet's CPU racers brake for walls.** Measured first: a racer's
   score starts at 1000 and speed earns only some 1-4 points a second, while
   every bump costs points by the speed it is met at (some 15 at 22 m/s, 70 at
@@ -151,6 +167,10 @@ All notable changes to this project are documented here. The format follows
   controls its racer takes.
 
 ### Fixed
+
+- BattleTech 3.0 and Red Planet's cockpit would not start on a clean PC:
+  `SDL3.dll` needs `libiconv-2.dll`, found here only on the compiler's PATH.
+  It ships beside it now.
 
 - **The radar named other things after pilots.** When a 'Mech is destroyed
   its pod makes a thing of its own for the pilot who ejected (a pool number

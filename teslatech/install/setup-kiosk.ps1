@@ -84,8 +84,12 @@ if ($Undo) {
     exit 0
 }
 
-if (-not (Test-Path $pyw)) { throw "no $pyw - is -Root the TeslaTech folder? ($Root)" }
-if (-not (Test-Path $boot)) { throw "no $boot" }
+foreach ($need in $pyw, $boot) {
+    if (-not (Test-Path $need)) {
+        if ($Apply) { throw "no $need - is -Root the TeslaTech folder? ($Root)" }
+        Write-Output "(not there yet: $need)"
+    }
+}
 Write-Output "TeslaTech $Role, from $Root, for the account $User"
 
 Step "sign $User in automatically at power-on" {
@@ -93,6 +97,10 @@ Step "sign $User in automatically at power-on" {
     Set-ItemProperty -Path $winlogon -Name DefaultUserName -Value $User
     Set-ItemProperty -Path $winlogon -Name DefaultDomainName -Value $env:COMPUTERNAME
     if ($Password) { Set-ItemProperty -Path $winlogon -Name DefaultPassword -Value $Password }
+    # Windows 10's "passwordless sign-in" setting hides automatic sign-in: off
+    $pl = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device"
+    New-Item -Path $pl -Force | Out-Null
+    Set-ItemProperty -Path $pl -Name DevicePasswordLessBuildVersion -Value 0 -Type DWord
 }
 Step "TeslaTech as $User's shell: $shell" {
     New-Item -Path $userShell -Force | Out-Null
