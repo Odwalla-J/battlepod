@@ -117,9 +117,13 @@ the 'Mech with it. A shutdown can be stopped as on the pod: the message line's
 display shows a four-digit **override code** (and the seconds left); type it on
 the keypad before the count runs out and it is **SHUTDOWN AVOIDED**. With
 **Keypad** on (the BattleTech 3.0 page, off by default) the number keys - the
-top row or the number pad - are the pod's keypad. CPU pilots fire in bursts
-with heat on. Some 'Mechs run hot whatever their pilot
-does - a Thor Prime cooked off its ammunition about once a minute in testing.
+top row or the number pad - are the pod's keypad. Heat builds after the
+trigger is released - a volley keeps heating the 'Mech for some ten seconds -
+so ease off early. With heat on, the CPU pilots watch their heat (their pods
+report it to the centre): they hold their fire from 4 until it is back down to
+1, and type their own override code when a shutdown starts anyway. The
+operator's status line shows each 'Mech's heat (`h12`, `!` while a code is
+pending).
 
 **The CPU pilots** each pick a target - the nearest, a person counting as half
 as far, one already hurt counting for more - and stay on it until it is

@@ -3395,6 +3395,38 @@ static int net_open(const char *spec)
 static struct { uint32_t code; uint8_t b[42]; uint32_t at; int n; } g_sec[SEC_CODES];	/* the last of each code */
 static int g_nsec;
 
+/* --auto-override: a CPU pilot's pod types its own overheat override code
+ * (the keypad's D0 digit reports, fed to channel A's receiver as the hub's
+ * 'R' are) as each shutdown starts. And every pod with --net tells the hub
+ * its Mech's heat once a second - 'T' node heat(2) pending - so the CPU
+ * pilots can hold their fire while it cools. (3.0 only, as below.) */
+static int g_auto_override;
+
+static void heat_tick(void)
+{
+	static uint32_t typed, told;
+	uint32_t mech = mem32(0x0218AEE4u), v, heat;
+
+	if (mech < 0x02000000u || mech >= 0x02400000u) return;
+	v = mem32(mech + 0xD0);
+	heat = (uint32_t)(uint16_t)m68k_read_memory_16(mech + 0x98);
+	if (g_auto_override && (v & 0x40000000u) && ((v >> 26) & 0xFF) == 16 && v != typed) {
+		int sh;
+		typed = v;
+		for (sh = 12; sh >= 0; sh -= 4) {
+			uint8_t f[7] = { 0x01, 0x00, 2, 2, 0xD0, (uint8_t)((v >> sh) & 0xF), 0 };
+			f[6] = (uint8_t)(f[4] + f[5]);
+			rx_append(f, sizeof f);
+		}
+		printf("auto-override: typed %04X\n", (unsigned)(v & 0xFFFF));
+	}
+	if (g_clock_val - told >= 100) {
+		uint8_t t[5] = { 'T', (uint8_t)g_netnode, (uint8_t)(heat >> 8), (uint8_t)heat, (uint8_t)(v != 0) };
+		told = g_clock_val;
+		net_send(t, sizeof t);
+	}
+}
+
 static void seccom_drain(void)
 {
 	static FILE *log;
@@ -3402,6 +3434,7 @@ static void seccom_drain(void)
 	uint32_t base = mem32(0x02194452u), w, r, k, guard = 0;
 
 	if (mem32(0x021B74B2u)) return;	/* (3.0 only: Red Planet, the ROM's other game, keeps other things there) */
+	heat_tick();
 	if (base < 0x40000000u || base > 0x4008FFFFu) return;
 	w = mem32(base + 0x12A) & 31;
 	r = mem32(base + 0x12E) & 31;
@@ -5462,6 +5495,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(a, "--trace-from") && i + 1 < argc) trace_from = strtoull(argv[++i], NULL, 0);
 		else if (!strcmp(a, "--top") && i + 1 < argc)     top = atoi(argv[++i]);
 		else if (!strcmp(a, "--csv") && i + 1 < argc)     csv = argv[++i];
+		else if (!strcmp(a, "--auto-override")) g_auto_override = 1;
 		else if (!strcmp(a, "--set") && i + 1 < argc) {
 			char *c;
 			if (nset >= 16) { fprintf(stderr, "too many --set" "\n"); return 1; }

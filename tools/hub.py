@@ -378,6 +378,8 @@ class Hub:
                    "--net", "127.0.0.1:%d" % self.args.port,
                    "--net-node", str(pod.node)]
             cmd += ["--live-pod"] if pod.human else ["--realtime"]
+            if self.args.heat and not pod.human:
+                cmd += ["--auto-override"]      # a CPU pilot types its own override code
             cmd += self.args.pod_args.split()
             if pod.human:
                 cmd += self.args.human_args.split()
@@ -428,6 +430,12 @@ class Hub:
                     self.send(pod, b"A", b"")         # heard you
             elif kind == b"P" and len(data) > 2:
                 self.from_pod(self.pod_at(addr), data[1], data[2:])
+            elif kind == b"T" and len(data) >= 5:
+                # A 3.0 pod's heat, once a second: its Mech's +0x98 and
+                # whether a shutdown's override code is pending.
+                pod = self.pod(data[1])
+                if pod:
+                    pod.heat, pod.heat_pending, pod.heat_at = (data[2] << 8) | data[3], bool(data[4]), time.time()
 
     def pod(self, node):
         return next((p for p in self.pods if p.node == node), None)
@@ -907,11 +915,20 @@ class Hub:
         # degrees is 30 m wide at 300 m - but never under a degree)
         tol = max(1.0, math.degrees(math.atan2(5.0, max(dist, 1.0)))) if smart else 6.0
         aimed = abs(err) < tol and dist < self.args.fire_range and not hold_fire
-        if aimed and self.args.heat and smart:
-            # Heat on, a pilot fires in bursts and lets the Mech cool: held
-            # down, the trigger takes it past 12 in some six seconds - the
-            # shutdown - and past 16, where the ammunition cooks off.
-            # (HUB_BOT_BURST=fire,cool seconds)
+        if aimed and self.args.heat and smart and now - getattr(pod, "heat_at", 0) < 3.0:
+            # Heat on, and the pod saying how hot its Mech is: hold fire from
+            # 9 until it is down to 4 - shutdowns start at 12, the ammunition
+            # cooks off from 16 (the heat scale, 0x02179760). (HUB_BOT_HEAT=
+            # stop,resume)
+            hot, cool = (int(x) for x in os.environ.get("HUB_BOT_HEAT", "4,1").split(","))
+            if pod.heat >= hot:
+                pod.cooling = True
+            elif pod.heat <= cool:
+                pod.cooling = False
+            if getattr(pod, "cooling", False):
+                aimed = False
+        elif aimed and self.args.heat and smart:
+            # (no word of its heat - an older pod: bursts instead)
             burst, cool = (float(x) for x in os.environ.get("HUB_BOT_BURST", "3,6").split(","))
             if not getattr(pod, "burst_from", 0):
                 pod.burst_from = now
@@ -952,6 +969,9 @@ class Hub:
                 (m.speed * 360.0) if m else 0))
         if os.environ.get("HUB_OBJTYPE") == "12":
             rows = [r + " s%.0f" % getattr(self.mechs.get(p.node), "score", 0) for r, p in zip(rows, self.pods)]
+        if self.args.heat:
+            rows = [r + " h%d%s" % (getattr(p, "heat", 0), "!" if getattr(p, "heat_pending", False) else "")
+                    for r, p in zip(rows, self.pods)]
         print("t %5.0f  relayed %6d | %s" % (now - self.t0, self.relayed, " | ".join(rows)),
               flush=True)
 

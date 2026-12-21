@@ -27,10 +27,19 @@ All notable changes to this project are documented here. The format follows
   default. It sets the game's options bit the console set (the welcome's
   `+0x30`), so every pod, on this PC or another, runs the heat the release
   carries: past 12 a shutdown counts down, past 16 the ammunition can cook
-  off. CPU pilots fire in bursts with it on (3 s firing, 6 s cooling;
-  `HUB_BOT_BURST`). Measured, three bots for 3.5 minutes: a Thor Prime
-  overheated and cooked off its ammunition every 46 to 56 s whatever its
-  pilot's firing; the Loki and the Sunder did not.
+  off.
+- **CPU pilots manage heat, and type their own override codes.** Every 3.0
+  pod tells the hub its Mech's heat once a second (`'T'` node heat pending;
+  shown on the hub's status line as `h12`, `!` while a code is pending). With
+  heat on, a CPU pilot holds fire from heat 4 until it is back to 1
+  (`HUB_BOT_HEAT=stop,resume`; heat keeps rising for some ten seconds after a
+  volley, so stopping at 9 still let a Thor Prime reach 28), and its pod -
+  started with `--auto-override` - types the override code when a shutdown
+  starts, through the same input the hub's controls arrive by. Measured,
+  three bots for 3.5 minutes: no Mech lost to heat (before: a Thor Prime
+  cooked off its ammunition every 46-56 s), one shutdown overridden; 10
+  hits a minute, against 23 with heat off, as they spend time cooling.
+  Pods without the report fall back to bursts (`HUB_BOT_BURST`).
 - **The keypad, for the override code.** A shutdown shows a four-digit code
   on display `0x8F` (`"  %04X%02d"`: the code, the seconds left); typed on
   the pod's keypad in time it is `SHUTDOWN AVOIDED`. With *Keypad* on (the
@@ -3095,6 +3104,12 @@ All notable changes to this project are documented here. The format follows
   RESTARTING`, `AMMO BAY FIRE`. `STANDARD`/`VETERAN`/`MASTER MODE` are Red
   Planet's racer modes (`0x021547xx`), not 3.0's, which has `BASIC` and
   `ADVANCED` only.
+- **Red Planet 4 has no keypad feature.** Its board driver (`0x00453780`,
+  dispatched at `0x0048AC10`) turns `0x88`/`0x89` into buttons, `0x87` into
+  the five analog controls, and `0x8A id value` into an extra analog channel
+  (slot `id + 0xB`) - nothing reads digits, and no string in `rpl4opt.exe`
+  mentions a keypad. On the Tesla pods the hex keypad served the Remote I/O
+  board's own diagnostics (`firestorm/docs/RIO.md`).
 
 ## [0.1.0] - 2026-09-14
 
