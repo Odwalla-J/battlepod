@@ -101,7 +101,8 @@ button.small.on { background: rgba(var(--accent-rgb), .25); border-color: rgba(v
 #game-pods .s { flex: 1; }
 
 /* ---- pods */
-#pod-grid { display: grid; grid-template-columns: repeat(var(--pod-cols, 4), 1fr); gap: 18px; }
+#pod-grid { display: grid; grid-template-columns: repeat(var(--pod-card-cols, 4), minmax(0, 1fr)); gap: 18px; }
+#pods.screen { overflow-y: auto; }      /* (more pods than fit: the cards scroll) */
 .podcard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px; min-height: 420px;
   display: flex; flex-direction: column; gap: 12px; transition: border-color .3s; }
 .podcard.offline { opacity: .55; }
@@ -246,3 +247,12 @@ table.board tr.cpu td { color: var(--muted); }
 .err { color: #ffb3b3; font-size: 17px; margin: 0 0 12px; }
 
 .stray { position: fixed; left: 50%; top: 90px; transform: translateX(-50%); z-index: 30; width: min(640px, 90vw); }
+
+/* ---- more than 8 pods: two compact rows along the bottom, the screens above
+   giving up the room (body.pods-many, app.js podColumns) */
+body.pods-many main { bottom: 156px; }
+body.pods-many #podbar { height: 156px; padding: 8px 16px; gap: 6px 10px; grid-auto-rows: 1fr; }
+body.pods-many .podtab { padding: 4px 10px; gap: 8px; }
+body.pods-many .podtab .num { font-size: 22px; width: 26px; }
+body.pods-many .podtab .sub { display: none; }
+body.pods-many #toast { bottom: 176px; }

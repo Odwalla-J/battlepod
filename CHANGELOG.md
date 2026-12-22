@@ -269,6 +269,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **The console with more than 8 pods.** Checked with ten simulated pods and
+  the centre set to 16: the pods along the bottom ran off the screen past the
+  eighth, and the Pods screen's cards off its right edge. Past 8 the bottom
+  bar is now two compact rows, the screens above giving up the room, and the
+  Pods screen sets its cards at most six a row and scrolls.
+
 - **BattleTech 3.0's crosshair never had a target, so lasers never hit.** The
   pod learns what is under its crosshair from the renderer: each frame's
   camera record carries pick queries (a screen point), and the TI board

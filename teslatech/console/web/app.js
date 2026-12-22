@@ -24,6 +24,8 @@ const podNums = () => Array.from({ length: (S && S.pod_count) || 4 }, (_, i) => 
 function podColumns() {
   const n = podNums().length;
   document.documentElement.style.setProperty("--pod-cols", String(n <= 8 ? n : 8));
+  document.body.classList.toggle("pods-many", n > 8);          // two rows along the bottom
+  document.documentElement.style.setProperty("--pod-card-cols", String(Math.min(n, 6)));    // the Pods screen's cards
 }
 let screen = "home", focus = 0, service = false;
 const stage = createStage($("#stage"));
