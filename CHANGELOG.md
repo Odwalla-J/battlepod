@@ -8,6 +8,24 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **BattleTech 3.0's CPU pilots start learning each map** (`tools/btlearn.py`,
+  `battletech\learn\<map>.json`, the same switches as Red Planet's). Every
+  'Mech, people's too, is watched: its time at each distance from its nearest
+  foe and the hits it lands there, in 20 m bands - so the distance each 'Mech
+  does best at - and, in 20 m squares of the map, the hits dealt from and
+  taken in each and the 'Mechs destroyed there. Regulars and veterans circle
+  at their 'Mech's learned best range instead of 110 m; veterans turn their
+  circle back before a square where 'Mechs keep dying.
+
+- **Red Planet's skill levels set apart against people.** A score falls only
+  by bumps and wrecks, so slowing a racer cannot make it easy: the rookie is
+  now sloppy - into bends and at walls too fast, its steering wandering 12
+  degrees - and eases off when it is ahead of three quarters of the best
+  person's score; the regular wanders 3 degrees; the extreme racer, armed,
+  hunts a person within 150 m ahead and fires on a line twice as loose.
+  Against a CPU-driven cockpit standing in for a person (veteran), four
+  tracks: rookies averaged about 60 to its 1000, extreme racers about 610.
+
 - **Red Planet's CPU racers learn each track, at four skill levels.**
   `tools/rplearn.py` watches every racer, CPU and person, in 10 m cells: the
   best speeds through a cell with no hit in the next 2 s, where racers were

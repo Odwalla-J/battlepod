@@ -203,10 +203,10 @@ it they may use:
 
 | CPU skill | |
 |---|---|
-| Rookie | careless - nearly full speed, no braking for the wall ahead - and never fires |
-| Regular | drives up to 85% of what the track has proven safe, steers clear of where racers keep getting hurt, fires its weapons |
+| Rookie | sloppy - into bends and at walls too fast, its steering wandering - and never fires; eases off when ahead of three quarters of the best person's score |
+| Regular | drives up to 85% of what the track has proven safe, steers clear of where racers keep getting hurt, fires its weapons; a little imprecise |
 | Veteran | 95%; boosts where the track has proven a straight clean at boost speed three times; goes for people first |
-| Extreme | everything it has learned |
+| Extreme | everything it has learned; with a weapon it hunts a person near and ahead and fires on a looser line |
 
 Delete a track's file to make it forget.
 

@@ -47,6 +47,7 @@ The wire between the hub and its pods is docs/api.md.
 """
 import json
 import math
+import random
 import os
 import socket
 import struct
@@ -119,11 +120,25 @@ RP_WEAPONS = {7: [(6, "rivet")], 8: [(6, "charge")], 9: [(6, "drill")], 10: [(6,
 # slow: cautious, at 80% of the limits, it scored above the regulars (657
 # against 543 over 16 tracks) - the game takes more for a bump than speed
 # earns - so it goes at 90% and does not brake for the wall ahead.
+# What sets the levels apart against people, as all four score much alike
+# against each other - and a score falls only by bumps and wrecks, so a
+# rookie must be sloppy, not slow: noise, a wandering steering error
+# (degrees); bendbrake/wallbrake off, into bends and at walls too fast;
+# share, a cap - ahead of that share of the best person's score it eases off
+# (it cannot fall back by slowing alone); hunt, an armed racer steering for a
+# person near and ahead; spray, how loose a line it fires on.
 RP_SKILLS = {1: {"name": "rookie", "frac": 0.0, "base": 0.9, "boost": 0, "weapons": 0, "hazards": False,
-                 "wallbrake": False},
-             2: {"name": "regular", "frac": 0.85, "base": 1.0, "boost": 0, "weapons": 1, "hazards": True},
-             3: {"name": "veteran", "frac": 0.95, "base": 1.0, "boost": 3, "weapons": 2, "hazards": True},
-             4: {"name": "extreme", "frac": 1.0, "base": 1.0, "boost": 1, "weapons": 2, "hazards": True}}
+                 "wallbrake": False, "bendbrake": False, "noise": 12.0, "share": 0.75},
+             2: {"name": "regular", "frac": 0.85, "base": 1.0, "boost": 0, "weapons": 1, "hazards": True,
+                 "noise": 3.0, "share": 0.95},
+             3: {"name": "veteran", "frac": 0.95, "base": 1.0, "boost": 3, "weapons": 2, "hazards": True,
+                 "noise": 1.0},
+             4: {"name": "extreme", "frac": 1.0, "base": 1.0, "boost": 1, "weapons": 2, "hazards": True,
+                 "hunt": True, "spray": 2.0}}
+
+
+def btlearn_cell(x, y):
+    return int(math.floor(x / 20.0)), int(math.floor(y / 20.0))
 
 
 def rplearn_cell(x, y):
@@ -207,6 +222,18 @@ class Hub:
         self.nav = None
         self.ahead = 4
         self.learned = set()    # cells made wall where racers stuck (learn_block)
+        # BattleTech 3.0: what fighting on this map has taught the CPU
+        # pilots (btlearn.py), kept from match to match in
+        # battletech\learn\<map>.json (HUB_LEARN_DIR, HUB_LEARN=0, HUB_LEARN_FREEZE=1).
+        self.btlearn = None
+        if os.environ.get("HUB_OBJTYPE") != "12" and os.environ.get("HUB_LEARN", "1") != "0":
+            try:
+                import btlearn
+                ld = os.environ.get("HUB_LEARN_DIR") or os.path.join(HERE, "..", "learn")
+                self.btlearn = btlearn.MapLearn(os.path.join(ld, self.args.scenario.replace("'", "") + ".json"))
+                print("hub: learning for %s: %d matches" % (self.args.scenario, self.btlearn.matches), flush=True)
+            except Exception as e:
+                print("hub: no learning: %s" % e, flush=True)
         if os.environ.get("HUB_OBJTYPE") == "12":
             try:
                 import rpnav
@@ -541,6 +568,13 @@ class Hub:
                 self.last_hit[thing] = (shooter, time.time())
                 if 0 < shooter < 64:
                     self.dealt_ea[shooter] = self.dealt_ea.get(shooter, 0) + 1
+                ms, mv = self.mechs.get(shooter), self.mechs.get(thing)
+                sp = next((q for q in self.pods if q.node == shooter), None)
+                if self.btlearn and ms and mv and loc != -1:
+                    self.btlearn.hit(sp.vehicle if sp else None, math.hypot(ms.x - mv.x, ms.y - mv.y),
+                                     (ms.x, ms.y), (mv.x, mv.y))
+            if loc == -1 and self.btlearn and self.mechs.get(thing):
+                self.btlearn.death((self.mechs[thing].x, self.mechs[thing].y))
             if loc == -1:
                 print("hub: thing %d destroyed, credited to %d" % (thing, shooter), flush=True)
                 self.kills.append((time.time() - self.t0, thing, shooter))
@@ -677,6 +711,21 @@ class Hub:
 
     def learn_tick(self, now):
         """Every racer, CPU or person, as it goes: what rplearn keeps."""
+        bl = getattr(self, "btlearn", None)
+        if bl:
+            # each 'Mech's time at its distance from the nearest foe
+            dt = now - getattr(self, "bl_tick", now)
+            self.bl_tick = now
+            if 0 < dt < 0.5:
+                down = {q.node for q in self.pods if q.down}
+                for pod in self.pods:
+                    m = self.mechs.get(pod.node)
+                    if not m or pod.down or now - m.seen > 1.0:
+                        continue
+                    ds = [math.hypot(o.x - m.x, o.y - m.y) for t, o in self.mechs.items()
+                          if t != pod.node and 0 < t < 64 and t not in down and now - o.seen < 1.0]
+                    if ds and min(ds) < 400.0:
+                        bl.engaged(pod.vehicle, min(ds), dt)
         lr = getattr(self, "learn", None)
         if not lr or not getattr(self, "race_from", 0) or getattr(self, "ended_at", 0):
             return
@@ -685,8 +734,17 @@ class Hub:
             if m and m.seen and now - m.seen < 1.0 and hasattr(m, "score"):
                 lr.observe(pod.node, now, m.x, m.y, m.speed * 360.0, m.score)
 
-    def rp_skill(self):
-        return RP_SKILLS.get(int(getattr(self.args, "rp_skill", 2) or 2), RP_SKILLS[2])
+    def rp_skill(self, pod=None):
+        k = int(getattr(self.args, "rp_skill", 2) or 2)
+        if pod is not None and pod.human and os.environ.get("HUB_RP_SKILL_HUMAN"):
+            k = int(os.environ["HUB_RP_SKILL_HUMAN"])     # (testing: a CPU-driven cockpit as the person)
+        return RP_SKILLS.get(k, RP_SKILLS[2])
+
+    def best_person(self):
+        """The best score among the people racing (None: no person)."""
+        sc = [getattr(self.mechs.get(q.node), "score", None) for q in self.pods if q.human]
+        sc = [x for x in sc if x is not None]
+        return max(sc) if sc else None
 
     def flush(self):
         """Console packets go out a few at a time; a burst of nine hundred
@@ -789,9 +847,28 @@ class Hub:
                             if ahead < 90:
                                 door_wait = True
                     break
+            # An extreme racer with a weapon hunts: a person near and ahead
+            # (150 m, 60 degrees) is steered for instead of the route's point.
+            hsk = self.rp_skill(pod)
+            if hsk.get("hunt") and RP_WEAPONS.get(pod.vehicle) and os.environ.get("HUB_RP_WEAPONS", "1") != "0":
+                for q in self.pods:
+                    mq = self.mechs.get(q.node)
+                    if not q.human or q is pod or not mq or now - mq.seen > 1.0:
+                        continue
+                    hd = math.hypot(mq.x - me.x, mq.y - me.y)
+                    hb = math.degrees(math.atan2(mq.x - me.x, -(mq.y - me.y)))
+                    if 15.0 < hd < 150.0 and abs((hb - me.heading + 540.0) % 360.0 - 180.0) < 60.0:
+                        wx, wy = mq.x, mq.y
+                        break
             dx, dy = wx - me.x, wy - me.y
             want = math.degrees(math.atan2(dx, -dy)) % 360.0
             err = (want - me.heading + 540.0) % 360.0 - 180.0
+            # Imprecision: the lower skills steer a little off, a wandering
+            # error of some degrees (rookie 8, regular 3, veteran 1).
+            sn = hsk.get("noise", 0.0)
+            if sn:
+                pod.steer_noise = getattr(pod, "steer_noise", 0.0) * 0.95 + random.gauss(0.0, sn * 0.31)
+                err += pod.steer_noise
             v = me.speed * 360.0
             # Stuck on a wall: nearly stopped with the throttle open for two
             # seconds. Hard over for a second and a half, then on again.
@@ -840,6 +917,8 @@ class Hub:
                         h = math.degrees(math.atan2(w[0] - me.x, -(w[1] - me.y))) % 360.0
                         bend = max(bend, abs((h - me.heading + 540.0) % 360.0 - 180.0))
                 limit = 22.0 if bend > 35 else 32.0 if bend > 18 else float(os.environ.get("HUB_TOPSPEED", "99"))
+                if not self.rp_skill(pod).get("bendbrake", True):
+                    limit = float(os.environ.get("HUB_TOPSPEED", "99"))     # (a rookie: into the bends too fast)
                 # A step or a ramp here or a second ahead (rpnav's slow
                 # ground): over it at a pace it can take.
                 # In a narrow way (by a wall or a block, where it is now):
@@ -859,7 +938,7 @@ class Hub:
                 # 22 m/s, 70 at 35) and enough of them wreck a racer (-500);
                 # most were at the end wall of a turn, met too fast.
                 decel = float(os.environ.get("HUB_RP_WALLBRAKE", "8") or 0)
-                if not self.rp_skill().get("wallbrake", True):
+                if not self.rp_skill(pod).get("wallbrake", True):
                     decel = 0       # (a rookie: careless of the wall ahead)
                 if decel > 0:
                     hx, hy = math.sin(math.radians(me.heading)), -math.cos(math.radians(me.heading))
@@ -877,8 +956,16 @@ class Hub:
                 # cell within stopping distance has hit racers more than it has
                 # let them by, it slows to a crawl. Training (HUB_LEARN_EXPLORE)
                 # lets the explorers past their limits, to find out.
-                rsk = self.rp_skill()
+                rsk = self.rp_skill(pod)
                 limit *= rsk["base"]
+                # Kept within reach of the people: a capped skill ahead of its
+                # share of the best person's score eases off until it is not.
+                share = rsk.get("share")
+                if share and not pod.human:
+                    bp = self.best_person()
+                    if (bp is not None and now - getattr(self, "race_from", now) > 20.0
+                            and getattr(me, "score", 0) > share * bp + 40.0):
+                        limit *= 0.7
                 lr = getattr(self, "learn", None)
                 if lr:
                     hx2, hy2 = math.sin(math.radians(me.heading)), -math.cos(math.radians(me.heading))
@@ -936,11 +1023,11 @@ class Hub:
             # in reach. A wreck is 500 to the one who caused it and -500 to
             # the wreck. (HUB_RP_WEAPONS=0: never.)
             wl = (RP_WEAPONS.get(pod.vehicle) if os.environ.get("HUB_RP_WEAPONS", "1") != "0"
-                  and self.rp_skill()["weapons"] else None)
+                  and self.rp_skill(pod)["weapons"] else None)
             if wl:
                 lined = behind = None
                 people = {q.node for q in self.pods if q.human}
-                order = sorted(self.mechs.items(), key=lambda kv: (self.rp_skill()["weapons"] >= 2 and kv[0] not in people))
+                order = sorted(self.mechs.items(), key=lambda kv: (self.rp_skill(pod)["weapons"] >= 2 and kv[0] not in people))
                 for t2, m2 in order:
                     if t2 == pod.node or now - m2.seen > 1.0 or not 0 < t2 < 64:
                         continue
@@ -950,7 +1037,8 @@ class Hub:
                         continue
                     bear = math.degrees(math.atan2(ddx, -ddy)) % 360.0
                     off = abs((bear - me.heading + 540.0) % 360.0 - 180.0)
-                    if off < max(1.5, math.degrees(math.atan2(2.5, dd))) and abs(getattr(m2, "z", 0) - getattr(me, "z", 0)) < 6.0:
+                    wide = self.rp_skill(pod).get("spray", 1.0)      # (extreme: fires on a looser line - its bursts land more)
+                    if off < max(1.5, math.degrees(math.atan2(2.5, dd))) * wide and abs(getattr(m2, "z", 0) - getattr(me, "z", 0)) < 6.0:
                         lined = t2
                     if dd < 35.0 and off > 150.0:
                         behind = t2
@@ -997,7 +1085,7 @@ class Hub:
             # Measured, all 16 tracks: 249 a racer against 535 without - one
             # boost each, nearly every one chuted, and still the wrecks of
             # the map's unseen bars. So it is off.
-            rsk = self.rp_skill()
+            rsk = self.rp_skill(pod)
             lr = getattr(self, "learn", None)
             explore = float(os.environ.get("HUB_LEARN_EXPLORE", "0") or 0) > 0
             if ((os.environ.get("HUB_RP_BOOST", "0") == "1" or (rsk["boost"] and lr) or (explore and lr))
@@ -1163,6 +1251,20 @@ class Hub:
                     pod.orbit_dir = -getattr(pod, "orbit_dir", 1) if getattr(pod, "orbit_flip", 0) else (1 if pod.node % 2 else -1)
                     pod.orbit_flip = now + 6.0 + (hash((pod.node, int(now))) % 9)
                 rng = float(os.environ.get("HUB_BOT_RANGE", "110"))
+                # (learned: the distance this 'Mech's weapons have done best
+                # at on this map - btlearn - for the skills that use it)
+                if self.btlearn and sk.get("learn") and not os.environ.get("HUB_BOT_RANGE"):
+                    br = self.btlearn.best_range(pod.vehicle)
+                    if br:
+                        rng = max(50.0, min(250.0, br))
+                # (and a veteran keeps out of where 'Mechs keep dying: its
+                # circle turns back before a cell 30 m along its way that has)
+                if self.btlearn and sk.get("avoid") and now - getattr(pod, "avoid_at", 0) > 3.0:
+                    hl = math.radians(me.heading)
+                    ax, ay = me.x + math.sin(hl) * 30.0, me.y - math.cos(hl) * 30.0
+                    if self.btlearn.danger(btlearn_cell(ax, ay)) >= 2:
+                        pod.orbit_dir = -getattr(pod, "orbit_dir", 1)
+                        pod.avoid_at = now
                 # tangent, bent inward when too far and outward when too near
                 bend = max(-50.0, min(50.0, (dist - rng) * 0.6))
                 legs = (want + pod.orbit_dir * (90.0 - bend)) % 360.0
@@ -1480,9 +1582,13 @@ class Hub:
     # strafes, leads, tips the torso, a little looser and slower than
     # 3, a veteran - everything at its sharpest (the pilots as they were
     # before there were levels).
+    # learn: fight at the range this map has shown its 'Mech does best at
+    # (btlearn); avoid: keep out of where 'Mechs keep dying.
     SKILLS = {1: {"tol": 3.0, "react": 1.2, "cadence": 2.5, "lead": False, "pitch": False, "strafe": False},
-              2: {"tol": 1.6, "react": 0.6, "cadence": 1.8, "lead": True, "pitch": True, "strafe": True},
-              3: {"tol": 1.0, "react": 0.25, "cadence": 1.5, "lead": True, "pitch": True, "strafe": True}}
+              2: {"tol": 1.6, "react": 0.6, "cadence": 1.8, "lead": True, "pitch": True, "strafe": True,
+                  "learn": True},
+              3: {"tol": 1.0, "react": 0.25, "cadence": 1.5, "lead": True, "pitch": True, "strafe": True,
+                  "learn": True, "avoid": True}}
 
     def skill(self):
         return self.SKILLS.get(int(getattr(self.args, "bot_skill", 3) or 3), self.SKILLS[3])
@@ -1523,6 +1629,12 @@ class Hub:
             if pod.addr and pod.human:
                 self.send(pod, b"W", "\n".join(lines).encode("ascii", "replace"))
         print("hub: the match is over at %.0f s" % (now - self.t0), flush=True)
+        if self.btlearn and not os.environ.get("HUB_LEARN_FREEZE"):
+            try:
+                self.btlearn.save()
+                print("hub: learning saved: %d matches" % self.btlearn.matches, flush=True)
+            except OSError as e:
+                print("hub: learning not saved: %s" % e, flush=True)
         for line in lines[1:]:
             print("hub: " + line, flush=True)
 
