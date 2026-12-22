@@ -299,6 +299,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Shots landing at 'Mechs' feet.** The crosshair's answer took a 'Mech as a
+  cylinder 6.8 m above its position and 7.2 below - 3 m into the ground, so a
+  crosshair on the ground before a 'Mech was a hit and the game drew the shot
+  there. Measured from its posed body as drawn (`BATTLEPOD_MECHBOX`): 5.5 m
+  above, 4.1-4.6 below, 4.9-5.9 out with its arms; the shape is now 5.6 up,
+  4.4 down, 4 m round. Front and rear were swapped in the hit location
+  (facing 'Mechs were hit in the back). The CPU pilots re-tuned to it aim 6 m
+  up (`HUB_BOT_AIMUP`): level the hits were all feet and shins, +4 arms, hips
+  and thighs, +6 arms, hips and the torso - centre mass, and any part under
+  the crosshair is what is hit.
+
 - **The console with more than 8 pods.** Checked with ten simulated pods and
   the centre set to 16: the pods along the bottom ran off the screen past the
   eighth, and the Pods screen's cards off its right edge. Past 8 the bottom

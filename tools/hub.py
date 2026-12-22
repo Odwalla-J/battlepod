@@ -1403,11 +1403,13 @@ class Hub:
             # under. Measured from the drop points: 9.4 hits a minute untipped,
             # 10.6 and 13.1 tipped (HUB_BOT_PITCH=-1, the way that helps), 8.3
             # tipped the other way.
-            # (and up to its torso: the eye is some 4 m off the ground, the
-            # torso 14 - aimed level, the crosshair sat on the legs. All
-            # three-minute arena matches: damage 111 level, 168 at +6, 197
-            # at +8, 236 at +10, 123 at +12, 87 at +14; HUB_BOT_AIMUP)
-            up = float(os.environ.get("HUB_BOT_AIMUP", "10") or 0)
+            # (and up to its torso. Tuned first against a pick shape that went
+            # 3 m into the ground - +10 then - and again against the Mech's
+            # real extent (battlepod.c pick_answer): level, the hits were on
+            # the feet and lower legs; +4 arms, hips and thighs; +6 arms,
+            # hips and the torso; +8 more torso but fewer hits. +6, for
+            # centre mass. HUB_BOT_AIMUP)
+            up = float(os.environ.get("HUB_BOT_AIMUP", "6") or 0)
             want_p = math.degrees(math.atan2(foe.z - me.z + up, max(dist, 1.0))) * sign
             rate_p = max(-0x40, min(0x40, int((want_p - pod.pitch) * 8)))
             out += rio([0xC0, 0xA3, (rate_p >> 8) & 0xFF, rate_p & 0xFF])

@@ -2003,6 +2003,28 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 		env.find = res_bytes;
 		if (id >= 451 && id <= 456 && fr->obj[i].pose >= 0) {
 			m = mech_posed(id, fr->obj[i].arms, fr->pose[fr->obj[i].pose], &env);
+			if (m && getenv("BATTLEPOD_MECHBOX")) {
+				/* (where a Mech's body lies about its list position: its
+				 * vertices through its rows, as ras_draw_at places them -
+				 * for the pick shape; list up is -y) */
+				static int told[8];
+				const float *rr = fr->obj[i].rot;
+				float lo = 1e9f, hi = -1e9f, side = 0;
+				int k;
+				for (k = 0; k < MESH_VERTS; k++) {
+					float ly, lx, lz;
+					if (!m->vset[k]) continue;
+					lx = m->vx[k] * rr[0] + m->vy[k] * rr[3] + m->vz[k] * rr[6];
+					ly = m->vx[k] * rr[1] + m->vy[k] * rr[4] + m->vz[k] * rr[7];
+					lz = m->vx[k] * rr[2] + m->vy[k] * rr[5] + m->vz[k] * rr[8];
+					if (ly < lo) lo = ly;
+					if (ly > hi) hi = ly;
+					if (sqrtf(lx * lx + lz * lz) > side) side = sqrtf(lx * lx + lz * lz);
+				}
+				if (told[id - 451]++ % 200 == 0)
+					printf("mechbox model %u: list y %.1f .. %.1f from its position, %.1f across at most; at y %.1f\n",
+					       id, lo, hi, side, fr->obj[i].at[1]), fflush(stdout);
+			}
 		} else if (id >= 451 && id <= 456) {
 			m = model_mesh(id, fr->obj[i].arms);
 		} else if ((data = res_bytes(id, &len)) != NULL) {
@@ -4345,10 +4367,14 @@ static void pick_answer(void)
 	float f = g_frame_cur.focal;
 	int rp = g_frame_cur.other_title;
 	/* Upright cylinders. The list's up is -y: a Mech's origin is at its
-	 * hips, some 7 m over the ground (y 0), its head some 7 above that;
-	 * a racer is small (its collision box 2.8 x 6.4 x 2.4).
+	 * hips - its posed body, as drawn, from 5.5 m above it to 4.1-4.6 below
+	 * (the feet), 4.9-5.9 m out at the widest with its arms (BATTLEPOD_MECHBOX
+	 * measured it); a racer is small (its collision box 2.8 x 6.4 x 2.4).
+	 * (A first guess, 6.8 up and 7.2 down, reached 3 m into the ground: a
+	 * crosshair on the ground before a Mech was a hit, and the game drew the
+	 * shot there - at its feet.)
 	 * BATTLEPOD_PICK_DIMS=radius,top,bottom (from the origin, -y up). */
-	float rad = rp ? 3.0f : 4.5f, top = rp ? -1.9f : -6.8f, bot = rp ? 0.6f : 7.2f;
+	float rad = rp ? 3.0f : 4.0f, top = rp ? -1.9f : -5.6f, bot = rp ? 0.6f : 4.4f;
 
 	{
 		const char *e = getenv("BATTLEPOD_PICK_DIMS");
@@ -4400,7 +4426,7 @@ static void pick_answer(void)
 			/* its own across and ahead: the first and third rows of its
 			 * rotation, as the list carries the camera's */
 			side = (lx * r[0] + ly * r[1] + lz * r[2]) / rad;
-			front = lx * r[6] + ly * r[7] + lz * r[8];
+			front = -(lx * r[6] + ly * r[7] + lz * r[8]);	/* (its third row points back: facing Mechs were hit in the rear) */
 			best_e = g_frame_cur.obj[bi].entity;
 			if (rp) part = 1;
 			else if (hf < 0.12f) part = side < 0 ? 1 : 2;			/* feet */
