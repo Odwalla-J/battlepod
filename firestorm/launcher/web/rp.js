@@ -39,6 +39,7 @@ function renderRp() {
   $("#rp-remote").value = s["game.remote"] || "0";
   $("#rp-minutes").value = s["game.minutes"] || "0";
   $("#rp-mode").value = s["game.mode"] || "standard";
+  $("#rp-skill").value = s["game.rp_skill"] || "2";
   $("#rp-join-host").value = s["game.join_host"] || "";
   $("#rp-join-seat").innerHTML = rpOptions([2, 3, 4, 5, 6, 7, 8].map(n => [n, "Seat " + n]), s["game.join_seat"] || 2);
   $("#rp-size").value = ["960", "1280", "1440", "1920"].includes(s["view.w"]) ? s["view.w"] : "960";
@@ -104,6 +105,7 @@ $("#rp-bots").addEventListener("change", e => { setRp({ "game.bots": e.target.va
 $("#rp-remote").addEventListener("change", e => { setRp({ "game.remote": e.target.value }); renderRp(); });
 $("#rp-minutes").addEventListener("change", e => setRp({ "game.minutes": e.target.value }));
 $("#rp-mode").addEventListener("change", e => setRp({ "game.mode": e.target.value }));
+$("#rp-skill").addEventListener("change", e => setRp({ "game.rp_skill": e.target.value }));
 $("#rp-join-host").addEventListener("input", e => setRp({ "game.join_host": e.target.value.trim() }));
 $("#rp-join-seat").addEventListener("change", e => setRp({ "game.join_seat": e.target.value }));
 // The window keeps the picture's shape: 4:3 and the strip's 84 of 480 under it.

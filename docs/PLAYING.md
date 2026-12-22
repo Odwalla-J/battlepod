@@ -194,6 +194,22 @@ Roadblock - so they fight back.
 
 Every racer also carries two chutes (three on the Lepton), a brake for after a boost.
 
+**The CPU racers learn each track.** Every race - theirs and yours - is
+watched in 10 m patches: how fast racers went through without a hit, where
+they got hurt or wrecked, where a boost went through clean. It is kept from
+race to race (`redplanet\learn\<track>.json`), and the more a track is raced
+the faster and surer the CPU racers on it get. **CPU skill** caps how much of
+it they may use:
+
+| CPU skill | |
+|---|---|
+| Rookie | careless - nearly full speed, no braking for the wall ahead - and never fires |
+| Regular | drives up to 85% of what the track has proven safe, steers clear of where racers keep getting hurt, fires its weapons |
+| Veteran | 95%; boosts where the track has proven a straight clean at boost speed three times; goes for people first |
+| Extreme | everything it has learned |
+
+Delete a track's file to make it forget.
+
 | | | |
 |---|---|---|
 | ![SECTOR](screenshots/rp-radar-sector.png) | ![CONTACTS](screenshots/rp-radar-contacts.png) | ![RACE OVER](screenshots/rp-results.jpg) |

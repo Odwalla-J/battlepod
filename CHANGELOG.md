@@ -8,6 +8,25 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Red Planet's CPU racers learn each track, at four skill levels.**
+  `tools/rplearn.py` watches every racer, CPU and person, in 10 m cells: the
+  best speeds through a cell with no hit in the next 2 s, where racers were
+  hurt or wrecked, where a boost went through clean. It is kept from race to
+  race in `redplanet\learn\<track>.json` (`HUB_LEARN_DIR`, `HUB_LEARN=0`,
+  `HUB_LEARN_FREEZE=1`; `rplearn.py FILE` summarises one). `--rp-skill`
+  (`HUB_RP_SKILL`; *CPU skill* on the launcher's Red Planet page and in the
+  console's setup) caps how much a racer uses: a rookie is careless (90%, no
+  braking for the wall ahead, no weapons); a regular goes up to 85% of a
+  stretch's proven safe speed and slows where racers keep getting hurt; a
+  veteran 95%, boosts on straights proven clean three times, and goes for
+  people; an extreme racer uses all of it. Trained overnight - six passes
+  over the 16 tracks with explorers pushing 25% past their limits - every
+  track now knows 300-430 cells' safe speeds; the files ship with Red Planet.
+  Measured, learning frozen, 16 tracks: the racers of before 546 a racer,
+  rookie 507, regular 543, veteran 618, extreme 598 - the levels drive
+  differently but score much alike, as the game takes more for a bump than
+  speed earns; separating them further is still to do.
+
 - **Red Planet's CPU racers hold to their way.** On Kiwis' Karma racers
   circled in the bowl by (200, -250) - its floor dips from 48 m to 42 - until
   they wrecked: two ways out of the room of much the same length, and the

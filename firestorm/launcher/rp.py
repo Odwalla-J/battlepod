@@ -44,7 +44,7 @@ BATTLE = [("scenario", "BrewersBane"), ("vehicle", "1"), ("pilot", "Pilot"), ("b
           # (the racer's control mode, pressed as it is built: basic holds its
           # nose level and ignores the stick's fore and aft; standard pitches
           # it on the stick; veteran steers on the pedals; master)
-          ("mode", "standard")]
+          ("mode", "standard"), ("rp_skill", "2")]
 SETTINGS = bt3.SETTINGS + [("sound", "enabled", "1"), ("sound", "volume", "80"),
                            # Red Planet's own: the stick's fore and aft (A3), and
                            # its racer's reverse and three views
@@ -221,6 +221,7 @@ class RP(bt3.BT3):
         # nothing appears out of thin air - and, under a 600 range, Red
         # Planet's light (the pod's second environment table).
         argv += ["--range-near", "50", "--range", "450"]
+        argv += ["--rp-skill", s["game.rp_skill"] if s["game.rp_skill"] in ("1", "2", "3", "4") else "2"]
         env = dict(os.environ, VWE_GAME_FILES=gf, BATTLEPOD_INI=self.ini_path(), PYTHONUNBUFFERED="1",
                    HUB_OBJTYPE="12", HUB_Z_DROP="1", MAP_EXTRA="4,14,15",
                    HUB_MISSION="R1_Red_Planet_1", HUB_MISSION_THING="9",

@@ -149,7 +149,8 @@ windows.
 - **`tools/hub.py`, a centre in one program** - several pods on one PC or
   many; CPU pilots at three skill levels that hold a target, circle it with
   the torso twisted onto it and fire on the move, lead their shots, break off when badly hurt and manage their
-  heat; CPU racers that fire their weapons; results over every cockpit, respawns, an adjustable
+  heat; CPU racers that learn each track as it is raced, fire their weapons,
+  and come in four skill levels; results over every cockpit, respawns, an adjustable
   damage level, the game's own heat as an option - its shutdowns stopped with
   the override code on the keypad - and an operator's view from above.
 - **Headless**: `--headless --record out.mp4`, and `--share-view` for a

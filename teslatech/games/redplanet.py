@@ -67,7 +67,8 @@ class RedPlanet(HubGame):
         paint += [str(c) for c in (2, 3, 4, 9, 6, 7, 5, 8)][:bots]                   # the CPU racers', each its own
         args = ["--scenario", settings.get("map") or "BrewersBane", "--vehicles", ",".join(vehicles),
                 "--paint", ",".join(paint),
-                "--pod-args", " ".join(DIRECTOR), "--range-near", "50", "--range", "450"]
+                "--pod-args", " ".join(DIRECTOR), "--range-near", "50", "--range", "450",
+                "--rp-skill", settings.get("skill") if settings.get("skill") in ("1", "2", "3", "4") else "2"]
         env = {"HUB_OBJTYPE": "12", "HUB_Z_DROP": "1", "MAP_EXTRA": "4,14,15", "HUB_MISSION": "R1_Red_Planet_1",
                "HUB_MISSION_THING": "9", "HUB_DOOR_OWNER": "1", "HUB_RESTART_FOLLOW": "1"}
         minutes = float(settings.get("minutes") or 0)
@@ -112,6 +113,8 @@ def schema():
              "options": [(str(m), "%d minutes" % m) for m in (3, 5, 7, 10)]},
             {"key": "bots", "label": "CPU racers", "type": "choice", "default": "0",
              "options": [(str(n), "None" if not n else "%d" % n) for n in range(5)]},
+            {"key": "skill", "label": "CPU skill", "type": "choice", "default": "2",
+             "options": [("1", "Rookie"), ("2", "Regular"), ("3", "Veteran"), ("4", "Extreme")]},
         ],
         "seat": [
             {"key": "vehicle", "label": "Racer", "type": "choice", "default": "1", "options": racers},

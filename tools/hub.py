@@ -110,6 +110,26 @@ RP_WEAPONS = {7: [(6, "rivet")], 8: [(6, "charge")], 9: [(6, "drill")], 10: [(6,
               18: [(6, "drill"), (7, "drill")]}
 
 
+# Red Planet's CPU racers by skill (--rp-skill): how much of what the track
+# has taught them (rplearn.py) each may use. frac: the share of a stretch's
+# proven safe speed it may go to, where that is above what the route map
+# allows; base: its own speed limits, scaled; boost: clean boost passes a
+# straight needs before it boosts there (0: never); weapons: 0 never, 1 at
+# whoever is lined up, 2 people first. A rookie is careless rather than
+# slow: cautious, at 80% of the limits, it scored above the regulars (657
+# against 543 over 16 tracks) - the game takes more for a bump than speed
+# earns - so it goes at 90% and does not brake for the wall ahead.
+RP_SKILLS = {1: {"name": "rookie", "frac": 0.0, "base": 0.9, "boost": 0, "weapons": 0, "hazards": False,
+                 "wallbrake": False},
+             2: {"name": "regular", "frac": 0.85, "base": 1.0, "boost": 0, "weapons": 1, "hazards": True},
+             3: {"name": "veteran", "frac": 0.95, "base": 1.0, "boost": 3, "weapons": 2, "hazards": True},
+             4: {"name": "extreme", "frac": 1.0, "base": 1.0, "boost": 1, "weapons": 2, "hazards": True}}
+
+
+def rplearn_cell(x, y):
+    return int(math.floor(x / 10.0)), int(math.floor(y / 10.0))
+
+
 class Pod:
     def __init__(self, node, vehicle, human, name="", remote=False):
         self.node = node
@@ -195,6 +215,20 @@ class Hub:
                 self.nav.cell_m = rpnav.CELL
             except Exception as e:     # (the racers drive straight at the zones)
                 print("hub: no route map for the CPU racers: %s" % e, flush=True)
+            # What racing here has taught them (rplearn.py), kept from race to
+            # race: redplanet\learn\<track>.json (HUB_LEARN_DIR elsewhere;
+            # HUB_LEARN=0 neither reads nor writes i;
+            # HUB_LEARN_FREEZE=1 reads it and writes nothing).
+            self.learn = None
+            if os.environ.get("HUB_LEARN", "1") != "0":
+                try:
+                    import rplearn
+                    ld = os.environ.get("HUB_LEARN_DIR") or os.path.join(HERE, "..", "learn")
+                    self.learn = rplearn.TrackLearn(os.path.join(ld, self.args.scenario.replace("'", "") + ".json"))
+                    print("hub: learning for %s: %d races, %d cells" % (self.args.scenario, self.learn.races,
+                                                                       len(self.learn.cells)), flush=True)
+                except Exception as e:
+                    print("hub: no learning: %s" % e, flush=True)
             for line in open(scen, "rb").read().decode("mac-roman", "replace").replace(chr(13), chr(10)).split(chr(10)):
                 f = line.split()
                 if len(f) >= 4 and f[0] == "15":
@@ -372,6 +406,8 @@ class Hub:
     def relaunch(self, pod, now):
         """A CPU racer whose pod has stopped racing - alive, but its racer
         silent - is started again from cold, and joins as it did at first."""
+        if getattr(self, "learn", None):
+            self.learn.forget(pod.node)      # (its trail ends here: put back is no pass)
         print("hub: pod %d's racer has gone quiet; starting that pod again" % pod.node, flush=True)
         if pod.proc:
             pod.proc.kill()
@@ -639,6 +675,19 @@ class Hub:
                 self.unicast += 1
         self.relayed += 1
 
+    def learn_tick(self, now):
+        """Every racer, CPU or person, as it goes: what rplearn keeps."""
+        lr = getattr(self, "learn", None)
+        if not lr or not getattr(self, "race_from", 0) or getattr(self, "ended_at", 0):
+            return
+        for pod in self.pods:
+            m = self.mechs.get(pod.node)
+            if m and m.seen and now - m.seen < 1.0 and hasattr(m, "score"):
+                lr.observe(pod.node, now, m.x, m.y, m.speed * 360.0, m.score)
+
+    def rp_skill(self):
+        return RP_SKILLS.get(int(getattr(self.args, "rp_skill", 2) or 2), RP_SKILLS[2])
+
     def flush(self):
         """Console packets go out a few at a time; a burst of nine hundred
         datagrams would overrun the pod's socket buffer."""
@@ -810,6 +859,8 @@ class Hub:
                 # 22 m/s, 70 at 35) and enough of them wreck a racer (-500);
                 # most were at the end wall of a turn, met too fast.
                 decel = float(os.environ.get("HUB_RP_WALLBRAKE", "8") or 0)
+                if not self.rp_skill().get("wallbrake", True):
+                    decel = 0       # (a rookie: careless of the wall ahead)
                 if decel > 0:
                     hx, hy = math.sin(math.radians(me.heading)), -math.cos(math.radians(me.heading))
                     d = 0.0
@@ -819,6 +870,39 @@ class Hub:
                             break
                     room = max(0.0, d - 15.0)
                     limit = min(limit, max(12.0, math.sqrt(2.0 * decel * room)))
+                # What the track has taught (rplearn): where the stretch ahead
+                # - every cell along the heading for the next second and 20 m
+                # - has a proven safe speed, the racer may go up to its skill's
+                # share of the slowest of them, whatever the map says; where a
+                # cell within stopping distance has hit racers more than it has
+                # let them by, it slows to a crawl. Training (HUB_LEARN_EXPLORE)
+                # lets the explorers past their limits, to find out.
+                rsk = self.rp_skill()
+                limit *= rsk["base"]
+                lr = getattr(self, "learn", None)
+                if lr:
+                    hx2, hy2 = math.sin(math.radians(me.heading)), -math.cos(math.radians(me.heading))
+                    look = v * 1.0 + 20.0
+                    proven, d2, worst = True, 0.0, 1e9
+                    while d2 < look:
+                        d2 += 5.0
+                        ss = lr.safe_speed(rplearn_cell(me.x + hx2 * d2, me.y + hy2 * d2))
+                        if ss is None:
+                            proven = False
+                            break
+                        worst = min(worst, ss)
+                    if proven and rsk["frac"] > 0 and worst < 1e9:
+                        limit = max(limit, worst * rsk["frac"])
+                    if rsk["hazards"]:
+                        d2 = 0.0
+                        while d2 < v * v / 16.0 + 25.0:
+                            d2 += 5.0
+                            if lr.hazard(rplearn_cell(me.x + hx2 * d2, me.y + hy2 * d2)) >= 2:
+                                limit = min(limit, 15.0)
+                                break
+                    ex = float(os.environ.get("HUB_LEARN_EXPLORE", "0") or 0)
+                    if ex > 0 and not pod.human:
+                        limit *= 1.0 + ex
                 if v > limit + 3:
                     throttle = 0
                 elif v > limit:
@@ -851,10 +935,13 @@ class Hub:
             # crosshair, so a CPU racer fires on a racer lined up ahead of it
             # in reach. A wreck is 500 to the one who caused it and -500 to
             # the wreck. (HUB_RP_WEAPONS=0: never.)
-            wl = RP_WEAPONS.get(pod.vehicle) if os.environ.get("HUB_RP_WEAPONS", "1") != "0" else None
+            wl = (RP_WEAPONS.get(pod.vehicle) if os.environ.get("HUB_RP_WEAPONS", "1") != "0"
+                  and self.rp_skill()["weapons"] else None)
             if wl:
                 lined = behind = None
-                for t2, m2 in self.mechs.items():
+                people = {q.node for q in self.pods if q.human}
+                order = sorted(self.mechs.items(), key=lambda kv: (self.rp_skill()["weapons"] >= 2 and kv[0] not in people))
+                for t2, m2 in order:
                     if t2 == pod.node or now - m2.seen > 1.0 or not 0 < t2 < 64:
                         continue
                     ddx, ddy = m2.x - me.x, m2.y - me.y
@@ -910,7 +997,11 @@ class Hub:
             # Measured, all 16 tracks: 249 a racer against 535 without - one
             # boost each, nearly every one chuted, and still the wrecks of
             # the map's unseen bars. So it is off.
-            if os.environ.get("HUB_RP_BOOST", "0") == "1" and self.nav and pod.vehicle not in (3, 6, 20, 21):
+            rsk = self.rp_skill()
+            lr = getattr(self, "learn", None)
+            explore = float(os.environ.get("HUB_LEARN_EXPLORE", "0") or 0) > 0
+            if ((os.environ.get("HUB_RP_BOOST", "0") == "1" or (rsk["boost"] and lr) or (explore and lr))
+                    and self.nav and pod.vehicle not in (3, 6, 20, 21) and not pod.human):
                 if not hasattr(pod, "chutes"):
                     pod.chutes = 3 if pod.vehicle == 19 else 2
                     pod.boosts_used = 0
@@ -925,8 +1016,26 @@ class Hub:
                 bt = getattr(pod, "boost_at", 0)
                 if getattr(pod, "bdown", 0) and now - pod.bdown > 0.3:
                     out += rio([0xB0, pod.bcode]); pod.bdown = 0
+                def proven_ahead(dist, need):
+                    keys, d3 = [], 0.0
+                    while d3 < dist:
+                        d3 += 10.0
+                        keys.append(rplearn_cell(me.x + hx * d3, me.y + hy * d3))
+                    return lr.boost_proven(keys, need)
+                # where to boost: a straight the track has proven (every cell
+                # 400 m along clean at boost speed, as often as the skill
+                # asks, and never bad) - or, training, the map's 850 m clear,
+                # to find out
+                if lr and rsk["boost"] and not explore:
+                    go = proven_ahead(400.0, rsk["boost"])
+                elif explore and lr:
+                    go = clear_ahead(850.0) >= 850.0 and not proven_ahead(0.0, 0) is None
+                else:
+                    go = clear_ahead(850.0) >= 850.0
+                if getattr(pod, "bdown", 0) and now - pod.bdown > 0.3:
+                    pass
                 elif (pod.chutes > pod.boosts_used and now - bt > 12.0 and 25.0 < v < 40.0 and abs(err) < 5
-                        and not door_slow and clear_ahead(850.0) >= 850.0):
+                        and not door_slow and go):
                     pod.bcode = 4 * 4 + 1
                     out += rio([0xB1, pod.bcode]); pod.bdown = now; pod.boost_at = now; pod.boosts_used += 1
                     self.boosts[pod.node] = self.boosts.get(pod.node, 0) + 1
@@ -1321,6 +1430,12 @@ class Hub:
         print("hub: weapon uses %s; boosts %s; chutes %s; wrecks %s; wrecks caused %s" % (
             self.wshots, self.boosts, self.chutes_used, {q.node: getattr(q, "wrecks", 0) for q in self.pods},
             {q.node: getattr(q, "wrecked", 0) for q in self.pods}), flush=True)
+        if getattr(self, "learn", None) and not os.environ.get("HUB_LEARN_FREEZE"):
+            try:
+                self.learn.save()
+                print("hub: learning saved: %d races, %d cells" % (self.learn.races, len(self.learn.cells)), flush=True)
+            except OSError as e:
+                print("hub: learning not saved: %s" % e, flush=True)
         # The result in the cockpits ('W'): the console showed it on its own
         # screen, and the pods' view goes empty under the exit script.
         lines = ["RACE OVER - %s WINS" % (order[0][0].name or "POD %d" % order[0][0].node).upper()]
@@ -1349,6 +1464,12 @@ class Hub:
         print("hub: weapon uses %s; boosts %s; chutes %s; wrecks %s; wrecks caused %s" % (
             self.wshots, self.boosts, self.chutes_used, {q.node: getattr(q, "wrecks", 0) for q in self.pods},
             {q.node: getattr(q, "wrecked", 0) for q in self.pods}), flush=True)
+        if getattr(self, "learn", None) and not os.environ.get("HUB_LEARN_FREEZE"):
+            try:
+                self.learn.save()
+                print("hub: learning saved: %d races, %d cells" % (self.learn.races, len(self.learn.cells)), flush=True)
+            except OSError as e:
+                print("hub: learning not saved: %s" % e, flush=True)
         for k, (pod, m) in enumerate(order):
             print("hub: %d. %s - %d zones, %.0f m, score %.0f" % (k + 1, pod.name or "Pod %d" % pod.node,
                   getattr(m, "zones_passed", 0) if m else 0, getattr(m, "dist", 0.0) if m else 0,
@@ -1520,6 +1641,8 @@ class Hub:
     def respawn(self, pod, now):
         """A destroyed Mech drops in again where it began, as a centre's
         did: its MECH_CLASS to every pod, PLAYER_LINK to its own."""
+        if getattr(self, "learn", None):
+            self.learn.forget(pod.node)      # (its trail ends here: put back is no pass)
         pod.down, pod.respawn_at = False, 0.0
         pod.started, pod.moded, pod.firing = now, 0, False
         pod.swept = 0       # (a racer built again has its controls to learn again)
@@ -1624,6 +1747,7 @@ class Hub:
                 if bt and self.args.seconds > 0 and now - self.t0 >= self.args.seconds:
                     self.match_end(now)
                 if now - last_pilot >= 0.1:
+                    self.learn_tick(now)
                     for pod in self.pods:
                         # (HUB_DRIVE_ALL: the CPU drives the cockpits too - for
                         # watching a race go by from a moving view.)
@@ -1702,6 +1826,8 @@ def main(argv):
     ap.add_argument("--settle", type=float, default=12.0,
                     help="seconds before a CPU pilot touches the controls")
     ap.add_argument("--fire-range", type=float, default=800.0)
+    ap.add_argument("--rp-skill", type=int, choices=(1, 2, 3, 4), default=int(os.environ.get("HUB_RP_SKILL", "2") or 2),
+                    help="Red Planet: the CPU racers' skill - 1 rookie, 2 regular, 3 veteran, 4 extreme")
     ap.add_argument("--bot-skill", type=int, choices=(1, 2, 3), default=int(os.environ.get("HUB_BOT_SKILL", "2") or 2),
                     help="3.0: the CPU pilots' skill - 1 rookie, 2 regular, 3 veteran")
     ap.add_argument("--heat", action="store_true", default=bool(os.environ.get("HUB_HEAT")),
