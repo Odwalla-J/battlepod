@@ -45,6 +45,11 @@ static int g_nrmap;
 
 static SDL_Window *g_rw;
 static SDL_Renderer *g_rr;
+/* [radar] rotate = 90 or 270: the monitor stood on its side, as in the pods,
+ * Windows left landscape - the radar drawn upright in its portrait page, then
+ * turned onto the screen, as Firestorm's and Red Planet 4's draw theirs. */
+static int g_rrot;
+static SDL_Texture *g_rtex;
 static int g_rpage;			/* 0 sector, 1 map, 2 damage, 3 contacts */
 static int g_rrange = 1;		/* index into RRANGES */
 static const int RRANGES[] = { 250, 500, 1000, 2000, 4000 };
@@ -609,6 +614,8 @@ static void radar_open(void)
 		ini_str("radar", "layout", "", lay, sizeof lay);
 		g_rlayout = lay[0] == 'p' || lay[0] == 'P' ? 'p' : lay[0] == 'l' || lay[0] == 'L' ? 'l' : lay[0] == '4' ? '4' : 0;
 	}
+	g_rrot = ini_int("radar", "rotate", 0);
+	if (g_rrot != 90 && g_rrot != 270) g_rrot = 0;
 	g_rpage = ini_int("radar", "page", 0) % 4;
 	g_rrange = ini_int("radar", "range", 1);
 	if (g_rrange < 0 || g_rrange >= (int)(sizeof RRANGES / sizeof *RRANGES)) g_rrange = 1;
@@ -724,11 +731,23 @@ static void radar_draw(void)
 	at = now;
 	/* [radar] layout = portrait or landscape; else the window's shape. */
 	SDL_GetWindowSize(g_rw, &w, &h);
+	if (g_rrot) {		/* (turned: the page is the window's shape on its side) */
+		int t = w; w = h; h = t;
+	}
 	portrait = g_rlayout == 'p' ? 1 : g_rlayout == 'l' || g_rlayout == '4' ? 0 : h > w;
 	/* (landscape: 4:3 when the window is narrower than 3:2, or [radar] layout = 4:3) */
 	tall = !portrait && (g_rlayout == '4' || (g_rlayout != 'l' && w * 2 < h * 3));
 	rlayout(&L, portrait, tall);
-	if (portrait * 2 + tall != shape) {
+	if (g_rrot) {
+		/* drawn into a texture the page's size, turned onto the window */
+		if (portrait * 2 + tall != shape || !g_rtex) {
+			if (g_rtex) SDL_DestroyTexture(g_rtex);
+			g_rtex = SDL_CreateTexture(g_rr, SDL_PIXELFORMAT_RGBA8888, SDL_TEXTUREACCESS_TARGET, L.w, L.h);
+			SDL_RenderSetLogicalSize(g_rr, L.h, L.w);
+			shape = portrait * 2 + tall;
+		}
+		if (!g_rtex || SDL_SetRenderTarget(g_rr, g_rtex) != 0) g_rrot = 0;
+	} else if (portrait * 2 + tall != shape) {
 		SDL_RenderSetLogicalSize(g_rr, L.w, L.h);
 		shape = portrait * 2 + tall;
 	}
@@ -742,11 +761,23 @@ static void radar_draw(void)
 	} else if (g_rpage == 1) rwhole(g_rr, now, &L);
 	else rsector(g_rr, now, &L);
 	rsidebar(g_rr, now, &L);
+	if (g_rrot && g_rtex) {
+		SDL_Rect dst;
+		SDL_SetRenderTarget(g_rr, NULL);
+		SDL_SetRenderDrawColor(g_rr, 0, 0, 0, 255);
+		SDL_RenderClear(g_rr);
+		/* the page w x h, turned about its middle, fills the window h x w */
+		dst.w = L.w; dst.h = L.h;
+		dst.x = (L.h - L.w) / 2; dst.y = (L.w - L.h) / 2;
+		SDL_RenderCopyEx(g_rr, g_rtex, NULL, &dst, g_rrot == 90 ? 90.0 : 270.0, NULL, SDL_FLIP_NONE);
+	}
 	SDL_RenderPresent(g_rr);
 }
 
 static void radar_close(void)
 {
+	if (g_rtex) SDL_DestroyTexture(g_rtex);
+	g_rtex = NULL;
 	if (g_rr) SDL_DestroyRenderer(g_rr);
 	if (g_rw) SDL_DestroyWindow(g_rw);
 	g_rr = NULL;

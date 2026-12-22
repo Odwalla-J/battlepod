@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The radar monitor on its side, as in the original pods.** Windows stays
+  landscape and every game draws its radar turned for it: Firestorm and
+  Ultimate (MW4 draws it so; the shim now passes it through) and Red Planet 4
+  as they are, BattleTech 3.0 and Red Planet by the cockpit's new
+  `[radar] rotate = 90 / 270` (its portrait page drawn into a texture and
+  turned onto the screen; checked at 1024x768), and the pod's splash. All of it
+  from the pod's one setting, `[radar] rotate = 90`, which the installer now
+  sets (`-RadarRotate`) and the pod writes into each game's settings as it
+  starts it. The pod's splash turns the games' way now (counter-clockwise).
+
 - **docs/HARDWARE-DAY.md**: putting a pod into service, ticked off in order -
   BIOS and Windows, what to plug in before installing, the PC's report, the
   MFD boards' flashing and numbering, the console's identify, display and

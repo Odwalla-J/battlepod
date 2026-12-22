@@ -318,10 +318,12 @@ def radar_screen(v, w, h, rotate=0):
             lg = logo(v["game"], int(pw * 0.8), int(ph * 0.3))
             if lg:
                 im.paste(lg, ((pw - lg.width) // 2, (ph - lg.height) // 2), lg)
+    # (a quarter turn counter-clockwise for 90: the way the games draw their
+    # radars for the pods' monitor on its side - Firestorm's, Red Planet 4's)
     if rotate == 90:
-        im = im.transpose(Image.ROTATE_270)
-    elif rotate == 270:
         im = im.transpose(Image.ROTATE_90)
+    elif rotate == 270:
+        im = im.transpose(Image.ROTATE_270)
     return im
 
 

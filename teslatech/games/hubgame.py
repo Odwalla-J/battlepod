@@ -119,6 +119,12 @@ class HubGame:
             "--net-node", str(int(run["seat"])), "--live-pod",
             "--share-view"] + cls.pod_extra_args()        # (the pilot's view, for the spectator's screen)
         env = dict(os.environ, BATTLEPOD_INI=os.path.join(home, cls.INI))
+        # The radar as the pod's setting has it: 90, the monitor on its side as
+        # in the pods (Windows landscape) - the cockpit turns its page as
+        # Firestorm and Red Planet 4 draw theirs, a quarter turn counter-
+        # clockwise (its [radar] rotate = 270); 270 the other way; 0 landscape.
+        prot = pod_settings.int("radar", "rotate", 0) if pod_settings else 0
+        conf.set_ini(os.path.join(home, cls.INI), "radar", "rotate", {90: "270", 270: "90"}.get(prot, "0"))
         os.makedirs(os.path.join(home, "logs"), exist_ok=True)
         out = open(os.path.join(home, "logs", "join.log"), "w")
         log.info("joining the hub at %s:%s as seat %s", run["host"], run.get("port") or cls.PORT, run["seat"])

@@ -500,6 +500,11 @@ def pod_start_for(edition, pod_settings, windowed, run=None):
     if not os.path.isfile(fsrun):
         raise ValueError("%s is not on this pod (%s)" % (edition, fsrun))
     stop_pod_side()
+    # The radar: MW4 draws it turned for a monitor on its side, so a pod whose
+    # monitor stands so (its [radar] rotate 90/270) shows it as drawn; on a
+    # landscape monitor the shim turns it upright (shim.ini [radar] rotate).
+    prot = pod_settings.int("radar", "rotate", 0) if pod_settings else 0
+    conf.set_ini(os.path.join(game, "shim.ini"), "radar", "rotate", "0" if prot in (90, 270) else "90")
     log.info("starting %s's pod side", edition)
     return subprocess.Popen([fsrun, "-exe", "Launcher.exe"], cwd=game, creationflags=NO_WINDOW)
 

@@ -4,21 +4,25 @@ A checklist for putting a pod PC (and the console) into service, in the order
 it is easiest to do. Installing the software is [INSTALL-CENTRE.md](INSTALL-CENTRE.md);
 playing is [PLAYING.md](PLAYING.md). Tick as you go.
 
-## Decide first: which way up is the radar monitor?
+## The radar monitor: on its side, as in the original pods
 
-The pod's radar monitor (1024x768, 4:3) stood on its side in the original
-pods, and the games do not all agree:
+The radar monitor (1024x768, 4:3) stands on its side, as it did in the
+original pods. **Leave Windows' orientation for it at Landscape**: the games
+draw their radars turned for a monitor standing so, and it fills the screen in
+every one of them.
 
-| | Landscape, 1024x768 | On its side, 768x1024 |
-|---|---|---|
-| BattleTech 3.0, Red Planet | fills it (4:3 page) | fills it (portrait page) |
-| Firestorm, Ultimate | upright with bars at the sides, or sideways full size | fills it - drawn for this |
-| Red Planet 4 | fills it | letterboxed |
+| Game | What turns the radar |
+|---|---|
+| Firestorm, Ultimate | the game itself (the shim passes it through: `shim.ini [radar] rotate = 0`) |
+| Red Planet 4 | the game itself |
+| BattleTech 3.0, Red Planet | the cockpit, from its portrait page (`[radar] rotate = 270`) |
+| the pod's own splash | the pod program |
 
-On its side, set Windows' orientation for that monitor to *Portrait*
-(Settings > System > Display) and keep the shim's `[radar] rotate = 90`.
-Landscape, leave Windows as it is; for Firestorm and Ultimate choose between
-`rotate = 90` (upright, bars) and `rotate = 0` (full size, the labels sideways).
+All of it follows one setting, the pod's radar rotation - **90**, set by the
+installer (`install.ps1 -RadarRotate 90`, the default) and changeable from the
+console (Pods, Settings). The pod writes the games' settings from it each time
+it starts one. If the screens come out upside down, the monitor is on its other
+side: turn it over (the games' own drawings can only be the one way).
 
 ## Each pod PC
 
@@ -31,7 +35,7 @@ Landscape, leave Windows as it is; for Firestorm and Ultimate choose between
 **Plugged in, before installing** - so the report and the pod see it all
 
 - [ ] Main screen on the graphics card's (or Intel's) first output
-- [ ] Radar monitor on the second, turned as decided above
+- [ ] Radar monitor on the second, standing on its side; Windows' orientation left at Landscape
 - [ ] The five MFD boards and the plasma sign on USB (each shows as a USB-SERIAL CH340 or similar port)
 - [ ] The RIO board / controls, the throttle, pedals and stick
 - [ ] Speakers or the cockpit's amplifier

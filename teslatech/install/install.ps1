@@ -29,6 +29,7 @@
 param(
     [ValidateSet("pod", "console")][string]$Role = "pod",
     [ValidateRange(0, 16)][int]$Pod = 0,     # a centre has up to 16 pods
+    [ValidateSet(0, 90, 270)][int]$RadarRotate = 90,   # the radar monitor on its side, as in the pods (0: landscape)
     [string]$Source = "",
     [string]$Dest = "C:\TeslaTech",
     [string]$User = $env:USERNAME,
@@ -46,6 +47,22 @@ $kit = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent        # ...\TeslaT
 if (-not $Source) { $Source = $kit }
 
 function Say($s) { Write-Output $s }
+# One key of an ini file set, the rest left as it is.
+function Set-IniValue([string]$Path, [string]$Sec, [string]$Key, $Value) {
+    $lines = @()
+    if (Test-Path $Path) { $lines = @(Get-Content $Path) }
+    $out = @(); $inSec = $false; $done = $false
+    foreach ($l in $lines) {
+        if ($l -match "^\s*\[(.+)\]") {
+            if ($inSec -and -not $done) { $out += "$Key = $Value"; $done = $true }
+            $inSec = $Matches[1] -eq $Sec
+        } elseif ($inSec -and $l -match "^\s*$([regex]::Escape($Key))\s*=") { $l = "$Key = $Value"; $done = $true }
+        $out += $l
+    }
+    if ($inSec -and -not $done) { $out += "$Key = $Value"; $done = $true }
+    if (-not $done) { $out += "[$Sec]"; $out += "$Key = $Value" }
+    Set-Content -Path $Path -Value $out -Encoding UTF8
+}
 function Step($what, [scriptblock]$do) {
     if ($Apply) { & $do; Say "done: $what" } else { Say "would: $what" }
 }
@@ -134,21 +151,10 @@ if ($LASTEXITCODE) { throw "tidy-windows.ps1 failed" }
 
 # 6. the pod's number
 if ($Role -eq "pod") {
-    Step "this is pod $Pod (data\pod.ini)" {
+    Step "this is pod $Pod, its radar monitor turned $RadarRotate (data\pod.ini)" {
         $ini = Join-Path $Dest "data\pod.ini"
-        $lines = @()
-        if (Test-Path $ini) { $lines = @(Get-Content $ini) }
-        $out = @(); $inPod = $false; $done = $false
-        foreach ($l in $lines) {
-            if ($l -match "^\s*\[(.+)\]") {
-                if ($inPod -and -not $done) { $out += "number = $Pod"; $done = $true }
-                $inPod = $Matches[1] -eq "pod"
-            } elseif ($inPod -and $l -match "^\s*number\s*=") { $l = "number = $Pod"; $done = $true }
-            $out += $l
-        }
-        if ($inPod -and -not $done) { $out += "number = $Pod"; $done = $true }
-        if (-not $done) { $out += "[pod]"; $out += "number = $Pod" }
-        Set-Content -Path $ini -Value $out -Encoding UTF8
+        Set-IniValue $ini "pod" "number" $Pod
+        Set-IniValue $ini "radar" "rotate" $RadarRotate
     }
 }
 
