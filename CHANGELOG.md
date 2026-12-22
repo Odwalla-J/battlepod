@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **BattleTech 3.0: cover.** A 'Mech behind a building is no longer under the
+  crosshair. The answer to the crosshair's question now looks for anything
+  solid nearer than the 'Mech it found: every building and piece of the land
+  in the frame, tried first against the sphere its model states and then
+  against its faces as drawn. As on the pod, where the TI board answered with
+  what it had drawn at that pixel, there is no lock, no laser hit and no
+  homing through a wall; the CPU pilots, firing only with the crosshair on
+  their target, hold fire too. The 'Mechs' shadows (numbered from 1000) are
+  not walls. Checked against the frame drawn and its depth at the crosshair
+  (`BATTLEPOD_OCCLCHECK`): 438 of 440 agreed, none blocked that was clear.
+  `BATTLEPOD_OCCLUDE=0` turns it off.
+
 - **The radar monitor on its side, as in the original pods.** Windows stays
   landscape and every game draws its radar turned for it: Firestorm and
   Ultimate (MW4 draws it so; the shim now passes it through) and Red Planet 4

@@ -140,6 +140,8 @@ windows.
 - **The crosshair answered**: the renderer's pick queries - what lies under
   the crosshair, and where on it - answered as the pod's TI board did, so a
   pilot has a target: lasers land on the location aimed at and missiles home.
+  A building or the land between hides a 'Mech from it, as the board's
+  picture did: no target through a wall.
 - **Sound** from the release's own samples.
 - **The panel**: lamps, displays and bar graphs, and a strip of throttle,
   weapons and trigger groups, the message line and a radar.

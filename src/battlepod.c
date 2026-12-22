@@ -4352,6 +4352,104 @@ static uint32_t dl_items(uint32_t ti_byte_addr, uint32_t at, uint32_t room)
  * RENDERING.md). BATTLEPOD_PICK=0: unanswered, as before. */
 static uint32_t g_pick_ti, g_pick_at, g_pick_n;
 
+/* Something solid between the eye and the Mech the crosshair found? On the
+ * pod the TI answered with what it drew at the pixel, so a building or a
+ * ridge in front was what was hit; a ray must look for them. Each object of
+ * the list's ground (type 4: buildings, rocks, the land's pieces) is taken
+ * into its own model's terms - its rows, its scale, its stretch, as
+ * ras_to_world places it - and the ray tried against the sphere the model
+ * states and then, if it passes through that, against the model's faces as
+ * the renderer would draw them (mesh_eval, its variables and distance).
+ * Any face nearer than the Mech (by more than half a metre) blocks it.
+ * Checked against the frame drawn and its depth at the crosshair
+ * (BATTLEPOD_OCCLCHECK, pick_answer): on Urbana and Light City 438 of 440
+ * agreed, none blocked that was clear.
+ * BATTLEPOD_OCCLUDE=0: nothing blocks. */
+static int pick_blocked(const float *eye, const float *d, float tmax)
+{
+	static struct mesh pm;
+	static int on = -1;
+	int i;
+
+	if (on < 0) { const char *e = getenv("BATTLEPOD_OCCLUDE"); on = !(e && *e == '0'); }
+	if (!on) return 0;
+	for (i = 0; i < g_frame_cur.n; i++) {
+		const float *r = g_frame_cur.obj[i].rot, *at = g_frame_cur.obj[i].at;
+		float s = g_frame_cur.obj[i].scale > 0.0f ? g_frame_cur.obj[i].scale : 1.0f;
+		float st = g_frame_cur.obj[i].stretch, rel[3], lo[3], ld[3], reach;
+		const uint8_t *data;
+		uint32_t len, w;
+		int k, pi;
+
+		if (!g_frame_cur.obj[i].ground) continue;
+		/* (not the Mechs' shadows: the pod sends one at each Mech's feet,
+		 * a ground object like any other but numbered from 1000 - model 85;
+		 * the buildings and the land's pieces are numbered below) */
+		if (g_frame_cur.obj[i].entity >= 1000) continue;
+		data = res_bytes(g_frame_cur.obj[i].model, &len);
+		if (!data || len < 0x58) continue;
+		for (k = 0; k < 3; k++) rel[k] = eye[k] - at[k];
+		for (k = 0; k < 3; k++) {
+			lo[k] = (rel[0] * r[k * 3] + rel[1] * r[k * 3 + 1] + rel[2] * r[k * 3 + 2]) / s;
+			ld[k] = (d[0] * r[k * 3] + d[1] * r[k * 3 + 1] + d[2] * r[k * 3 + 2]) / s;
+		}
+		if (st != 0.0f) { lo[2] /= st; ld[2] /= st; }
+		/* the sphere it states (header word 15: its reach from its origin),
+		 * a metre wider; in its own terms, so its scale is already out */
+		w = (uint32_t)data[15 * 4] << 24 | (uint32_t)data[15 * 4 + 1] << 16 |
+		    (uint32_t)data[15 * 4 + 2] << 8 | data[15 * 4 + 3];
+		memcpy(&reach, &w, 4);
+		if (reach > 0.0f && reach < 1e5f) {
+			float dd = ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2], tc, m2, rr2 = (reach + 1.0f) * (reach + 1.0f);
+			tc = -(lo[0] * ld[0] + lo[1] * ld[1] + lo[2] * ld[2]) / dd;
+			if (tc < 0.0f) tc = 0.0f;
+			if (tc > tmax) tc = tmax;
+			m2 = (lo[0] + ld[0] * tc) * (lo[0] + ld[0] * tc) + (lo[1] + ld[1] * tc) * (lo[1] + ld[1] * tc) +
+			     (lo[2] + ld[2] * tc) * (lo[2] + ld[2] * tc);
+			if (m2 > rr2) continue;
+		}
+		{
+			uint32_t zero[MESH_VARMAX] = { 0 };
+			struct mesh_env env;
+			env.var = g_frame_cur.obj[i].nvar ? g_frame_cur.obj[i].var : zero;
+			env.nvar = (int)g_frame_cur.obj[i].nvar;
+			env.dist = sqrtf(rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]);
+			env.find = res_bytes;
+			mesh_eval(&pm, data, len, &env);
+		}
+		for (pi = 0; pi < pm.npoly; pi++) {
+			const struct mesh_poly *p = &pm.poly[pi];
+			int n = p->n < MESH_PIDX ? p->n : MESH_PIDX, j;
+			if (n < 3 || p->v[0] >= MESH_VERTS || !pm.vset[p->v[0]]) continue;
+			for (j = 1; j + 1 < n; j++) {		/* a fan of triangles: Moller-Trumbore */
+				int a = p->v[0], bb = p->v[j], c = p->v[j + 1];
+				float e1[3], e2[3], pv[3], tv[3], qv[3], det, u, v, t;
+				if (bb >= MESH_VERTS || c >= MESH_VERTS || !pm.vset[bb] || !pm.vset[c]) continue;
+				e1[0] = pm.vx[bb] - pm.vx[a]; e1[1] = pm.vy[bb] - pm.vy[a]; e1[2] = pm.vz[bb] - pm.vz[a];
+				e2[0] = pm.vx[c] - pm.vx[a]; e2[1] = pm.vy[c] - pm.vy[a]; e2[2] = pm.vz[c] - pm.vz[a];
+				pv[0] = ld[1] * e2[2] - ld[2] * e2[1]; pv[1] = ld[2] * e2[0] - ld[0] * e2[2]; pv[2] = ld[0] * e2[1] - ld[1] * e2[0];
+				det = e1[0] * pv[0] + e1[1] * pv[1] + e1[2] * pv[2];
+				if (fabsf(det) < 1e-12f) continue;
+				tv[0] = lo[0] - pm.vx[a]; tv[1] = lo[1] - pm.vy[a]; tv[2] = lo[2] - pm.vz[a];
+				u = (tv[0] * pv[0] + tv[1] * pv[1] + tv[2] * pv[2]) / det;
+				if (u < 0.0f || u > 1.0f) continue;
+				qv[0] = tv[1] * e1[2] - tv[2] * e1[1]; qv[1] = tv[2] * e1[0] - tv[0] * e1[2]; qv[2] = tv[0] * e1[1] - tv[1] * e1[0];
+				v = (ld[0] * qv[0] + ld[1] * qv[1] + ld[2] * qv[2]) / det;
+				if (v < 0.0f || u + v > 1.0f) continue;
+				t = (e2[0] * qv[0] + e2[1] * qv[1] + e2[2] * qv[2]) / det;
+				if (t > 1e-3f && t < tmax - 0.5f / sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])) {
+					if (getenv("BATTLEPOD_PICKLOG"))
+						printf("pick blocked by model %u at %.1f of %.1f\n", g_frame_cur.obj[i].model,
+						       t * sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]),
+						       tmax * sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])), fflush(stdout);
+					return 1;
+				}
+			}
+		}
+	}
+	return 0;
+}
+
 static int pick_on(void)
 {
 	static int on = -1;
@@ -4416,6 +4514,29 @@ static void pick_answer(void)
 			if (t0 > t1 || t1 <= 0) continue;
 			t = t0 > 0 ? t0 : t1;
 			if (t < best) { best = t; bi = i; }
+		}
+		if (bi >= 0 && !rp) {
+			int blk = pick_blocked(c + 9, d, best);
+			if (getenv("BATTLEPOD_OCCLCHECK")) {
+				/* (the test: the frame drawn as the pod's TI drew it and the
+				 * depth at the crosshair's pixel - something drawn 3 m or more
+				 * before the Mech is in the way; d's forward part is 1, so
+				 * the ray's t is the view's depth) */
+				static struct raster ck;
+				static int every, agree, missed, extra;
+				int models, px = (int)sx + 240, py = 180 - (int)sy;
+				if (++every % 10 == 0 && px >= 0 && py >= 0 && px < RAS_W && py < RAS_H) {
+					float z;
+					int front;
+					frame_draw(&ck, &g_frame_cur, &models, 0);
+					z = ck.z[py * RAS_W + px];
+					front = z < best - 3.0f;
+					if (front == blk) agree++; else if (front) missed++; else extra++;
+					printf("occlcheck: agree %d, in front but not blocked %d, blocked but clear %d (z %.1f, Mech %.1f, blocked %d)\n",
+					       agree, missed, extra, z, best, blk), fflush(stdout);
+				}
+			}
+			if (blk) bi = -1;	/* (a building or the land between: no target) */
 		}
 		if (bi >= 0) {
 			const float *o = g_frame_cur.obj[bi].at, *r = g_frame_cur.obj[bi].rot;

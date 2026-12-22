@@ -86,7 +86,9 @@ engine status, and a short-range radar.
 its range shows beside it; that 'Mech is your target. Lasers and the other
 direct-fire weapons hit only a target under the crosshair - where on it (a
 leg, an arm, the torso, front or rear) is where they land - and missiles home
-on it. Fired at nothing, shots fly straight and fall short.
+on it. Fired at nothing, shots fly straight and fall short. A 'Mech behind
+a building is not a target: the crosshair finds the wall first, so there is
+no lock through it, and cover works for the CPU pilots and for you.
 
 | Keyboard | Gamepad | |
 |---|---|---|
@@ -138,7 +140,8 @@ destroyed, gone from sight for three seconds or far out of reach. They close
 to where every weapon reaches, and fire only when the target is within a
 'Mech's half width of their line of fire and they have stopped swinging round.
 They aim where the target will be - leading it by its speed - and tip the
-torso up to put the crosshair on its torso. They keep moving - circling
+torso up to put the crosshair on its torso, and hold fire while a building stands
+between. They keep moving - circling
 the target with the torso twisted onto it, firing as they go. They walk round a building
 that keeps eating their shots, and break off - running and weaving for a few seconds - when they are
 badly hurt and under heavy fire.
