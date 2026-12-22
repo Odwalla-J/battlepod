@@ -90,18 +90,24 @@ on it. Fired at nothing, shots fly straight and fall short. A 'Mech behind
 a building is not a target: the crosshair finds the wall first, so there is
 no lock through it, and cover works for the CPU pilots and for you.
 
-| Keyboard | Gamepad | |
+| Keyboard | Xbox controller | |
 |---|---|---|
-| W / S, X | left stick up and down, D-pad | throttle up and down; X closes it |
-| A / D | either stick left and right | steer |
-| Space, F, G | right trigger | fire trigger group 1, 2, 3 (Enter: all three) |
-| Q / E, C | | twist the torso left, right; C centres it |
-| R / V | | look up, down |
-| Z, + / - | | zoom |
-| T | A | select a target |
-| L | Y | searchlight |
-| F1 F2 F3 F4 | | radar pages: sector, map, damage, contacts |
-| 0-9 | | the keypad, for the override code (with **Keypad** on) |
+| W / S, X | left stick up: centred closed, all the way forward full | throttle up and down; X closes it |
+| B | left stick down: as far as pulled, in reverse | reverse, held: the 'Mech walks backward |
+| A / D | left / right trigger | the pedals: turn, as far as pressed |
+| | right stick | the stick: across twists the torso, up and down tips it |
+| Space, F, G | X, A, B | fire trigger group 1, 2, 3 (Enter: all three) |
+| Q / E, C | D-pad left / right, right stick click | twist the torso left, right; C centres it |
+| R / V | D-pad up / down | look up, down |
+| Z, + / - | RB / LB | zoom in / out |
+| T | Y | select a target |
+| L | left stick click | searchlight |
+| F1 F2 F3 F4 | Back: the next page | radar pages: sector, map, damage, contacts |
+| 0-9 | Start: types it | the keypad, for the override code (with **Keypad** on) |
+
+On the controller the right stick aims gently near the middle and quickly at
+its ends; `[pad] stick_invert = 1` in `battletech.ini` turns its up and down
+round. Start types the heat override code while a shutdown counts down.
 
 Any USB controller can be bound instead on **BattleTech 3.0 > Controls**, and
 the pod's own throttle, stick and pedals boards are found by name.
@@ -179,13 +185,15 @@ The strip carries Red Planet's own panel: your colour and score, your place
 (1ST ... 8TH), the throttle, and the racer's systems - CHUTE, DROP, REARVU,
 SLIP and BOOST, with how many of each are left.
 
-| Keyboard | |
-|---|---|
-| W / S | throttle |
-| A / D | steer |
-| Up / Down | nose up and down |
-| Space | trigger 1: **BOOST** |
-| F1 F2 F4 | radar: sector, map, contacts |
+| Keyboard | Xbox controller | |
+|---|---|---|
+| W / S | left stick up | throttle |
+| B | left stick down | reverse |
+| A / D | triggers, right stick across | steer |
+| Up / Down | right stick up and down | nose up and down |
+| Space | X | trigger 1: **BOOST** |
+| 1 2 3 | Back: the next one | camera views |
+| F1 F2 F4 | | radar: sector, map, contacts |
 
 Score comes from speed - the faster, the more - with a catch-up bonus for
 whoever is far behind; a wreck costs 500 and wrecking someone earns 500.

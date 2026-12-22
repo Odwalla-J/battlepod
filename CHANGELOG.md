@@ -813,6 +813,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Xbox controller laid out as the pod.** The triggers are the pedals (turn,
+  as far as pressed); the right stick is the stick (BattleTech 3.0: twist and
+  tip the torso, gently near the middle; Red Planet: steer and pitch); the
+  left stick is the throttle lever - centred closed, forward full, pulled
+  back open as far as pulled with reverse held; the D-pad is the stick's hat
+  (twist, look up and down); X, A and B fire groups 1, 2 and 3; Y selects a
+  target, RB and LB zoom, the right stick's click centres the torso, the
+  left's is the searchlight, Back the next radar page (Red Planet's next
+  camera) and Start types the heat override code. Reverse (button A8) works
+  in 3.0 too - measured: held at full throttle, a 'Mech walked backward - so
+  the keyboard's B does there as well.
+
 - **MW4.exe addresses in one place (firestorm shim)**: the MLR hooks and
   class checks in `mlr.c` and `r11*.c` take their addresses from
   `src/mw4addr.h`, generated from the reverse-engineering workspace's symbol

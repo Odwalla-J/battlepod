@@ -2876,7 +2876,7 @@ static void live_key(SDL_Keycode k, int down, int repeat)
 	case SDLK_UP: case SDLK_DOWN:
 		if (!repeat) live_pitch(0, down ? (k == SDLK_UP ? 0x80 : -0x80) : 0);
 		break;
-	case SDLK_b: if (!repeat && live_rp()) live_button(0xA8, down); break;
+	case SDLK_b: if (!repeat) live_button(0xA8, down); break;	/* reverse: the racer's, and 3.0's Mech walks backward */
 	case SDLK_F5: case SDLK_F6: case SDLK_F7: case SDLK_F8:	/* basic, standard, veteran, master */
 		if (!repeat && live_rp())
 			live_button(k == SDLK_F5 ? 0x32 : k == SDLK_F6 ? 0x30 : k == SDLK_F7 ? 0x31 : 0x37, down);
@@ -2906,18 +2906,59 @@ static void live_key(SDL_Keycode k, int down, int repeat)
 	}
 }
 
-/* A gamepad, through SDL's controller mapping (an Xbox pad, or anything SDL
- * knows): the left stick's Y moves the throttle lever - push to open, pull
- * to close - and either stick's X is the stick; the right trigger fires (A5),
- * A is target select (40), Y the searchlight (20); D-pad up and down open
- * and close the throttle all the way. The same reports the keyboard sends,
- * sent when they change. */
+/* A gamepad, through SDL's controller mapping - an Xbox pad, or anything SDL
+ * knows - laid out as the pod's own controls:
+ *   left / right trigger   the pedals: turn left, right (A1, A2), as far as
+ *                          each is pressed
+ *   right stick            the stick: across twists the torso (A4), up and
+ *                          down tips it (A3) - gently near the middle, for
+ *                          aiming, quickly at the ends. In Red Planet across
+ *                          steers (with the pedals) and up and down pitches,
+ *                          as its stick does
+ *   left stick up / down   the throttle lever: centred closed, pushed all the
+ *                          way open; pulled back, open as far as it is pulled
+ *                          with reverse held (A0, button A8 - 3.0's Mech walks
+ *                          backward on it as the racer does)
+ *   D-pad                  the stick's hat: twist left, right (51, 1C), look
+ *                          up, down (24, 2C)
+ *   X, A, B                fire groups 1, 2, 3 (A5, A6, A7)
+ *   Y                      select a target (40)
+ *   RB, LB                 zoom in, out (3D, 43)
+ *   right stick click      centre the torso (28)
+ *   left stick click       the searchlight (20)
+ *   Back                   the next radar page: sector, map, damage,
+ *                          contacts (Red Planet: the next camera, 53 3F 3E)
+ *   Start                  the heat override code, typed while a shutdown
+ *                          counts down (with heat on; the keypad's job)
+ * The same reports the keyboard sends, sent when they change; the lever and
+ * the stick only as they move, so the keys and a [joy] lever still work
+ * beside them. [pad] stick_invert = 1 turns the right stick's up and down
+ * round. */
 static SDL_GameController *g_pad;
+
+static void pad_button(int *held, int now, uint8_t id)
+{
+	if (now == *held) return;
+	*held = now;
+	live_button(id, now);
+}
+
+/* A stick's axis past its dead zone, squared - fine near the middle - to
+ * +-top. */
+static int pad_curve(int v, int top)
+{
+	float f = ((float)abs(v) - 7000.0f) / (32767.0f - 7000.0f);
+
+	if (f <= 0.0f) return 0;
+	if (f > 1.0f) f = 1.0f;
+	return (v < 0 ? -1 : 1) * (int)(f * f * (float)top);
+}
 
 static void live_pad(void)
 {
-	static int sent_l = -1, sent_r = -1, fire, target, light;
-	int ly, steer, l, r, v;
+	static int sent_l = -1, sent_r = -1, sent_tw = 9999, sent_pt = 9999, lever = -99999, rev;
+	static int held[12], back, start, view, inv = -1;
+	int rp, lt, rt, rx, ry, ly, l, r;
 
 	if (!g_pad) {
 		int i;
@@ -2933,38 +2974,94 @@ static void live_pad(void)
 	}
 #define PAD_AXIS(a) SDL_GameControllerGetAxis(g_pad, SDL_CONTROLLER_AXIS_##a)
 #define PAD_BTN(b) SDL_GameControllerGetButton(g_pad, SDL_CONTROLLER_BUTTON_##b)
-#define DEAD(v) ((v) > 7000 || (v) < -7000 ? (v) : 0)
-	ly = -DEAD(PAD_AXIS(LEFTY));			/* up is negative */
-	steer = DEAD(PAD_AXIS(LEFTX));
-	if (abs(DEAD(PAD_AXIS(RIGHTX))) > abs(steer)) steer = DEAD(PAD_AXIS(RIGHTX));
-	live_pitch(1, -DEAD(PAD_AXIS(RIGHTY)) * 0x80 / 32768);	/* (up is negative) */
+	rp = live_rp();
+	if (inv < 0) inv = ini_int("pad", "stick_invert", 0) != 0;
 
-	v = g_live_throttle + ly * 0x20 / 32767;	/* about a second, end to end */
-	if (PAD_BTN(DPAD_UP)) v = 0x340;
-	if (PAD_BTN(DPAD_DOWN)) v = 0;
-	if (v < 0) v = 0;
-	if (v > 0x340) v = 0x340;
-	if (v != g_live_throttle) { g_live_throttle = v; live_analog(0xA0, v); }
+	/* The pedals: the triggers, 0 to 32767, a little slack at the top of
+	 * their travel ignored. */
+	lt = PAD_AXIS(TRIGGERLEFT);
+	rt = PAD_AXIS(TRIGGERRIGHT);
+	l = lt > 2000 ? (lt - 2000) * 0x80 / (32767 - 2000) : 0;
+	r = rt > 2000 ? (rt - 2000) * 0x80 / (32767 - 2000) : 0;
 
-	if (steer && !g_live_moded) {			/* as the keyboard's first turn */
+	/* The stick: the right one, up positive. */
+	rx = PAD_AXIS(RIGHTX);
+	ry = -PAD_AXIS(RIGHTY);
+	if (inv) ry = -ry;
+	if (rp) {
+		/* The racer steers on its stick, which live_analog makes of the
+		 * two turn channels: the stick and the pedals, the larger. */
+		int sx = pad_curve(rx, 0x80);
+		if (-sx > l) l = -sx;
+		if (sx > r) r = sx;
+		live_pitch(1, pad_curve(ry, 0x80));
+	} else {
+		/* The torso, as the CPU pilots turn it: A4 > 0 twists it left
+		 * (0x40 some 22 degrees a second), A3 > 0 tips it down. */
+		int tw = -pad_curve(rx, 0xC0), pt = -pad_curve(ry, 0x60);
+		if (tw != sent_tw) { sent_tw = tw; live_analog(0xA4, tw); }
+		if (pt != sent_pt) { sent_pt = pt; live_analog(0xA3, pt); }
+	}
+	if ((l || r) && !g_live_moded) {		/* as the keyboard's first turn */
 		live_button(0x33, 1); live_button(0x33, 0);
 		live_button(0x31, 1); live_button(0x31, 0);
 		g_live_moded = 1;
 	}
-	l = steer < 0 ? -steer * 0x80 / 32768 : 0;
-	r = steer > 0 ? steer * 0x80 / 32768 : 0;
 	if (l != sent_l) { sent_l = l; live_analog(0xA1, l); }
 	if (r != sent_r) { sent_r = r; live_analog(0xA2, r); }
 
-	v = PAD_AXIS(TRIGGERRIGHT) > 8000;
-	if (v != fire) { fire = v; live_button(0xA5, v); }
-	v = PAD_BTN(A);
-	if (v != target) { target = v; live_button(0x40, v); }
-	v = PAD_BTN(Y);
-	if (v != light) { light = v; live_button(0x20, v); }
+	/* The lever: the left stick's up and down, taken when it moves. */
+	ly = -PAD_AXIS(LEFTY);
+	if (lever == -99999 || abs(ly - lever) > 600) {
+		int mag = abs(ly) > 7000 ? (abs(ly) - 7000) * 0x340 / (32767 - 7000) : 0, b = ly < -7000;
+		lever = ly;
+		if (mag > 0x340) mag = 0x340;
+		if (b != rev) { rev = b; live_button(0xA8, b); }
+		if (mag != g_live_throttle) { g_live_throttle = mag; live_analog(0xA0, mag); }
+	}
+
+	pad_button(&held[0], PAD_BTN(DPAD_UP), 0x24);
+	pad_button(&held[1], PAD_BTN(DPAD_DOWN), 0x2C);
+	pad_button(&held[2], PAD_BTN(DPAD_LEFT), 0x51);
+	pad_button(&held[3], PAD_BTN(DPAD_RIGHT), 0x1C);
+	pad_button(&held[4], PAD_BTN(X), 0xA5);
+	pad_button(&held[5], PAD_BTN(A), 0xA6);
+	pad_button(&held[6], PAD_BTN(B), 0xA7);
+	pad_button(&held[7], PAD_BTN(Y), 0x40);
+	pad_button(&held[8], PAD_BTN(RIGHTSHOULDER), 0x3D);
+	pad_button(&held[9], PAD_BTN(LEFTSHOULDER), 0x43);
+	pad_button(&held[10], PAD_BTN(RIGHTSTICK), 0x28);
+	pad_button(&held[11], PAD_BTN(LEFTSTICK), 0x20);
+
+	if (PAD_BTN(BACK) && !back) {
+		if (rp) {
+			static const uint8_t CAM[3] = { 0x53, 0x3F, 0x3E };
+			view = (view + 1) % 3;
+			live_button(CAM[view], 1);
+			live_button(CAM[view], 0);
+		} else if ((g_rpage + 1) % 4 < 3) {
+			int id = ((g_rpage + 1) % 4) * 4;	/* 00 04 08: the pod's own page buttons */
+			live_button((uint8_t)id, 1);
+			live_button((uint8_t)id, 0);
+		} else {
+			g_rpage = 3;			/* contacts: the radar window's own */
+		}
+	}
+	back = PAD_BTN(BACK);
+
+	if (PAD_BTN(START) && !start && !rp) {
+		/* The override code, as the Mech's +0xD0 holds it while a
+		 * shutdown counts down (live_keypad) */
+		uint32_t mech = m68k_read_memory_32(0x0218AEE4u), v = 0;
+		if (mech >= 0x02000000u && mech < 0x02400000u) v = m68k_read_memory_32(mech + 0xD0);
+		if ((v & 0x40000000u) && ((v >> 26) & 0xFF) == 16) {
+			int sh;
+			for (sh = 12; sh >= 0; sh -= 4) live_keypad((int)((v >> sh) & 0xF));
+		}
+	}
+	start = PAD_BTN(START);
 #undef PAD_AXIS
 #undef PAD_BTN
-#undef DEAD
 }
 
 /* The USB controllers of [joy], read each pump (Windows). The lever takes
