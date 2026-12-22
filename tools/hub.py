@@ -697,6 +697,24 @@ class Hub:
             # Down the route to it (rpnav.py: the track's sections), not
             # through the walls between.
             wx, wy = (self.nav.waypoint(me.x, me.y, (zx, zy), self.ahead) if self.nav else None) or (zx, zy)
+            # Held to its way: a route whose next point swings round behind the
+            # racer from one step to the next (two ways out of a room of much
+            # the same length - Kiwis' Karma's bowl by 200,-250) turned it
+            # back and forth until it wrecked. A swing of more than 100
+            # degrees from the way it was going is not taken for 3 s; the
+            # way kept is its last point, while it is still ahead of it.
+            # (HUB_RP_HOLDWAY=0: take every swing.)
+            if self.nav and os.environ.get("HUB_RP_HOLDWAY", "1") != "0":
+                keep = getattr(pod, "way_keep", None)
+                bn = math.degrees(math.atan2(wx - me.x, -(wy - me.y)))
+                if keep and now - keep[2] < 3.0 and math.hypot(keep[0] - me.x, keep[1] - me.y) > 12.0:
+                    bk = math.degrees(math.atan2(keep[0] - me.x, -(keep[1] - me.y)))
+                    if abs((bn - bk + 540.0) % 360.0 - 180.0) > 100.0:
+                        wx, wy = keep[0], keep[1]
+                    else:
+                        pod.way_keep = (wx, wy, now)
+                else:
+                    pod.way_keep = (wx, wy, now)
             # A door ahead (its leaves leave the middle fifty metres): line
             # up on the gap well before it, and ease off until lined up.
             door_slow = door_wait = False
@@ -889,6 +907,9 @@ class Hub:
             # on the armed ones) only with a chute left for it, only on a
             # straight with 850 m clear on the map; the chute when the wall
             # ahead comes nearer than the racer could stop from its speed.
+            # Measured, all 16 tracks: 249 a racer against 535 without - one
+            # boost each, nearly every one chuted, and still the wrecks of
+            # the map's unseen bars. So it is off.
             if os.environ.get("HUB_RP_BOOST", "0") == "1" and self.nav and pod.vehicle not in (3, 6, 20, 21):
                 if not hasattr(pod, "chutes"):
                     pod.chutes = 3 if pod.vehicle == 19 else 2

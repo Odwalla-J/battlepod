@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Red Planet's CPU racers hold to their way.** On Kiwis' Karma racers
+  circled in the bowl by (200, -250) - its floor dips from 48 m to 42 - until
+  they wrecked: two ways out of the room of much the same length, and the
+  route's next point swung from one to the other and back, turning the racer
+  round each time. A swing of more than 100 degrees from the way it is going
+  is now taken only if it lasts 3 s (`HUB_RP_HOLDWAY=0` takes every one). All
+  16 tracks: 631 a racer against 535; Kiwis' Karma 246 against -539, Racers'
+  Run 366 against -113. Boosting with a chute in hand measured 249 against
+  535, so `HUB_RP_BOOST` stays off.
+
 - **Red Planet's CPU racers fight.** Decoded the racers' items (table
   `0x0217A33C`: BOOST x3, CHUTE, DROP, REARVU, SLIP, LDRILL/MDRILL/HDRILL,
   CHARGE, LRIVET/MRIVET/HRIVET, SLAVER, DIVE) and every vehicle's loadout
