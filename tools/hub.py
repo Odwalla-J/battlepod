@@ -582,6 +582,8 @@ class Hub:
             # A pod relinks its pilot when its Mech is destroyed.
             print("hub: pod %d's Mech is down at %.0f s" % (src.node, time.time() - self.t0),
                   flush=True)
+            if self.btlearn and self.mechs.get(src.node) and not src.down:
+                self.btlearn.death((self.mechs[src.node].x, self.mechs[src.node].y))     # (where it fell)
             self.kills.append((time.time() - self.t0, src.node, 0))
             if self.args.respawn > 0:
                 src.respawn_at = time.time() + self.args.respawn

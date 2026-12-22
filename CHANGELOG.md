@@ -15,7 +15,11 @@ All notable changes to this project are documented here. The format follows
   does best at - and, in 20 m squares of the map, the hits dealt from and
   taken in each and the 'Mechs destroyed there. Regulars and veterans circle
   at their 'Mech's learned best range instead of 110 m; veterans turn their
-  circle back before a square where 'Mechs keep dying.
+  circle back before a square where 'Mechs keep dying. Trained: four rounds
+  over the 11 maps, the circle at 70, 130, 190 and 110 m, twelve 'Mechs; the
+  files ship with BattleTech 3.0. Regulars with what they learned against
+  without, all 11 maps: damage 2726 against 2529, 'Mechs destroyed 10 against
+  5. (A 'Mech's death is counted from its pod's relink, 0xED.)
 
 - **Red Planet's skill levels set apart against people.** A score falls only
   by bumps and wrecks, so slowing a racer cannot make it easy: the rookie is

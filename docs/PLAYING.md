@@ -143,6 +143,12 @@ the target with the torso twisted onto it, firing as they go. They walk round a 
 that keeps eating their shots, and break off - running and weaving for a few seconds - when they are
 badly hurt and under heavy fire.
 
+They also learn each map as it is fought on - the people's matches too: at
+what distance each 'Mech lands the most hits, and where 'Mechs keep getting
+destroyed (`battletech\learn\<map>.json`; delete it to make them forget).
+Regulars and veterans circle their target at their 'Mech's best distance;
+veterans steer clear of the deadly spots.
+
 | | |
 |---|---|
 | ![At close range](screenshots/bt3-view.jpg) | ![The operator's view](screenshots/operator-view.png) |
