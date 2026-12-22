@@ -115,7 +115,14 @@ The **radar window** stands in for the pod's secondary screen, and its pages
 are chosen as the pod's own buttons chose them (00 radar, 04 map, 08 damage).
 PgUp and PgDn change the range. A 'Mech dies when its centre torso is gone,
 and its pilot ejects: until they drop in again, the radar shows them as
-**EJECTED**, dimmed. With a time limit, the match ends with **MATCH OVER**, the
+**EJECTED**, dimmed. Meanwhile their screen shows the battle through another
+pilot's eyes - whoever destroyed them, if still fighting, else the pilot with
+the most kills - with **WATCHING ... DROPPING IN 7** over the top, counting
+down; with *Destroyed* set to out of the battle, **OUT OF THE BATTLE -
+WATCHING ...** until the match ends. If the 'Mech watched goes down too, the
+view moves to one still fighting.
+
+![BattleTech 3.0: a destroyed pilot watching through another's eyes until they drop in again](screenshots/bt3-spectate.jpg) With a time limit, the match ends with **MATCH OVER**, the
 winner and every pilot's kills and deaths over the view.
 
 **Heat** is a match option, off by default as the hub had always run it. On,

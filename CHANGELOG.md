@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **BattleTech 3.0: watching while down.** A pilot whose 'Mech is destroyed no
+  longer looks at a black screen until it drops in again (or, out of the
+  battle, to the match's end): their cockpit shows the battle through another
+  pilot's eyes - whoever destroyed them if still fighting, else the one with
+  the most kills - with a caption, *WATCHING POD 2 - DROPPING IN 5* or *OUT OF
+  THE BATTLE - WATCHING ...*; if that 'Mech goes down too, the view moves on.
+  The hub asks the pod watched for its view (`'S'`); that pod sends the frame
+  as the program keeps it - camera, every model placed, the 'Mechs' poses,
+  sky, ground and lamps, not its head-up display - some 16 times a second,
+  5-20 KB each (`'V'`); the hub passes it on, and sends the caption (`'C'`).
+  People's pods only; `HUB_SPECTATE=0` turns it off. Checked in windowed
+  matches: with respawn the view runs the whole 10 s and the pod's own drop
+  follows; out of the battle it ran 99 s to the end, moving on when the
+  'Mech watched was destroyed.
+
 - **BattleTech 3.0: cover.** A 'Mech behind a building is no longer under the
   crosshair. The answer to the crosshair's question now looks for anything
   solid nearer than the 'Mech it found: every building and piece of the land

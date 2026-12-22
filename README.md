@@ -142,6 +142,9 @@ windows.
   pilot has a target: lasers land on the location aimed at and missiles home.
   A building or the land between hides a 'Mech from it, as the board's
   picture did: no target through a wall.
+- **Watching when down**: a pilot whose 'Mech is destroyed sees the battle
+  through another pilot's eyes until they drop in again - that pod's view,
+  passed on by the hub.
 - **Sound** from the release's own samples.
 - **The panel**: lamps, displays and bar graphs, and a strip of throttle,
   weapons and trigger groups, the message line and a radar.

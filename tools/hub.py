@@ -492,7 +492,7 @@ class Hub:
     def receive(self):
         while True:
             try:
-                data, addr = self.sock.recvfrom(4096)
+                data, addr = self.sock.recvfrom(65536)     # (a pod's view, for a spectator: up to 60 KB)
             except (BlockingIOError, ConnectionResetError):
                 return
             if not data:
@@ -507,6 +507,12 @@ class Hub:
                     self.send(pod, b"A", b"")         # heard you
             elif kind == b"P" and len(data) > 2:
                 self.from_pod(self.pod_at(addr), data[1], data[2:])
+            elif kind == b"V" and len(data) > 2:
+                # A pod's view, asked for (spectate): to each pod watching it.
+                src = self.pod(data[1])
+                for pod in self.pods:
+                    if src and pod.down and getattr(pod, "watching", None) is src:
+                        self.send(pod, b"V", data[2:])
             elif kind == b"T" and len(data) >= 5:
                 # A 3.0 pod's heat, once a second: its Mech's +0x98 and
                 # whether a shutdown's override code is pending.
@@ -1761,6 +1767,56 @@ class Hub:
             return x, y, math.degrees(math.atan2(w[0] - x, -(w[1] - y))) % 360.0
         return None
 
+    def spectate(self, now):
+        """A person whose 'Mech is down watches one still fighting, until
+        theirs drops in again or the match ends: the pod watched is asked
+        for its view ('S', for the next second; it sends 'V' ten times a
+        second) and the hub passes it on, with a caption ('C') of whom they
+        are watching and when they drop in. 3.0 only: a racer is back in
+        a second. HUB_SPECTATE=0 turns it off; =all watches for the CPU
+        pilots' pods too (a test: their pods draw nothing)."""
+        mode = os.environ.get("HUB_SPECTATE", "1")
+        if mode == "0" or os.environ.get("HUB_OBJTYPE") == "12":
+            return
+        if now - getattr(self, "spec_tick", 0.0) < 0.5:
+            return
+        self.spec_tick = now
+        over = bool(getattr(self, "ended_at", 0))
+        live = [p for p in self.pods if p.addr and not p.down]
+        asked = set()
+        for pod in self.pods:
+            watching = getattr(pod, "watching", None)
+            if over or not pod.down or not pod.addr or not (pod.human or mode == "all"):
+                if watching is not None:
+                    pod.watching = None
+                    if not over:
+                        self.send(pod, b"C", b"")
+                continue
+            if watching not in live:
+                # Whoever destroyed it, if it is still fighting; else the
+                # one with the most kills; else the first.
+                by = self.last_hit.get(pod.node, (0, 0.0))[0]
+                kills = {}
+                for _, thing, shooter in self.kills:
+                    if shooter:
+                        kills[shooter] = kills.get(shooter, 0) + 1
+                watching = (next((p for p in live if p.node == by), None)
+                            or max(live, key=lambda p: kills.get(p.node, 0), default=None))
+                pod.watching = watching
+            if watching is None:
+                self.send(pod, b"C", b"'MECH DESTROYED")
+                continue
+            asked.add(watching)
+            who = (watching.name or "POD %d" % watching.node).upper()[:12]
+            if pod.respawn_at:
+                left = max(0, int(pod.respawn_at - now + 0.99))
+                line = "WATCHING %s - DROPPING IN %d" % (who, left)
+            else:
+                line = "OUT OF THE BATTLE - WATCHING %s" % who
+            self.send(pod, b"C", line.encode("ascii", "replace"))
+        for w in asked:
+            self.send(w, b"S", b"")
+
     def respawn(self, pod, now):
         """A destroyed Mech drops in again where it began, as a centre's
         did: its MECH_CLASS to every pod, PLAYER_LINK to its own."""
@@ -1866,6 +1922,7 @@ class Hub:
                             and now - pod.started > self.args.settle + 8.0 and not getattr(self, "ended_at", 0)
                             and not os.environ.get("HUB_NORELAUNCH")):
                         self.relaunch(pod, now)
+                self.spectate(now)
                 self.race_end(now)
                 if bt and self.args.seconds > 0 and now - self.t0 >= self.args.seconds:
                     self.match_end(now)

@@ -77,6 +77,7 @@ static unsigned g_dis_cpu = M68K_CPU_TYPE_68040;  /* disassemble with the FPU de
  * firmware actually reads, and from where. */
 static uint32_t g_watch_base, g_watch_len;
 static char g_banner[512];	/* 'W' from the hub: a result over the view */
+static char g_caption[160];	/* 'C' from the hub: a line over the top of the view */
 
 /* `--watch` reports reads, and reads only, because a write to mapped memory
  * takes the fast path and returns before anything is noted. That is the wrong
@@ -3216,6 +3217,20 @@ static void live_pump(uint64_t step)
 					}
 				}
 			}
+			if (g_caption[0] && !g_banner[0]) {
+				/* The caption: small, over the top of the view. */
+				int len = (int)strlen(g_caption), px = g_view_w / (len * 6 + 8);
+				if (px > 3) px = 3;
+				if (px < 1) px = 1;
+				{
+					SDL_Rect box = { (g_view_w - (len * 6 + 8) * px) / 2, 4 * px, (len * 6 + 8) * px, 14 * px };
+					SDL_SetRenderDrawBlendMode(g_vr, SDL_BLENDMODE_BLEND);
+					SDL_SetRenderDrawColor(g_vr, 0, 0, 0, 170);
+					SDL_RenderFillRect(g_vr, &box);
+					SDL_SetRenderDrawColor(g_vr, 255, 170, 40, 255);
+					text(g_vr, box.x + 4 * px, box.y + 3 * px, px, g_caption, len);
+				}
+			}
 			SDL_RenderPresent(g_vr);
 		}
 	}
@@ -3648,9 +3663,102 @@ static void seccom_drain(void)
 	m68k_write_memory_32(base + 0x12E, r);
 }
 
+/* The spectator's view. A pod whose Mech is destroyed draws the drop bay
+ * - nothing but black - until it drops in again, or to the match's end when
+ * it is out. Meanwhile the hub asks a live pod for its view ('S', for the
+ * next second) and passes it on: the frame as this program keeps it (the
+ * camera, every model placed, the Mechs' poses, the sky, ground, light and
+ * lamps - not the head-up display, which is its pilot's own), packed into
+ * one datagram ('V') ten times a second, some 5 to 20 KB. The pod that is
+ * down draws it in place of its own while its own is the bay's. Both ends
+ * are the same build, so a frame's fields go as they are kept. */
+static struct pod_frame g_spec;		/* the view watched, as the hub passes it on */
+static uint32_t g_spec_at, g_view_send_until;
+static int g_spec_have;
+
+#define SPEC_MAX 60000
+#define SPEC_PUT(p, n) do { if (o + (int)(n) > cap) return 0; memcpy(out + o, (p), (n)); o += (int)(n); } while (0)
+static int frame_pack(const struct pod_frame *f, uint8_t *out, int cap)
+{
+	int o = 0, i, at_n, n = 0, np = f->npose < FRAME_POSES ? f->npose : FRAME_POSES;
+	uint32_t ver = 1;
+
+	SPEC_PUT(&ver, 4);
+	SPEC_PUT(&f->focal, sizeof f->focal); SPEC_PUT(f->fog, sizeof f->fog);
+	SPEC_PUT(&f->other_title, sizeof f->other_title); SPEC_PUT(f->cam, sizeof f->cam);
+	SPEC_PUT(&f->sky, sizeof f->sky); SPEC_PUT(f->fill, sizeof f->fill); SPEC_PUT(&f->clock, sizeof f->clock);
+	SPEC_PUT(&f->have_ground, sizeof f->have_ground); SPEC_PUT(&f->have_light, sizeof f->have_light);
+	SPEC_PUT(f->ground, sizeof f->ground); SPEC_PUT(f->light, sizeof f->light);
+	SPEC_PUT(&f->have_sun, sizeof f->have_sun); SPEC_PUT(f->sun, sizeof f->sun);
+	i = f->nspot < FRAME_SPOTS ? f->nspot : FRAME_SPOTS;
+	SPEC_PUT(&i, sizeof i); SPEC_PUT(f->spot, sizeof f->spot[0] * (size_t)i);
+	SPEC_PUT(&np, sizeof np); SPEC_PUT(f->pose, sizeof f->pose[0] * (size_t)np);
+	at_n = o;
+	SPEC_PUT(&n, sizeof n);
+	for (i = 0; i < f->n && i < FRAME_OBJS; i++) {
+		uint32_t nv = f->obj[i].nvar < MESH_VARMAX ? f->obj[i].nvar : MESH_VARMAX;
+		int pose = f->obj[i].pose < np ? f->obj[i].pose : -1;
+		int need = 4 * 4 + 4 * (int)nv + 2 * 4 + 14 * 4;
+		if (o + need > cap) break;		/* (as many as fit: the nearest come first) */
+		SPEC_PUT(&f->obj[i].entity, 4); SPEC_PUT(&f->obj[i].model, 4); SPEC_PUT(&f->obj[i].arms, 4);
+		SPEC_PUT(&nv, 4); SPEC_PUT(f->obj[i].var, 4 * nv);
+		SPEC_PUT(&pose, 4); SPEC_PUT(&f->obj[i].ground, 4);
+		SPEC_PUT(f->obj[i].rot, 36); SPEC_PUT(f->obj[i].at, 12);
+		SPEC_PUT(&f->obj[i].scale, 4); SPEC_PUT(&f->obj[i].stretch, 4);
+		n++;
+	}
+	memcpy(out + at_n, &n, sizeof n);
+	return o;
+}
+#undef SPEC_PUT
+
+#define SPEC_GET(p, sz) do { if (o + (int)(sz) > len) return 0; memcpy((p), in + o, (sz)); o += (int)(sz); } while (0)
+static int frame_unpack(struct pod_frame *f, const uint8_t *in, int len)
+{
+	int o = 0, i, n, ns, np;
+	uint32_t ver;
+
+	SPEC_GET(&ver, 4);
+	if (ver != 1) return 0;
+	SPEC_GET(&f->focal, sizeof f->focal); SPEC_GET(f->fog, sizeof f->fog);
+	SPEC_GET(&f->other_title, sizeof f->other_title); SPEC_GET(f->cam, sizeof f->cam);
+	SPEC_GET(&f->sky, sizeof f->sky); SPEC_GET(f->fill, sizeof f->fill); SPEC_GET(&f->clock, sizeof f->clock);
+	SPEC_GET(&f->have_ground, sizeof f->have_ground); SPEC_GET(&f->have_light, sizeof f->have_light);
+	SPEC_GET(f->ground, sizeof f->ground); SPEC_GET(f->light, sizeof f->light);
+	SPEC_GET(&f->have_sun, sizeof f->have_sun); SPEC_GET(f->sun, sizeof f->sun);
+	SPEC_GET(&ns, sizeof ns);
+	if (ns < 0 || ns > FRAME_SPOTS) return 0;
+	SPEC_GET(f->spot, sizeof f->spot[0] * (size_t)ns);
+	f->nspot = ns;
+	SPEC_GET(&np, sizeof np);
+	if (np < 0 || np > FRAME_POSES) return 0;
+	SPEC_GET(f->pose, sizeof f->pose[0] * (size_t)np);
+	f->npose = np;
+	SPEC_GET(&n, sizeof n);
+	if (n < 0 || n > FRAME_OBJS) return 0;
+	for (i = 0; i < n; i++) {
+		uint32_t nv;
+		SPEC_GET(&f->obj[i].entity, 4); SPEC_GET(&f->obj[i].model, 4); SPEC_GET(&f->obj[i].arms, 4);
+		SPEC_GET(&nv, 4);
+		if (nv > MESH_VARMAX) return 0;
+		f->obj[i].nvar = nv;
+		SPEC_GET(f->obj[i].var, 4 * nv);
+		SPEC_GET(&f->obj[i].pose, 4); SPEC_GET(&f->obj[i].ground, 4);
+		if (f->obj[i].pose >= np) f->obj[i].pose = -1;
+		SPEC_GET(f->obj[i].rot, 36); SPEC_GET(f->obj[i].at, 12);
+		SPEC_GET(&f->obj[i].scale, 4); SPEC_GET(&f->obj[i].stretch, 4);
+	}
+	f->n = n;
+	f->nhud = 0;
+	f->nline = 0;
+	f->have_cam = 1;
+	return 1;
+}
+#undef SPEC_GET
+
 static void net_poll(uint32_t now)
 {
-	uint8_t buf[2048];
+	static uint8_t buf[65536];	/* (a spectator's view runs to 60 KB) */
 	int n;
 
 	if (g_netsock == NET_BAD) return;
@@ -3670,6 +3778,26 @@ static void net_poll(uint32_t now)
 		}
 		else if (buf[0] == 'R' && n > 1) rx_append(buf + 1, (size_t)(n - 1));
 		else if (buf[0] == 'Q') g_net_quit = 1;
+		else if (buf[0] == 'S') {
+			/* The hub wants this pod's view for the next second. */
+			g_view_send_until = g_clock_val + 100;
+		}
+		else if (buf[0] == 'V' && n > 1) {
+			static struct pod_frame in;
+			if (frame_unpack(&in, buf + 1, n - 1)) {
+				in.seq = g_spec.seq + 1;
+				g_spec = in;
+				g_spec_at = g_clock_val;
+				g_spec_have = 1;
+			}
+		}
+		else if (buf[0] == 'C') {
+			/* A line over the top of the view: whom a pilot whose Mech
+			 * is down is watching, and when it drops in again. */
+			size_t k = (size_t)(n - 1) < sizeof g_caption - 1 ? (size_t)(n - 1) : sizeof g_caption - 1;
+			memcpy(g_caption, buf + 1, k);
+			g_caption[k] = 0;
+		}
 		else if (buf[0] == 'W') {
 			/* The hub's word to the pilot - the race's result: lines
 			 * of text, drawn over the view until the cockpit closes. */
@@ -4595,6 +4723,35 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 			fflush(rf);
 		}
 	}
+	if (g_frame_cur.have_cam && g_frame_cur.sky && g_netsock != NET_BAD && g_clock_val < g_view_send_until) {
+		/* (asked for this pod's view: with every list, up to twenty a second) */
+		static uint32_t sent_at;
+		static uint8_t pk[SPEC_MAX + 2];
+		if (g_clock_val - sent_at >= 5 || g_clock_val < sent_at) {
+			int len = frame_pack(&g_frame_cur, pk + 2, SPEC_MAX);
+			if (len > 0) {
+				pk[0] = 'V';
+				pk[1] = (uint8_t)g_netnode;
+				net_send(pk, len + 2);
+			}
+			sent_at = g_clock_val;
+		}
+	}
+	if (g_frame_cur.have_cam && !g_frame_cur.other_title && g_spec_have && g_clock_val - g_spec_at < 50) {
+		/* This pod's Mech is down - the hub passes a view on only then,
+		 * and stops as it drops in again: that view instead of its own,
+		 * while it comes. (Not only while it draws the bay: down, it
+		 * mostly draws an empty sky.) */
+		int seq = g_frame_cur.seq;
+		g_frame_latest = g_spec;
+		g_frame_latest.seq = seq;
+		{
+			static int shown;
+			if (shown++ % 20 == 0)
+				printf("spectating: %d frames drawn from the %d views passed on (%d models in the last)\n",
+				       shown, g_spec.seq, g_spec.n), fflush(stdout);
+		}
+	} else
 	if (g_frame_cur.have_cam) g_frame_latest = g_frame_cur;
 	/* Shots last one list: note them on every list, drawn or not. */
 	if (g_frame_cur.have_cam && g_fx_on) fx_note(&g_frame_cur);
