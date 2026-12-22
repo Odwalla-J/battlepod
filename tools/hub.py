@@ -1253,9 +1253,16 @@ class Hub:
                     pod.orbit_dir = -getattr(pod, "orbit_dir", 1) if getattr(pod, "orbit_flip", 0) else (1 if pod.node % 2 else -1)
                     pod.orbit_flip = now + 6.0 + (hash((pod.node, int(now))) % 9)
                 rng = float(os.environ.get("HUB_BOT_RANGE", "110"))
+                if os.environ.get("HUB_BOT_RANGE_MIX"):
+                    # (training: a new distance, 60-220 m, each time the circle
+                    # turns back - every 'Mech tried at every range)
+                    if getattr(pod, "mix_flip", None) != getattr(pod, "orbit_flip", 0):
+                        pod.mix_flip = getattr(pod, "orbit_flip", 0)
+                        pod.mix_rng = random.uniform(60.0, 220.0)
+                    rng = getattr(pod, "mix_rng", rng)
                 # (learned: the distance this 'Mech's weapons have done best
                 # at on this map - btlearn - for the skills that use it)
-                if self.btlearn and sk.get("learn") and not os.environ.get("HUB_BOT_RANGE"):
+                if self.btlearn and sk.get("learn") and not os.environ.get("HUB_BOT_RANGE") and not os.environ.get("HUB_BOT_RANGE_MIX"):
                     br = self.btlearn.best_range(pod.vehicle)
                     if br:
                         rng = max(50.0, min(250.0, br))

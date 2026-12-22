@@ -34,7 +34,12 @@ All notable changes to this project are documented here. The format follows
   over the 11 maps, the circle at 70, 130, 190 and 110 m, twelve 'Mechs; the
   files ship with BattleTech 3.0. Regulars with what they learned against
   without, all 11 maps: damage 2726 against 2529, 'Mechs destroyed 10 against
-  5. (A 'Mech's death is counted from its pod's relink, 0xED.)
+  5 - but retrained with every 'Mech tried at every distance
+  (`HUB_BOT_RANGE_MIX`: a new circle distance, 60-220 m, each time it turns
+  back), it measured 2413 and 3 against 2672 and 5, and the two runs without
+  learning differ as much: the distance is not a lever these numbers can
+  show. The first set stays installed. (A 'Mech's death is counted from its
+  pod's relink, 0xED.)
 
 - **Red Planet's skill levels set apart against people.** A score falls only
   by bumps and wrecks, so slowing a racer cannot make it easy: the rookie is
