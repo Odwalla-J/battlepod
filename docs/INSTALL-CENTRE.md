@@ -6,6 +6,9 @@ one runs Windows 10 and boots straight into TeslaTech, the centre's software
 (`teslatech/`, see [TESLATECH-DESIGN.md](TESLATECH-DESIGN.md)). One set-up kit
 installs any of them.
 
+Putting a pod into service, screens and boards and a match of each game, is
+the checklist in [HARDWARE-DAY.md](HARDWARE-DAY.md).
+
 ## The kit
 
 Built on the development PC from the TeslaTech release:

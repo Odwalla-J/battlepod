@@ -361,9 +361,12 @@ struct rlay {
 	int hx, hy;			/* the key hints */
 };
 
-static char g_rlayout;			/* [radar] layout: 'p', 'l', or 0 for the window's shape */
+static char g_rlayout;			/* [radar] layout: 'p', 'l', '4' (4:3), or 0 for the window's shape */
 
-static void rlayout(struct rlay *L, int portrait)
+/* tall: a landscape screen nearer 4:3 than 16:10 (the pods' 1024x768
+ * radar): 640x480, the circle and the contact list taking the height a
+ * 640x400 page would leave as bars. */
+static void rlayout(struct rlay *L, int portrait, int tall)
 {
 	memset(L, 0, sizeof *L);
 	L->portrait = portrait;
@@ -374,6 +377,13 @@ static void rlayout(struct rlay *L, int portrait)
 		L->tx = 10; L->ty = 476;
 		L->lx = 178; L->ly = 476; L->rows = 9;
 		L->hx = 480 - 6 - 6 * 20; L->hy = 640 - 34;
+	} else if (tall) {
+		L->w = RADAR_W; L->h = 480;
+		L->cx = 200; L->cy = 240; L->rad = 196;
+		L->box.x = 6; L->box.y = 6; L->box.w = 390; L->box.h = 468;
+		L->tx = 414; L->ty = 12;
+		L->lx = 414; L->ly = 100; L->rows = 20;
+		L->hx = 414; L->hy = 480 - 34;
 	} else {
 		L->w = RADAR_W; L->h = RADAR_H;
 		L->cx = 200; L->cy = 200; L->rad = 186;
@@ -597,7 +607,7 @@ static void radar_open(void)
 	{
 		char lay[16];
 		ini_str("radar", "layout", "", lay, sizeof lay);
-		g_rlayout = lay[0] == 'p' || lay[0] == 'P' ? 'p' : lay[0] == 'l' || lay[0] == 'L' ? 'l' : 0;
+		g_rlayout = lay[0] == 'p' || lay[0] == 'P' ? 'p' : lay[0] == 'l' || lay[0] == 'L' ? 'l' : lay[0] == '4' ? '4' : 0;
 	}
 	g_rpage = ini_int("radar", "page", 0) % 4;
 	g_rrange = ini_int("radar", "range", 1);
@@ -708,17 +718,19 @@ static void radar_draw(void)
 	static int shape = -1;
 	Uint32 now = SDL_GetTicks();
 	struct rlay L;
-	int w, h, portrait;
+	int w, h, portrait, tall;
 
 	if (!g_rr || now - at < 50) return;	/* twenty times a second */
 	at = now;
 	/* [radar] layout = portrait or landscape; else the window's shape. */
 	SDL_GetWindowSize(g_rw, &w, &h);
-	portrait = g_rlayout == 'p' ? 1 : g_rlayout == 'l' ? 0 : h > w;
-	rlayout(&L, portrait);
-	if (portrait != shape) {
+	portrait = g_rlayout == 'p' ? 1 : g_rlayout == 'l' || g_rlayout == '4' ? 0 : h > w;
+	/* (landscape: 4:3 when the window is narrower than 3:2, or [radar] layout = 4:3) */
+	tall = !portrait && (g_rlayout == '4' || (g_rlayout != 'l' && w * 2 < h * 3));
+	rlayout(&L, portrait, tall);
+	if (portrait * 2 + tall != shape) {
 		SDL_RenderSetLogicalSize(g_rr, L.w, L.h);
-		shape = portrait;
+		shape = portrait * 2 + tall;
 	}
 	rcol(g_rr, RG_BACK);
 	SDL_RenderClear(g_rr);

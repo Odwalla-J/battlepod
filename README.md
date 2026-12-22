@@ -245,7 +245,7 @@ TeslaTech with Windows quietened down
 | 🤖 **play BattleTech 3.0 or Red Planet on one PC** | `Setup.cmd` / `./setup.sh`, then the launcher - [docs/EMULATOR.md](docs/EMULATOR.md) |
 | 🔥 **run Firestorm or Ultimate** | [firestorm/README.md](firestorm/README.md) |
 | 🏁 **run Red Planet 4** | the launcher's Red Planet 4 page; the shim is `make -C rp4` |
-| 🏢 **set up a centre** | [docs/INSTALL-CENTRE.md](docs/INSTALL-CENTRE.md), then [teslatech/README.md](teslatech/README.md) |
+| 🏢 **set up a centre** | [docs/INSTALL-CENTRE.md](docs/INSTALL-CENTRE.md), [docs/HARDWARE-DAY.md](docs/HARDWARE-DAY.md), then [teslatech/README.md](teslatech/README.md) |
 | 🔬 **study the cockpit** | [docs/EMULATOR.md](docs/EMULATOR.md), then [docs/DEVICES.md](docs/DEVICES.md) |
 
 **Building** needs MSYS2 on Windows: MINGW64 with SDL2 for the emulator

@@ -8,6 +8,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **docs/HARDWARE-DAY.md**: putting a pod into service, ticked off in order -
+  BIOS and Windows, what to plug in before installing, the PC's report, the
+  MFD boards' flashing and numbering, the console's identify, display and
+  input tests, calibration, and a match of each game; the console PC; and
+  first, which way up to mount the radar monitor for which game.
+
+- **The radar on a 4:3 screen.** The pods' radar monitor is 1024x768. The
+  BattleTech 3.0 and Red Planet radar drew a 640x400 page there with bars
+  above and below; on a landscape window narrower than 3:2 it now lays out a
+  640x480 page - the circle and the contact list taking the height (`[radar]
+  layout = 4:3` forces it; `portrait` and `landscape` as before). Checked at
+  1024x768. Firestorm and Ultimate draw their radar 640x480 for a monitor on
+  its side (`[radar] rotate`), Red Planet 4 640x480 landscape:
+  docs/HARDWARE-DAY.md says how to mount the monitor for each.
+
 - **BattleTech 3.0's CPU pilots start learning each map** (`tools/btlearn.py`,
   `battletech\learn\<map>.json`, the same switches as Red Planet's). Every
   'Mech, people's too, is watched: its time at each distance from its nearest
