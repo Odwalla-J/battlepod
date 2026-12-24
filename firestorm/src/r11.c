@@ -3322,6 +3322,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
 	else if (!strcmp(name, "shcache")) g_r11_shc = (int)v;
 	else if (!strcmp(name, "fxaa")) R.fxaa = v != 0;	/* FXAA in the composite */
+	else if (!strcmp(name, "bloom") && v >= 0 && v <= 1) R.bloom = v;	/* bloom's strength, 0 off */
 	else if (!strcmp(name, "gbfirst")) g_r11_gbfirst = v != 0;	/* research: the normal from the distances always (0), as before */	/* (2: each checked against the CPU's way, research) */	/* the shadow casters kept on the card (1) or turned by the CPU each frame (0) */
 	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 4) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's; 4: the game's, ours not drawn at all */	/* every view's shapes cast, as before 5 December */
 	else { say("r11: no setting %s", name); return; }

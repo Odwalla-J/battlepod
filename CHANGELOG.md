@@ -16,7 +16,10 @@ All notable changes to this project are documented here. The format follows
   size, 4x MSAA). On the first pod's R5 430 at 1920x1080, unpaced, a match with
   two bots: BigCity 32 fps, Alpine 40, Coliseum 36, Grassland 34, Jungle 34,
   Factory 27 - against 8-10 for the release's own and 66-74 for Fast. The GPU
-  holds it back: the post's G-buffer, occlusion and composite about 11 ms.
+  holds it back (91% busy; 720 MB of the card's 1 GB): the post's G-buffer,
+  occlusion and composite about 11 ms. What each part costs, by turns in one
+  BigCity match (38.5 fps with all): ambient occlusion 3.1 ms a frame (43.7
+  fps without), ground sharpening 0.9, bloom 0.4.
 
 - **Ultimate: FXAA.** `[d3d11] fxaa = 1`: the composite smooths the scene's
   edges as it reads it (the classic FXAA, nine reads a pixel, no pass of its
@@ -41,7 +44,8 @@ All notable changes to this project are documented here. The format follows
   shim's world), the shadow map, the G-buffer, the occlusion and the composite,
   and how long the CPU waited in Present - which of the two holds a frame back.
   The control port has `r11 replace 4` (the game's own world, ours not drawn),
-  `r11 gbuffer 0/1` and `r11 detailaniso N` to compare in one match.
+  `r11 gbuffer 0/1`, `r11 detailaniso N` and `r11 bloom N` to compare in one
+  match.
 
 - **Ultimate: the ground's detail through its own sampler.** `[d3d11]
   detail_aniso` (0 trilinear, 2, 4, 8 as before), and the second material's
