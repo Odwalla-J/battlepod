@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Even frame pacing on the pods (120 Hz).** `[shim] min_refreshes = N`
+  (or `auto`: as many as still give 60 fps - 2 at 120 and 144 Hz) lets each
+  frame go no sooner than N of the desktop's refreshes after the last, by the
+  compositor's own refresh length; `vsync = 2` had counted from when a frame
+  was done, a steady 40 fps with 12 ms frames at 120 Hz. `frame_stats` now
+  logs how many refreshes apart frames were shown. On the first pod
+  (1920x1080 120 Hz, Ultimate, BigCity): before, 19% one refresh apart, 69%
+  two, 10% three; with `auto`, 99% two - 59.9 fps, even. Factory and Jungle,
+  where the game's own frame is 13-18 ms, about 85%. `[shim] mfd_every = 2`
+  reads the MFDs back every second frame (each read waits for the card).
+  TeslaTech pods write both into each edition's `shim.ini` as `[shim.ctcl2]`.
+
 - **Ultimate: shadows and ambient occlusion at half the size.** `[d3d11]
   ao_half = 1` runs the occlusion and sun-shadow pass on a quarter of the
   pixels, each sample kept with its distance, and the composite takes the 3x3

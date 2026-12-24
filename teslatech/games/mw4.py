@@ -507,6 +507,13 @@ def pod_start_for(edition, pod_settings, windowed, run=None):
     prot = pod_settings.int("radar", "rotate", 0) if pod_settings else 0
     conf.set_ini(os.path.join(game, "shim.ini"), "radar", "rotate", "0" if prot in (90, 270) else "90")
     pod_game_path(game)
+    # Even motion: each frame on screen for the same number of refreshes - two on the pods' 120 Hz monitors,
+    # 60 fps (the shim's min_refreshes = auto; without it the R5 430's 12-15 ms frames were shown one, two or
+    # three refreshes apart: 19% 69% 10%; with it 99% two, 24 December 2026). The pod's MW4 only.
+    conf.set_ini(os.path.join(game, "shim.ini"), "shim.ctcl2", "min_refreshes", "auto")
+    # The MFDs read back every second frame (30 a second): each read waits for the card, 0.8-1.7 ms of the
+    # game thread's frame on the R5 430 at every frame, half that so.
+    conf.set_ini(os.path.join(game, "shim.ini"), "shim.ctcl2", "mfd_every", "2")
     if edition == "ultimate":
         pod_graphics(game, pod_settings.get("graphics", "ultimate", "fast") if pod_settings else "fast")
     log.info("starting %s's pod side", edition)

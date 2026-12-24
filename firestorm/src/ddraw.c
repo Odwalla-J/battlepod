@@ -34,6 +34,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <mmsystem.h>
+#include <dwmapi.h>	/* (DWM_TIMING_INFO only: dwmapi.dll is loaded when wanted) */
 #include <smmintrin.h>	/* SSE2 / SSE4.1 loads (fast_lock_rect; functions marked with target attributes) */
 #include "mfdstream.h"
 
@@ -212,6 +213,7 @@ struct dev {
 	LPDIRECTDRAWSURFACE7 prim, back;
 	uint32_t *rgb;			/* the last frame, 0x00RRGGBB, w*h */
 	unsigned frames;
+	unsigned presents;		/* every Flip of it, read or not ([shim] mfd_every) */
 	DWORD snapped;			/* the snapshot request it last answered */
 	int lockfail;
 	LPDIRECTDRAWSURFACE7 screen;	/* the real primary, for [main] gpu_present */
@@ -978,10 +980,18 @@ static LARGE_INTEGER g_t_freq;
  * [shim] frame_stats = 1 logs the frame rate and frame times every 10 s. */
 static void far_adapt(double frame_ms);
 
+/* [shim] min_refreshes = N: each frame let go no sooner than N of the desktop's refreshes after the last -
+ * an even 60 fps on a 120 Hz monitor with 2 (vsync = 2 waits two refreshes from when a frame is done, not
+ * from the last one shown: with 12 ms of game work at 120 Hz that is three, 40 fps). A frame later than
+ * that is shown at once. The refresh's length is the desktop compositor's (DwmGetCompositionTimingInfo).
+ * frame_stats counts how many refreshes apart frames were shown: all at one length is even motion. */
+
 static void frame_cap(void)
 {
 	static LARGE_INTEGER freq, next, prev, t_stat, done;	/* done: when the last frame was let go */
-	static int fps = -1, vsync, stats, late_us;
+	static int fps = -1, vsync, stats, late_us, hold;
+	static LONGLONG period;					/* a refresh, in QPC ticks (0: unknown) */
+	static unsigned shown[5];				/* frames shown 1, 2, 3, 4, 5+ refreshes after the last */
 	static HRESULT (WINAPI *flush)(void);
 	static double worst, sum, busy, busy_max;
 	static int n;
@@ -1002,9 +1012,37 @@ static void frame_cap(void)
 		QueryPerformanceCounter(&next);
 		prev = t_stat = next;
 		if (vsync < 0 || vsync > 4) vsync = 1;
-		say("frame pacing: %s, at most %d fps", vsync ? "the desktop's refresh (DwmFlush)" : "the clock", fps);
+		{	/* min_refreshes: N, or auto - as many as still give 60 fps (120 and 144 Hz: 2; 60 Hz: 1, i.e. off) */
+			char mr[16];
+			cfg_str("shim", "min_refreshes", "0", mr, sizeof mr);
+			hold = vsync ? (!_stricmp(mr, "auto") ? -1 : atoi(mr)) : 0;
+			if (hold > 4) hold = 0;
+		}
+		if (dwm) {
+			HRESULT (WINAPI *timing)(HWND, DWM_TIMING_INFO *) =
+				(HRESULT (WINAPI *)(HWND, DWM_TIMING_INFO *))GetProcAddress(dwm, "DwmGetCompositionTimingInfo");
+			DWM_TIMING_INFO ti;
+			memset(&ti, 0, sizeof ti);
+			ti.cbSize = sizeof ti;
+			if (timing && SUCCEEDED(timing(NULL, &ti)) && ti.qpcRefreshPeriod > 0) period = (LONGLONG)ti.qpcRefreshPeriod;
+		}
+		if (hold < 0) hold = period ? (int)((double)freq.QuadPart / period / 60.0 + 0.05) : 0;	/* auto */
+		if (hold <= 1 || !period) hold = 0;	/* (1: as vsync = 1 already is) */
+		say("frame pacing: %s, at most %d fps%s", vsync ? "the desktop's refresh (DwmFlush)" : "the clock", fps,
+		    hold ? "; each frame at least so many refreshes after the last (min_refreshes)" : "");
+		if (period) say("frame pacing: the desktop refreshes every %.3f ms", period * 1000.0 / freq.QuadPart);
+		if (hold) say("frame pacing: min_refreshes %d - frames at most every %.2f ms", hold, hold * period * 1000.0 / freq.QuadPart);
 	}
 	QueryPerformanceCounter(&start);
+	if (hold && done.QuadPart) {
+		/* min_refreshes: let go at the hold-th refresh after the last frame's (each DwmFlush returns at the
+		 * next); a frame already past it is shown at once */
+		LONGLONG due = done.QuadPart + hold * period - period / 2;
+		if (start.QuadPart < due) {
+			int k = 0;
+			do { flush(); QueryPerformanceCounter(&now); } while (now.QuadPart < due && ++k < 8);
+		}
+	} else
 	/* A frame that took longer than a refresh has missed one already: waiting
 	 * for the next made it two (33 ms, 30 fps - Factory, Coliseum, Jungle with
 	 * grass). It is shown at once instead; the desktop composes it, no tearing. */
@@ -1021,7 +1059,14 @@ static void frame_cap(void)
 			QueryPerformanceCounter(&now);
 		}
 	}
-	QueryPerformanceCounter(&done);
+	{	/* how many refreshes since the last frame let go (frame_stats) */
+		LARGE_INTEGER was = done;
+		QueryPerformanceCounter(&done);
+		if (period && was.QuadPart) {
+			LONGLONG k = (done.QuadPart - was.QuadPart + period / 2) / period;
+			shown[k < 1 ? 0 : k > 5 ? 4 : k - 1]++;
+		}
+	}
 	{	/* the view distance kept within what the frame rate allows ([d3d11] far_clip_adaptive) */
 		static LARGE_INTEGER lastf;
 		if (lastf.QuadPart) far_adapt((double)(done.QuadPart - lastf.QuadPart) * 1000 / freq.QuadPart);
@@ -1042,6 +1087,13 @@ static void frame_cap(void)
 		    " per frame: main view read %.2f draw %.2f, other displays read %.2f draw %.2f ms",
 		    n * 1000 / sum, sum / n, worst, busy / n, busy_max,
 		    g_t_copy[0] / n, g_t_draw[0] / n, g_t_copy[1] / n, g_t_draw[1] / n);
+		if (period) {
+			unsigned t = shown[0] + shown[1] + shown[2] + shown[3] + shown[4];
+			if (t) say("frames: shown 1/2/3/4/5+ refreshes apart: %u%% %u%% %u%% %u%% %u%% (a refresh %.2f ms)",
+				   shown[0] * 100 / t, shown[1] * 100 / t, shown[2] * 100 / t, shown[3] * 100 / t, shown[4] * 100 / t,
+				   period * 1000.0 / freq.QuadPart);
+			memset(shown, 0, sizeof shown);
+		}
 		t_stat = now; n = 0; sum = worst = busy = busy_max = 0;
 		memset(g_t_copy, 0, sizeof g_t_copy); memset(g_t_draw, 0, sizeof g_t_draw);
 	}
@@ -1306,6 +1358,14 @@ static void present(struct dev *d)
 	if (!src || !d->w) return;
 	if (d->kind == K_MAIN && !g_cockpit) con_pump();	/* the console's commands from the control port, on its own thread */
 	if (ready_present(d)) return;
+	if (d->kind == K_MFD) {
+		/* [shim] mfd_every = N: an MFD read back every Nth of its frames. Each read locks its surface and waits
+		 * for the card: on the pods' R5 430 the MFDs' reads were 0.8-1.7 ms of the game thread's frame; at 30 a
+		 * second (2, at 60 fps) their pictures and the boards' stream lose nothing to see (24 December 2026). */
+		static int every = -1;
+		if (every < 0) { every = cfg_int("shim", "mfd_every", 1); if (every < 1) every = 1; if (every > 1) say("MFDs read every %d frames", every); }
+		if (every > 1 && d->presents++ % every && !snap_due(d, d->frames + 1)) return;
+	}
 	ms_since(&t);
 	if (d->kind == K_MAIN && snap_due(d, d->frames + 1) && r11_snapshot(d)) ;	/* and Direct3D 7's below */
 	else if (d->kind == K_MAIN && r11_present(d)) {
