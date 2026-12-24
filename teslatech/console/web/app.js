@@ -555,6 +555,7 @@ async function podAction(key, a) {
         <label class="field"><span>Plasma sign</span>${sel("ps-plasma", [["auto", "Find its board" + (r.plasma_boards.length ? " (" + r.plasma_boards.join(", ") + ")" : " (none found)")], ["0", "None"], ...ports.map(p => [p, p])], v.plasma.port)}</label>
         <label class="field"><span>Plasma sign's kind</span>${sel("ps-kind", [["auto", "As its board says"], ["bitmap", "The Tesla pods' own sign"], ["rects", "An rp2040-plasma board"]], v.plasma.kind)}</label>
         <label class="field"><span>RIO board</span>${sel("ps-rio", [["", "None (the controls by USB)"], ...ports.map(p => [p, p])], v.controls.rio)}</label>
+        <label class="field"><span>Ultimate's graphics</span>${sel("ps-gfx", [["fast", "Fast (no sun shadows; for 1 GB cards)"], ["shadows", "Sun shadows (slower)"], ["full", "Full (a strong card)"]], (v.graphics || {}).ultimate || "fast")}</label>
       </div>
       <p class="note">Saving restarts the pod's program (a few seconds) to use them.</p>
       <div class="row" style="margin-top:14px"><button class="big primary" id="ps-save">Save</button><button class="big ghost" id="ps-cancel">Cancel</button></div>`);
@@ -564,7 +565,8 @@ async function podAction(key, a) {
       r.monitors.forEach(m => (screens["monitor" + m.n] = $("#ps-mon" + m.n).value));
       const out = await act(`/api/pod/${k}/settings`, { values: { pod: { name: $("#ps-name").value }, screens,
         radar: { rotate: $("#ps-rotate").value }, mfd: { tiles: $("#ps-tiles").value },
-        plasma: { port: $("#ps-plasma").value, kind: $("#ps-kind").value }, controls: { rio: $("#ps-rio").value } } });
+        plasma: { port: $("#ps-plasma").value, kind: $("#ps-kind").value }, controls: { rio: $("#ps-rio").value },
+        graphics: { ultimate: $("#ps-gfx").value } } });
       if (out) { closeModal(); toast(out.changed && out.changed.length ? name + " restarts with its new settings" : "Nothing changed"); }
     };
     return;

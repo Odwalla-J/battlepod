@@ -58,7 +58,7 @@ side: turn it over (the games' own drawings can only be the one way).
 - [ ] *Identify*: its screens light up - the right pod
 - [ ] *Display test*: main screen, radar and MFDs each show their test, the plasma sign its pattern
 - [ ] *Input test*: every button and axis registers - throttle, both pedals, stick, triggers, the panel's buttons
-- [ ] *Settings*: the plasma sign's port and kind, the RIO board's port, which monitor is which, if not found by themselves
+- [ ] *Settings*: the plasma sign's port and kind, the RIO board's port, which monitor is which, if not found by themselves; Ultimate's graphics (Fast for the 1 GB cards)
 - [ ] Volume: the centre's level and the pod's own
 
 **Calibration** - the games calibrate from what they see each match or race:

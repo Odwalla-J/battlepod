@@ -27,6 +27,7 @@ import ctypes
 import glob
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -505,8 +506,79 @@ def pod_start_for(edition, pod_settings, windowed, run=None):
     # landscape monitor the shim turns it upright (shim.ini [radar] rotate).
     prot = pod_settings.int("radar", "rotate", 0) if pod_settings else 0
     conf.set_ini(os.path.join(game, "shim.ini"), "radar", "rotate", "0" if prot in (90, 270) else "90")
+    pod_game_path(game)
+    if edition == "ultimate":
+        pod_graphics(game, pod_settings.get("graphics", "ultimate", "fast") if pod_settings else "fast")
     log.info("starting %s's pod side", edition)
     return subprocess.Popen([fsrun, "-exe", "Launcher.exe"], cwd=game, creationflags=NO_WINDOW)
+
+
+# Ultimate's renderer on a pod ([graphics] ultimate in pod.ini), as [d3d11.ctcl2] in its shim.ini - the
+# pod's MW4 only. Measured on the pods' AMD R5 430 (1 GB) at 2560x1080, a 5-minute match on Alpine
+# (24 December 2026): the release's own settings (scale 2, 4x MSAA, ambient occlusion, shadow maps) 8-10
+# fps, the card's memory full; "fast" 65-67 fps throughout; "shadows" (a 1024 sun map from the frame's
+# draws, no G-buffer) 49. The costly parts were drawing at twice the size, and the G-buffer pass that
+# ambient occlusion or the shadow maps turn on; bloom and anisotropic filtering cost about nothing.
+GRAPHICS = {
+    "fast": ["scale=1", "msaa=1", "ssao=0", "sun_shadows=0", "mlr_shadows=0", "sun_far_range=0"],
+    "shadows": ["scale=1", "msaa=1", "ssao=0", "sun_far_range=0", "sun_map_size=1024", "mlr_gbuffer=0",
+                "mlr_shadows=0"],
+    "full": [],                     # the shim.ini's own [d3d11], as on a strong card
+}
+
+
+def pod_graphics(game, choice):
+    """[d3d11.ctcl2] in the game's shim.ini made the choice's (none for "full"); the rest left as it is."""
+    keys = GRAPHICS.get(choice, GRAPHICS["fast"])
+    ini = os.path.join(game, "shim.ini")
+    try:
+        with open(ini, encoding="latin-1") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    out, skip = [], False
+    for l in lines:
+        t = l.strip()
+        if t.startswith("[") and t.endswith("]"):
+            skip = t[1:-1].strip().lower() == "d3d11.ctcl2"
+        if not skip:
+            out.append(l)
+    while out and not out[-1].strip():
+        out.pop()
+    if keys:
+        out += ["", "[d3d11.ctcl2]", "; the pod's [graphics] ultimate = %s (TeslaTech writes this section)" % choice] + keys
+    if out != lines:
+        with open(ini, "w", encoding="latin-1", newline="\r\n") as f:
+            f.write("\n".join(out) + "\n")
+        log.info("Ultimate's graphics on this pod: %s", choice)
+
+
+def pod_game_path(game):
+    """ctcl.ini's [Games] 1= - what the pod's Launcher.exe starts when the console asks - names fsrun.exe by
+    full path: in a folder copied from another PC (a release, an install) it names that PC's, and the pod's
+    MW4 never starts. Pointed at this folder's, its arguments kept (the launcher's relocate() does the same
+    when the launcher app starts, which a TeslaTech pod never runs)."""
+    ini = os.path.join(game, "ctcl.ini")
+    try:
+        with open(ini, encoding="latin-1") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return
+    sec, cmd = "", None
+    for l in lines:
+        t = l.strip()
+        if t.startswith("[") and t.endswith("]"):
+            sec = t[1:-1].strip().lower()
+        elif sec == "games" and t.split("=", 1)[0].strip() == "1" and "=" in t:
+            cmd = t.split("=", 1)[1]
+            break
+    want = os.path.join(game, "fsrun.exe")
+    m = re.match(r'\s*"?(.*?fsrun\.exe)"?(.*)$', cmd or "", re.I)
+    args = m.group(2) if m else " -mechview 1 -tmfds 1 -3dt -ctcltype 2 /gosnoblade"
+    if m and os.path.normcase(os.path.abspath(m.group(1))) == os.path.normcase(want):
+        return
+    conf.set_ini(ini, "Games", "1", want + args)
+    log.info("ctcl.ini: the pod's game is %s", want)
 
 
 def stop_pod_side():

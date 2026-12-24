@@ -61,6 +61,7 @@ Windows). The 3D 'Mechs are the Mech Bay's models (`game\profiles\mechbay\models
 | `[radar]` | `rotate` = 0, 90 or 270 |
 | `[plasma]` | `port` = auto / COMn / 0, `kind` = auto / bitmap / rects, `baud`, `preview` |
 | `[controls]` | `rio` - the RIO board's COM port, checked by the health report |
+| `[graphics]` | `ultimate` = fast (default) / shadows / full - Ultimate's renderer on this pod, written into its `shim.ini` as `[d3d11.ctcl2]` when the game starts. On the pods' R5 430 at 2560x1080: fast 65-67 fps, shadows 49, full (the release's own) 8-10 |
 
 ## The pilots server
 
@@ -94,7 +95,7 @@ keeps the version it replaced as `teslatech.old-<version>` (the last two) beside
 The centre's volume (Settings) times each pod's own level (its card on the Pods screen) sets
 each pod's Windows volume; a pod restarted or late is set again. Each pod's card has
 Settings: its name, what each monitor shows, the radar's turn, the MFDs on the card, the
-plasma sign's port and kind, the RIO board's port - saved on the pod, which restarts its
+plasma sign's port and kind, the RIO board's port, Ultimate's graphics - saved on the pod, which restarts its
 program to use them. For testing on a PC in use: `TESLATECH_NO_AUDIO=1` (the pod records the
 volume without setting it) and `TESLATECH_NO_POWER=1` (no restarts or shut-downs).
 

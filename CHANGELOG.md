@@ -345,6 +345,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Ultimate's graphics per pod.** A pod's Settings (its card on the console's
+  Pods screen) has *Ultimate's graphics*: Fast (the default), Sun shadows or
+  Full. The pod writes it into Ultimate's `shim.ini` as `[d3d11.ctcl2]` - its
+  own MW4 only - each time the game starts. Measured on the first real pod
+  (AMD R5 430, 1 GB, 2560x1080; a 5-minute match on Alpine): the release's
+  own settings ran 8-10 fps with the card's memory full; Fast (drawn at the
+  screen's size, no MSAA, no sun shadows or ambient occlusion) 65-67 fps
+  throughout; Sun shadows (a 1024 map from the frame's draws, no G-buffer) 49.
+  Firestorm ran 124 fps as it is.
+
 - **Set-up kit: matches across PCs.** The kiosk opened only TeslaTech's own
   ports, so Windows' firewall would have stopped every game's network - the
   BattleTech 3.0 and Red Planet hubs on the console (5170, 5171), Red Planet
@@ -354,6 +364,15 @@ All notable changes to this project are documented here. The format follows
   the real pod (pod 1 joined the console's hub, 5 minutes, two CPU pilots,
   ended with the standings); the cockpit took about 6% of the i5-4590 and
   10% of the R5 430.
+
+- **Firestorm and Ultimate on a pod installed from the kit.** `ctcl.ini`'s
+  `[Games] 1=` - what the pod's Launcher.exe starts - named `fsrun.exe` by
+  the development PC's path, which the launcher app fixes when it starts but a
+  TeslaTech pod never runs it: the pod's MW4 never came up and the console
+  gave up ("pod 1 did not start the game"). The pod now points it at its own
+  folder before starting the game. Checked from the real console on the real
+  pod: an Ultimate match ran its 5 minutes to the standings, and Firestorm
+  started and played.
 
 - **Set-up kit, on its first real PC.** `setup-kiosk.ps1` made registry keys
   with `New-Item -Force`, which empties a key that already exists: it wiped

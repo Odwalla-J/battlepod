@@ -62,6 +62,7 @@ DEFAULTS = {
     "radar": {"rotate": "0"},
     "plasma": {"port": "auto", "kind": "auto", "baud": "9600", "preview": "0"},
     "controls": {"rio": ""},        # the RIO board's port, COMn, on pods that have one
+    "graphics": {"ultimate": "fast"},   # Ultimate's renderer on this pod: fast | shadows | full (games/mw4.py)
     "dev": {"windowed": "0"},
     "audio": {"volume": ""},        # what the console last set (empty: Windows' own until it does)
 }
@@ -434,7 +435,8 @@ class Pod:
                   "radar": {"rotate": self.s.get("radar", "rotate", "0")},
                   "mfd": {"tiles": self.s.get("mfd", "tiles", DEFAULTS["mfd"]["tiles"])},
                   "plasma": {k: self.s.get("plasma", k, DEFAULTS["plasma"][k]) for k in ("port", "kind", "baud")},
-                  "controls": {"rio": self.s.get("controls", "rio")}}
+                  "controls": {"rio": self.s.get("controls", "rio")},
+                  "graphics": {"ultimate": self.s.get("graphics", "ultimate", "fast")}}
         return {"values": values, "monitors": [{"n": m["n"], "w": m["w"], "h": m["h"], "primary": m["primary"]} for m in mons],
                 "com_ports": sorted(sysinfo.com_ports()), "plasma_boards": sysinfo.usb_ports(*plasma.PLASMA_ID),
                 "roles": list(self.ROLES)}
@@ -452,6 +454,7 @@ class Pod:
             ("plasma", "kind"): lambda v: v in ("auto", "bitmap", "rects"),
             ("plasma", "baud"): lambda v: v in ("9600", "19200", "38400", "57600", "115200"),
             ("controls", "rio"): lambda v: v == "" or bool(_re.fullmatch(r"COM\d{1,3}", v, _re.I)),
+            ("graphics", "ultimate"): lambda v: v in ("fast", "shadows", "full"),
         }
         changed = []
         for sec, kv in vals.items():
