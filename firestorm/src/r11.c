@@ -27,6 +27,7 @@
 static int g_r11_drawfast;			/* (defined with the scene pass, r11_mlr_draw) */
 static void r11_gt_start(void);			/* (the GPU's timing, with r11_present: the frame's drawing begins; our world's draws) */
 static void r11_gt_world(int end);
+static int g_r11_shc = 1;			/* the shadow casters kept on the card when made (r11 shcache 0: the CPU's, to compare) */
 #define R11_LEVELS 13
 
 struct r11_tex {
@@ -167,6 +168,11 @@ static struct {
 	int mlr_shadows;		/* the shadow map from MLR's meshes ([d3d11] mlr_shadows) */
 	ID3D11Buffer *mlr_vb;
 	UINT mlr_tris;
+	int fmap_shc;			/* the far map has the pool's casters this frame */
+	int shc_on;			/* [d3d11] shadow_cache: MLR's casters kept on the card (r11_shc_*) */
+	ID3D11Buffer *shc_vb, *shc_mb, *shc_cb[2];	/* their vertices; each slot's matrices (near map, far map); which (0, 3) */
+	ID3D11ShaderResourceView *shc_srv;
+	ID3D11VertexShader *vs_shc;
 	/* MLR's meshes drawn by us ([d3d11] mlr_draw, research) */
 	int mlr_draw;
 	ID3D11VertexShader *vs_mlr;
@@ -693,6 +699,12 @@ static const char R11_HLSL[] =
 "void ps_shadow(SO i) { if (sh_at.x > 0.5 && ST.Sample(SS, i.t).a <= sh_at.y) discard; }\n"
 /* Debug lines (MLR's shapes, [d3d11] mlr_debug): clip-space points, one colour. */
 "float4 vs_dbg(float4 p : POSITION) : SV_Position { return p; }\n"
+/* The shadow casters kept on the card (shadow_cache): a vertex in its shape's own space, w its slot; the slot's
+ * matrix (6 rows: the near map's, the far map's) takes it into the map. */
+"Buffer<float4> SHM : register(t11);\n"
+"cbuffer SHK : register(b7) { uint4 shk; };\n"
+"float4 vs_shc(float4 p : POSITION) : SV_Position { uint b = (uint)p.w * 6 + shk.x; float4 q = float4(p.xyz, 1);\n"
+"  return float4(dot(SHM[b], q), dot(SHM[b + 1], q), dot(SHM[b + 2], q), 1); }\n"
 "float4 ps_dbg() : SV_Target { return float4(0.2, 1, 0.2, 1); }\n"
 /* MLR's meshes drawn by us ([d3d11] mlr_draw): textured, lit by the sun. */
 "struct MV { float4 p : POSITION; float2 t : TEXCOORD0; float3 n : NORMAL; };\n"
@@ -1645,6 +1657,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			if (cfg_int("d3d11", "mlr_shadows", 0)) mlr_install();
 			R.mlr_debug = cfg_int("d3d11", "mlr_debug", 0) && g_mlr_on;
 			R.mlr_shadows = cfg_int("d3d11", "mlr_shadows", 0) && g_mlr_on;
+			R.shc_on = cfg_int("d3d11", "shadow_cache", 1);
 			g_mlr_keep_on = R.mlr_shadows && cfg_int("d3d11", "mlr_keep", 1);
 			R.mlr_gbuffer = cfg_int("d3d11", "mlr_gbuffer", 0);
 			R.mlr_hide = cfg_int("d3d11", "mlr_hide", 0);
@@ -3268,6 +3281,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "scenelights")) g_scene_lights_on = v != 0;	/* every light of the scene (0: only those on shapes drawn, as before) */
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
+	else if (!strcmp(name, "shcache")) g_r11_shc = (int)v;	/* (2: each checked against the CPU's way, research) */	/* the shadow casters kept on the card (1) or turned by the CPU each frame (0) */
 	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 4) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's; 4: the game's, ours not drawn at all */	/* every view's shapes cast, as before 5 December */
 	else { say("r11: no setting %s", name); return; }
 	say("r11: %s = %g", name, v);
@@ -3418,6 +3432,255 @@ static int r11_main_view_shape(const float *M, const float *cc, const float *c)
 	return cc && mlr_readable(cc, 0x74) && fabsf(cc[20] - c[3]) <= 0.5f && fabsf(cc[24] - c[7]) <= 0.5f && fabsf(cc[28] - c[11]) <= 0.5f;
 }
 
+/* MLR's shadow casters kept on the card ([d3d11] shadow_cache, on unless 0; r11 shcache 0/1 live). A shape's
+ * triangles go once, in its own space, into a pool of vertices (each with its slot); each frame only its matrix
+ * into the map - the near map's and the far map's rows times the view times its shapeToWorld - is written, and
+ * the GPU turns them. A shape is known again by its primitives (their vertex and index arrays, counts, a few
+ * vertices, cut-outs): anything else is a new one. A shape within a few metres of the eye (the cockpit, the
+ * pod's own 'Mech, whose parts near the eye are left out by vertex) goes the old way, on the CPU, as does any
+ * that will not fit; the pool and table start again when full. On the pods' i5-4590 the walk turning every
+ * triangle each frame was 0.5 ms, 1.3 with the far map (BigCity, 24 December 2026). */
+#define SHC_SLOTS 8192
+#define SHC_VERTS (1u << 21)
+static struct shc_ent { void *shape; DWORD key; UINT first, count; DWORD frame; BYTE nearm, farm; } g_shc[SHC_SLOTS];
+static struct { int i; UINT first; } g_shc_ord[SHC_SLOTS];	/* the entries in the pool's order (an entry made again: its old place left) */
+static int g_shc_nord, g_shc_used;
+static UINT g_shc_top;					/* the pool's first free vertex */
+static unsigned g_shc_built, g_shc_tris[2], g_shc_cpu;	/* (for the log: shapes put in, triangles drawn near / far from it, shapes the CPU's) */
+
+static int r11_shc_make(void)
+{
+	D3D11_BUFFER_DESC bd;
+	D3D11_SHADER_RESOURCE_VIEW_DESC sv;
+	D3D11_SUBRESOURCE_DATA sd;
+	ID3DBlob *b;
+	static int failed;
+	UINT k[2][4] = { { 0, 0, 0, 0 }, { 3, 0, 0, 0 } };
+	int i;
+	if (R.vs_shc) return 1;
+	if (failed || !R.il_dbg) return 0;
+	failed = 1;
+	memset(&bd, 0, sizeof bd);
+	bd.ByteWidth = SHC_VERTS * 16; bd.Usage = D3D11_USAGE_DEFAULT; bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+	if (FAILED(ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.shc_vb))) return 0;
+	bd.ByteWidth = SHC_SLOTS * 6 * 16; bd.Usage = D3D11_USAGE_DYNAMIC; bd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+	if (FAILED(ID3D11Device_CreateBuffer(R.dev, &bd, NULL, &R.shc_mb))) return 0;
+	memset(&sv, 0, sizeof sv);
+	sv.Format = DXGI_FORMAT_R32G32B32A32_FLOAT; sv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+	sv.Buffer.FirstElement = 0; sv.Buffer.NumElements = SHC_SLOTS * 6;
+	if (FAILED(ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.shc_mb, &sv, &R.shc_srv))) return 0;
+	memset(&bd, 0, sizeof bd);
+	bd.ByteWidth = 16; bd.Usage = D3D11_USAGE_IMMUTABLE; bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+	for (i = 0; i < 2; i++) {
+		memset(&sd, 0, sizeof sd);
+		sd.pSysMem = k[i];
+		if (FAILED(ID3D11Device_CreateBuffer(R.dev, &bd, &sd, &R.shc_cb[i]))) return 0;
+	}
+	if (!(b = r11_compile("vs_shc", "vs_5_0"))) return 0;
+	if (FAILED(ID3D11Device_CreateVertexShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, &R.vs_shc))) R.vs_shc = NULL;
+	ID3D10Blob_Release(b);
+	if (!R.vs_shc) return 0;
+	failed = 0;
+	say("d3d11: shadow casters kept on the card (%u vertices, %d shapes)", SHC_VERTS, SHC_SLOTS);
+	return 1;
+}
+
+static void r11_shc_reset(void)
+{
+	memset(g_shc, 0, sizeof g_shc);
+	g_shc_nord = g_shc_used = 0;
+	g_shc_top = 0;
+}
+
+/* Whether a primitive casts: not a cut-out (leaves: the map has no alpha test, a whole card shadowed its own
+ * fronds) unless cut_shadows, not flat water (a pond's sheet lay as a great dark square) unless watercasts. */
+static int r11_prim_casts(void *prim, const float *M, const float *pv, int nv)
+{
+	if (!R.cut_shadows) {
+		LPDIRECTDRAWSURFACE7 ps = mlr_prim_surface(prim);
+		struct r11_tex *tx = ps ? r11_texture(ps) : NULL;
+		if (tx && tx->cut) return 0;
+	}
+	if (!g_r11_watercasts && *(const DWORD *)prim == MLR_WATER_VT) {
+		float y0 = 0, y1 = 0;
+		int e;
+		for (e = 0; e < nv; e++) {
+			const float *P = pv + e * 3;
+			float y = M[4] * P[0] + M[5] * P[1] + M[6] * P[2];
+			if (!e || y < y0) y0 = y;
+			if (!e || y > y1) y1 = y;
+		}
+		if (y1 - y0 < 0.3f) { R.sh_water++; return 0; }
+	}
+	return 1;
+}
+
+/* A shape as it is now, for knowing it again: its primitives' arrays and counts, three vertices each, which cast. */
+static DWORD r11_shc_key(void *shape, const float *M)
+{
+	void **prims;
+	int np = mlr_shape_prims(shape, &prims), k;
+	DWORD h = 2166136261u ^ (DWORD)np;
+	if (np <= 0) return 0;
+	for (k = 0; k < np; k++) {
+		const float *pv;
+		const BYTE *ix;
+		int nv, ni;
+		DWORD w[8];
+		int j;
+		if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni)) { h = (h ^ 0xFFFFu) * 16777619u; continue; }
+		w[0] = (DWORD)(uintptr_t)prims[k]; w[1] = (DWORD)(uintptr_t)pv; w[2] = (DWORD)nv; w[3] = (DWORD)(uintptr_t)ix; w[4] = (DWORD)ni;
+		w[5] = ((const DWORD *)pv)[0] ^ ((const DWORD *)pv)[(nv / 2) * 3 + 1] ^ ((const DWORD *)pv)[(nv - 1) * 3 + 2];
+		w[6] = ni >= 3 ? (DWORD)ix[0] | (DWORD)ix[ni / 2] << 8 | (DWORD)ix[ni - 1] << 16 : 0;
+		w[7] = (DWORD)r11_prim_casts(prims[k], M, pv, nv);
+		for (j = 0; j < 8; j++) h = (h ^ w[j]) * 16777619u;
+	}
+	return h ? h : 1;
+}
+
+/* The shape's entry, made (its triangles into the pool) if need be: -1 if it cannot be kept. */
+static int r11_shc_get(void *shape, const float *M)
+{
+	unsigned i = (unsigned)(((uintptr_t)shape >> 4) * 2654435761u) >> 19, h;
+	DWORD key;
+	struct shc_ent *e = NULL;
+	void **prims;
+	int np, k, t, j;
+	UINT n = 0;
+	static float buf[65536 * 4];
+	for (h = 0; h < 32; h++, i = (i + 1) & (SHC_SLOTS - 1))	/* known: looked at again every 8th frame (its slot's turn), else
+								 * taken as it was - the looking was most of the walk's time */
+		if (g_shc[i].shape == shape) { if ((R.frame + i) & 7) return (int)i; break; }
+	i = (unsigned)(((uintptr_t)shape >> 4) * 2654435761u) >> 19;
+	if (!(key = r11_shc_key(shape, M))) return -1;
+	for (h = 0; h < 32; h++, i = (i + 1) & (SHC_SLOTS - 1)) {
+		if (g_shc[i].shape == shape) { if (g_shc[i].key == key) return (int)i; e = &g_shc[i]; break; }	/* (changed: again, at the pool's end) */
+		if (!g_shc[i].shape) { e = &g_shc[i]; break; }
+	}
+	if (!e || g_shc_used >= SHC_SLOTS * 3 / 4 || g_shc_nord >= SHC_SLOTS) return -1;	/* (full: the CPU's till the pool starts again) */
+	np = mlr_shape_prims(shape, &prims);
+	for (k = 0; k < np; k++) {			/* its casting triangles, each vertex in the shape's space with the slot */
+		const float *pv;
+		const BYTE *ix;
+		int nv, ni;
+		if (!mlr_prim(prims[k], &pv, &nv, &ix, &ni) || ni < 3 || !r11_prim_casts(prims[k], M, pv, nv)) continue;
+		for (t = 0; t + 2 < ni; t += 3) {
+			if (ix[t] >= nv || ix[t + 1] >= nv || ix[t + 2] >= nv) continue;
+			if (n + 3 > 65536) return -1;	/* (too big for one go: the CPU's) */
+			for (j = 0; j < 3; j++) {
+				const float *P = pv + ix[t + j] * 3;
+				float *q = buf + (n + j) * 4;
+				q[0] = P[0]; q[1] = P[1]; q[2] = P[2]; q[3] = (float)(e - g_shc);
+			}
+			n += 3;
+		}
+	}
+	if (g_shc_top + n > SHC_VERTS) return -1;
+	if (n) {
+		D3D11_BOX box = { g_shc_top * 16, 0, 0, (g_shc_top + n) * 16, 1, 1 };
+		ID3D11DeviceContext_UpdateSubresource(R.ctx, (ID3D11Resource *)R.shc_vb, 0, &box, buf, 0, 0);
+	}
+	if (!e->shape) g_shc_used++;
+	e->shape = shape; e->key = key; e->first = g_shc_top; e->count = n; e->frame = 0;
+	g_shc_top += n;
+	if (g_shc_nord < SHC_SLOTS) { g_shc_ord[g_shc_nord].i = (int)(e - g_shc); g_shc_ord[g_shc_nord++].first = e->first; }
+	g_shc_built++;
+	return (int)(e - g_shc);
+}
+
+/* Its matrix into a map: rows (view space -> the map) times the view (c) times M (shape -> world), 3x4. */
+static void r11_shc_mat(const float *M, const float *c, const float *r, float *o)
+{
+	float RV[3][3], t[3] = { M[3] - c[3], M[7] - c[7], M[11] - c[11] };
+	int i, j;
+	for (i = 0; i < 3; i++)
+		for (j = 0; j < 3; j++) RV[i][j] = r[i * 4] * c[j * 4] + r[i * 4 + 1] * c[j * 4 + 1] + r[i * 4 + 2] * c[j * 4 + 2];
+	for (i = 0; i < 3; i++) {
+		for (j = 0; j < 3; j++) o[i * 4 + j] = RV[i][0] * M[j] + RV[i][1] * M[4 + j] + RV[i][2] * M[8 + j];
+		o[i * 4 + 3] = RV[i][0] * t[0] + RV[i][1] * t[1] + RV[i][2] * t[2] + r[i * 4 + 3];
+	}
+}
+
+/* A shape drawn from the pool this frame (its matrices written into m, the mapped slots): 0 if it goes the CPU's way. */
+static int r11_shc_use(void *shape, const float *M, const float *c, const float *rows, const float *frows, float *m, int keep)
+{
+	float w[3], r;
+	int i;
+	struct shc_ent *e;
+	if (!m) return 0;
+	{	/* near the eye, or no bounds: the CPU's, with its per-vertex test */
+		float eye[3] = { c[3], c[7], c[11] };
+		r = r11_shape_sphere(shape, M, w);
+		if (r <= 0 || r11_sphere_gap(w, r, eye) <= 8.0f) return 0;
+	}
+	if (keep && g_r11_shc == 3) return 0;		/* (research: the kept ones the CPU's) */
+	if (keep) {					/* kept (out of view lately): as it was last seen */
+		unsigned h, j = (unsigned)(((uintptr_t)shape >> 4) * 2654435761u) >> 19;
+		for (h = 0, i = -1; h < 32; h++, j = (j + 1) & (SHC_SLOTS - 1)) if (g_shc[j].shape == shape) { i = (int)j; break; }
+		if (i < 0) return 0;
+	} else if ((i = r11_shc_get(shape, M)) < 0) return 0;
+	e = &g_shc[i];
+	if (e->frame == R.frame + 1) return 0;		/* drawn again this frame (one shape, many places: BigCity's street lamps,
+							 * r11lamps.c): a slot has one matrix - the others the CPU's */
+	e->frame = R.frame + 1;
+	e->nearm = rows != NULL; e->farm = frows != NULL;
+	if (rows) r11_shc_mat(M, c, rows, m + i * 24);
+	if (frows) r11_shc_mat(M, c, frows, m + i * 24 + 12);
+	return 1;
+}
+
+/* Research (r11 shcache 2): a shape from the pool against what the CPU's way makes of it now - its triangles
+ * counted both ways, a difference logged (40 at most). */
+static void r11_shc_check(void *shape, const float *M, const float *c, int keep)
+{
+	static float scratch[65536 * 4];
+	static int told;
+	struct r11_sout o;
+	unsigned h, j = (unsigned)(((uintptr_t)shape >> 4) * 2654435761u) >> 19;
+	int i = -1;
+	float w[3], r, eye[3] = { c[3], c[7], c[11] };
+	void **pp;
+	int np = mlr_shape_prims(shape, &pp);
+	if (told >= 40) return;
+	for (h = 0; h < 32; h++, j = (j + 1) & (SHC_SLOTS - 1)) if (g_shc[j].shape == shape) { i = (int)j; break; }
+	if (i < 0) return;
+	o.rows = c; o.wrow = NULL; o.out = scratch; o.n = 0; o.max = 65536;	/* (any rows: only the count) */
+	{ float id[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 }; o.rows = id; r11_shape_outs(shape, M, c, &o, 1); }
+	if (o.n == g_shc[i].count) return;
+	r = r11_shape_sphere(shape, M, w);
+	told++;
+	say("mlr: shadow cache check: shape %p (vt %08lX)%s: the pool %u vertices, the CPU's %u; %d primitives; %.1f m from the eye (radius %.1f), key %08lX now %08lX",
+	    shape, (unsigned long)*(const DWORD *)shape, keep ? " kept" : "", g_shc[i].count, o.n, np, r11_sphere_gap(w, r, eye), r,
+	    (unsigned long)g_shc[i].key, (unsigned long)r11_shc_key(shape, M));
+}
+
+/* The pool's shapes drawn this frame into the map bound (to_far: the far map's matrices): runs of the pool's order. */
+static unsigned r11_shc_draw(int to_far)
+{
+	UINT stride = 16, off = 0, first = 0, count = 0;
+	unsigned tris = 0;
+	int k;
+	if (!R.vs_shc || !g_shc_nord) return 0;
+	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
+	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.shc_vb, &stride, &off);
+	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_shc, NULL, 0);
+	ID3D11DeviceContext_VSSetShaderResources(R.ctx, 11, 1, &R.shc_srv);
+	ID3D11DeviceContext_VSSetConstantBuffers(R.ctx, 7, 1, &R.shc_cb[to_far ? 1 : 0]);
+	ID3D11DeviceContext_PSSetShader(R.ctx, NULL, NULL, 0);
+	for (k = 0; k <= g_shc_nord; k++) {
+		const struct shc_ent *e = k < g_shc_nord ? &g_shc[g_shc_ord[k].i] : NULL;
+		int on = e && e->shape && e->count && e->first == g_shc_ord[k].first && e->frame == R.frame + 1 && (to_far ? e->farm : e->nearm);
+		if (on && count && e->first == first + count) { count += e->count; continue; }	/* (the run goes on) */
+		if (count) { ID3D11DeviceContext_Draw(R.ctx, count, first); tris += count / 3; count = 0; }
+		if (on) { first = e->first; count = e->count; }
+	}
+	{ ID3D11ShaderResourceView *nul = NULL; ID3D11DeviceContext_VSSetShaderResources(R.ctx, 11, 1, &nul); }
+	g_shc_tris[to_far ? 1 : 0] += tris;
+	return tris;
+}
+
 /* The frame's MLR meshes from the sun into the shadow map (drawn here), and with frows into the far
  * map's buffer too (R.fmap_n vertices; r11_far_draw): one walk of the shapes for both - a second walk
  * cost 1-4 ms. The far map leaves out what lies within half the near map's reach (it casts there). */
@@ -3428,13 +3691,21 @@ static int r11_mlr_shadow(const float *rows, const float *frows)
 	float *out, *out2 = NULL;
 	float reach = R.smap_range + 200.0f, freach = R.fmap_range + 200.0f, skip = R.smap_range * 0.5f;
 	UINT n = 0, n2 = 0, max = 600000, stride = 16, off = 0;
-	int i, j, kept = 0, skipped = 0;
+	int i, kept = 0, skipped = 0, cached = 0;
+	static void *set[4096];
+	float *sm = NULL;			/* the pool's matrices, mapped (shadow_cache) */
+	D3D11_MAPPED_SUBRESOURCE m3;
+	unsigned ctris = 0;
 	static DWORD told;
 
 	R.fmap_ready = 0;
 	if (!(c = r11_view())) return 0;
 	if (FAILED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
 	out = m.pData;
+	if (R.shc_on && g_r11_shc && r11_shc_make()) {
+		if (g_shc_used >= SHC_SLOTS * 3 / 4 || g_shc_top > SHC_VERTS - 65536 || g_shc_nord >= SHC_SLOTS - 64) r11_shc_reset();	/* (full: start again) */
+		if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.shc_mb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m3))) sm = m3.pData;
+	}
 	if (frows && SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.fmap_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m2))) out2 = m2.pData;
 	mlr_regions_forget();				/* (the frame's shapes, read again at its end: some may be gone) */
 	R.sh_water = 0;
@@ -3461,8 +3732,19 @@ static int r11_mlr_shadow(const float *rows, const float *frows)
 		float dd = (M[3] - c[3]) * (M[3] - c[3]) + (M[7] - c[7]) * (M[7] - c[7]) + (M[11] - c[11]) * (M[11] - c[11]);
 		int to_far = out2 && dd >= skip * skip;
 		if (out2 && !to_far) skipped++;
-		if (r11_main_view_shape(M, g_mlr_shapes[i].clipper, c))
-			n = r11_mlr_shadow_shape2(g_mlr_shapes[i].shape, M, c, rows, NULL, out, n, max, to_far ? frows : NULL, out2, to_far ? &n2 : NULL);
+		if (!r11_main_view_shape(M, g_mlr_shapes[i].clipper, c)) continue;
+		if (r11_shc_use(g_mlr_shapes[i].shape, M, c, rows, to_far ? frows : NULL, sm, 0)) { cached++; if (g_r11_shc == 2) r11_shc_check(g_mlr_shapes[i].shape, M, c, 0); continue; }
+		g_shc_cpu++;
+		n = r11_mlr_shadow_shape2(g_mlr_shapes[i].shape, M, c, rows, NULL, out, n, max, to_far ? frows : NULL, out2, to_far ? &n2 : NULL);
+	}
+	if (g_mlr_keep_on && g_mlr_nkeep) {		/* (the frame's shapes in a set: a kept one looked for among them was
+						 * a walk of all of them for each - ~400 x 400 a frame) */
+		memset(set, 0, sizeof set);
+		for (i = 0; i < g_mlr_nshapes; i++) {
+			unsigned h = (unsigned)(((uintptr_t)g_mlr_shapes[i].shape >> 4) * 2654435761u) >> 20;
+			while (set[h]) h = (h + 1) & 4095;
+			set[h] = g_mlr_shapes[i].shape;
+		}
 	}
 	for (i = 0; g_mlr_keep_on && i < g_mlr_nkeep && n + 3 <= max; i++) {	/* out of view lately: casters still */
 		const float *M = g_mlr_keep[i].m;
@@ -3470,24 +3752,41 @@ static int r11_mlr_shadow(const float *rows, const float *frows)
 		int nearm = dd <= reach * reach, to_far = out2 && dd >= skip * skip && dd <= freach * freach;
 		if (!nearm && !to_far) continue;
 		if (!r11_main_view_shape(M, g_mlr_keep[i].clipper, c)) continue;
-		for (j = 0; j < g_mlr_nshapes && g_mlr_shapes[j].shape != g_mlr_keep[i].shape; j++) ;
-		if (j < g_mlr_nshapes) continue;
+		{
+			unsigned h = (unsigned)(((uintptr_t)g_mlr_keep[i].shape >> 4) * 2654435761u) >> 20;
+			while (set[h] && set[h] != g_mlr_keep[i].shape) h = (h + 1) & 4095;
+			if (set[h]) continue;		/* (drawn this frame) */
+		}
 		mlr_fresh_begin();
 		if (mlr_keep_ok(g_mlr_keep[i].shape)) {
+			if (r11_shc_use(g_mlr_keep[i].shape, M, c, nearm ? rows : NULL, to_far ? frows : NULL, sm, 1)) {
+				kept++; cached++;
+				if (g_r11_shc == 2) r11_shc_check(g_mlr_keep[i].shape, M, c, 1);
+				g_mlr_fresh = 0;
+				continue;
+			}
 			n = r11_mlr_shadow_shape2(g_mlr_keep[i].shape, M, c, nearm ? rows : NULL, NULL, out, n, max, to_far ? frows : NULL, out2, to_far ? &n2 : NULL);
 			kept++;
 		}
 		g_mlr_fresh = 0;
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlr_vb, 0);
+	if (sm) ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.shc_mb, 0);
 	if (out2) { ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.fmap_vb, 0); R.fmap_n = n2; R.fmap_ready = 1; }
-	R.mlr_tris = n / 3;
+	R.fmap_shc = sm && cached;		/* (the far map draws the pool's too: r11_far_draw) */
+	if (sm && cached) ctris = r11_shc_draw(0);
+	R.mlr_tris = n / 3 + ctris;
 	if (GetTickCount() - told > 10000) {
 		told = GetTickCount();
 		say("mlr: the shadow map from %d shapes and %d kept ones (of %d), %u triangles; %d water pieces left out; the far map %u triangles (%d shapes near left out)",
-		    g_mlr_nshapes, kept, g_mlr_nkeep, n / 3, R.sh_water, n2 / 3, skipped);
+		    g_mlr_nshapes, kept, g_mlr_nkeep, n / 3 + ctris, R.sh_water, n2 / 3, skipped);
+		if (R.shc_on) {
+			say("mlr: shadow casters on the card: %d shapes, %u vertices kept; %u put in, %u drawn by the CPU in the last 10 s; this frame %d of them, %u triangles near",
+			    g_shc_used, g_shc_top, g_shc_built, g_shc_cpu, cached, ctris);
+			g_shc_built = g_shc_cpu = 0;
+		}
 	}
-	if (!n) return 0;
+	if (!n) return ctris > 0;
 	ID3D11DeviceContext_IASetInputLayout(R.ctx, R.il_dbg);
 	ID3D11DeviceContext_IASetVertexBuffers(R.ctx, 0, 1, &R.mlr_vb, &stride, &off);
 	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -3677,7 +3976,7 @@ static void r11_far_draw(float *cp, const float *rows)
 	ID3D11DeviceContext_PSSetShaderResources(R.ctx, 16, 1, &nul);
 	ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 0, NULL, R.fmap_dsv);
 	ID3D11DeviceContext_ClearDepthStencilView(R.ctx, R.fmap_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
-	if (R.fmap_n) {
+	if (R.fmap_n || R.fmap_shc) {
 		v.TopLeftX = 0; v.TopLeftY = 0; v.Width = v.Height = (float)R.fmap_size; v.MinDepth = 0; v.MaxDepth = 1;
 		ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
 		ID3D11DeviceContext_RSSetState(R.ctx, R.rs_shadow);
@@ -3688,7 +3987,8 @@ static void r11_far_draw(float *cp, const float *rows)
 		ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_dbg, NULL, 0);
 		ID3D11DeviceContext_PSSetShader(R.ctx, NULL, NULL, 0);
-		ID3D11DeviceContext_Draw(R.ctx, R.fmap_n, 0);
+		if (R.fmap_n) ID3D11DeviceContext_Draw(R.ctx, R.fmap_n, 0);
+		if (R.fmap_shc) r11_shc_draw(1);
 	}
 	R.t_far_us += qpc_us() - t0;
 	memcpy(cp + 64, rows, 12 * sizeof *rows);

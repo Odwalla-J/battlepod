@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Ultimate: shadow casters kept on the card.** `[d3d11] shadow_cache` (on):
+  with `mlr_shadows`, each MLR shape's casting triangles go once, in its own
+  space, into a pool on the card, and each frame only its matrix into the sun
+  maps is written; the GPU turns them. A shape is checked again every 8th frame
+  (its primitives' arrays, counts and a few vertices); one near the eye (the
+  cockpit, the pod's own 'Mech), or drawn twice in a frame (BigCity's street
+  lamps: one shape, many places), goes the CPU's way as before. On the pods'
+  R5 430 / i5-4590, BigCity in one match: the same shadows to the pixel, the
+  frame 0.6 ms shorter. The far sun map now costs about nothing (0.14 ms of the
+  frame), so it is not drawn less often. `r11 shcache 0/1` live.
+
 - **Ultimate: the GPU's time in the log.** `[d3d11] gpu_timing` (on): every
   10 s the shim's log has the GPU's time per frame for the scene (and of it the
   shim's world), the shadow map, the G-buffer, the occlusion and the composite,
