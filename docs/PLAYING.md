@@ -320,7 +320,10 @@ and the pods follow it. Along the bottom, every pod's state; along the top,
 **GAMES**, **PODS** and **SETTINGS**.
 
 **1. Choose the game.** One game runs across every pod. **CHANGE GAME** opens
-the five, each over its own 3D stage.
+the five, each over its own 3D stage. Choosing Firestorm or Ultimate starts the
+game on every pod in service, behind its splash, and the game's console with it
+- so choose the game first and then seat the pilots: the match is ready a few
+seconds after it is sent, the first one after power-on too.
 
 ![Choosing a game](screenshots/console-games.jpg)
 
@@ -351,7 +354,10 @@ and a pilot's own view while one runs.
 
 **PODS** is each pod's health and its tools: identify it (its screens light
 up), test its displays and inputs, its volume, details and log, settings, take
-it out of service, restart the program or the PC, shut it down. **SETTINGS**
+it out of service, restart the program or the PC, shut it down. A pod's
+settings include *Ultimate's graphics*: **Fast** (the default, for the pods' 1 GB
+cards), **Sun shadows**, **Sun shadows and ambient occlusion**, or **Full** for a
+strong card. **SETTINGS**
 holds the receipt printer, the pilots server's address and updates, which come
 on a USB stick and are pushed to the pods. Ctrl+Alt+Shift+F12 opens the
 service menu: restart the console, or exit to Windows.
