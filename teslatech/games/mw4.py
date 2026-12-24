@@ -538,16 +538,20 @@ def pod_start_for(edition, pod_settings, windowed, run=None):
 # pod's MW4 only. Measured on the pods' AMD R5 430 (1 GB) at 2560x1080, a 5-minute match on Alpine
 # (24 December 2026): the release's own settings (scale 2, 4x MSAA, ambient occlusion, shadow maps) 8-10
 # fps, the card's memory full; "fast" 65-67 fps throughout; "shadows" (a 1024 sun map from the frame's
-# draws, no G-buffer) 49. The costly parts were drawing at twice the size, and the G-buffer pass that
-# ambient occlusion or the shadow maps turn on; bloom and anisotropic filtering cost about nothing.
+# draws, no G-buffer) 49. The costly parts were drawing at twice the size, and what the G-buffer turned on:
+# the shim's own world (see below; the G-buffer pass itself is 1-2 ms of the card's); bloom and anisotropic
+# filtering cost about nothing.
 # With the occlusion and sun shadow at half size (ao_half; at 1920x1080 120 Hz, BigCity): "shadows" 47 ->
 # 61 fps, "shadows_ao" (and ambient occlusion) 53.
+# (mlr_replace=0: the game draws its own world, with its light maps. Without the G-buffer the shim's own world had
+# never started anyway - its texture search ran in the G-buffer's pass only - so these stay as they were measured.)
 GRAPHICS = {
-    "fast": ["scale=1", "msaa=1", "ssao=0", "sun_shadows=0", "mlr_shadows=0", "sun_far_range=0"],
+    "fast": ["scale=1", "msaa=1", "ssao=0", "sun_shadows=0", "mlr_shadows=0", "sun_far_range=0", "mlr_replace=0",
+             "mlr_gbuffer=0"],
     "shadows": ["scale=1", "msaa=1", "ssao=0", "sun_far_range=0", "sun_map_size=1024", "mlr_gbuffer=0",
-                "mlr_shadows=0", "ao_half=1"],
+                "mlr_shadows=0", "ao_half=1", "mlr_replace=0"],
     "shadows_ao": ["scale=1", "msaa=1", "ssao=1", "sun_far_range=0", "sun_map_size=1024", "mlr_gbuffer=0",
-                   "mlr_shadows=0", "ao_half=1", "ssao_taps=6"],     # (6 taps, not 12: 2-2.7 ms less, unpaced 49 -> 57 fps on BigCity)
+                   "mlr_shadows=0", "ao_half=1", "ssao_taps=6", "mlr_replace=0"],     # (6 taps, not 12: 2-2.7 ms less, unpaced 49 -> 57 fps on BigCity)
     "full": [],                     # the shim.ini's own [d3d11], as on a strong card
 }
 

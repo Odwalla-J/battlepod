@@ -25,6 +25,8 @@
 #define R11_IB_BYTES (2u << 20)
 #define R11_TEXES 4096
 static int g_r11_drawfast;			/* (defined with the scene pass, r11_mlr_draw) */
+static void r11_gt_start(void);			/* (the GPU's timing, with r11_present: the frame's drawing begins; our world's draws) */
+static void r11_gt_world(int end);
 #define R11_LEVELS 13
 
 struct r11_tex {
@@ -174,6 +176,8 @@ static struct {
 	ID3D11Texture2D *mlr_ds;
 	ID3D11DepthStencilView *mlr_dsv;
 	ID3D11SamplerState *smp_wrap, *smp_clamp;	/* (clamp: the ground patches' pictures) */
+	ID3D11SamplerState *smp_det[4];		/* the ground's detail ([d3d11] detail_aniso): trilinear, 2x, 4x anisotropic, as smp_wrap (8x) */
+	int det_smp;				/* ... which */
 	ID3D11DepthStencilState *ds_less;
 	int mlr_gbuffer;
 	int mlr_hide;			/* [d3d11] mlr_hide (research): MLR's own draws left out */
@@ -249,7 +253,7 @@ static struct {
 	float w_up[3], w_x[3], w_z[3], w_sun[3], w_col[3], w_fx, w_fy;
 	int wl_want, wl_ok, wl_next_ok;	/* the water's level near the camera (for grass): wanted; last frame's; this frame's */
 	float wl, wl_next;
-	double t_us[6], tw[5]; int t_frames, t_calls;	/* the world draw's parts (us, summed): texture scan, ground-normals pre-pass, main loop */	/* CPU time of our passes (us, summed): world, shadow map, G-buffer, grass map, grass, water copy */
+	double t_us[6], tw[5], t_present; int t_frames, t_calls;	/* the world draw's parts (us, summed): texture scan, ground-normals pre-pass, main loop */	/* CPU time of our passes (us, summed): world, shadow map, G-buffer, grass map, grass, water copy */
 	int dump_req, dump_now, dump_x, dump_y, dump_n;	/* the control port's "dump X Y": every draw of the next frame, and which cover (X, Y) */
 	FILE *dump_f;
 	int w_stage; float w_lastup;	/* the frame dump: how far a draw got in r11_is_water (2 camera, 3 HUD, 4 degenerate, 5 not flat, 6 water) */
@@ -798,7 +802,7 @@ static const char R11_HLSL[] =
 /* The ground ([d3d11] ground_detail, ground_light): its map's colour times the grain of the two materials
  * (d3d11\detail) whose colour is nearest, at two sizes, fading with distance; lit so that level ground is its
  * map's colour (the game's own ground is unlit), slopes lighter or darker by the sun. */
-"Texture2DArray DT : register(t9);\n"
+"Texture2DArray DT : register(t9); SamplerState MSD : register(s5);\n"	/* (its own sampler: detail_aniso) */
 "cbuffer DC : register(b5) { float4 dc_par; float4 dc_up; float4 dc_run; float4 dc_ref[8]; float4 dc_tint; };\n"
 	/* strength, fade (m), materials, light level ground to 1; view-space up; metres per u, per v, tile sizes; colours */
 "float3 dc_feat(float3 c) { return float3(c.rg / (dot(c, 1) + 0.05) * 6, dot(c, float3(0.3, 0.59, 0.11)) * 1.5); }\n"
@@ -843,8 +847,8 @@ static const char R11_HLSL[] =
 "    }\n"
 "    float a = 1 / (1 + exp((s1 - s0) * 6));\n"	/* the nearer's share: a half when both are as near */
 "    float2 m = i.t * dc_run.xy;\n"			/* metres */
-"    float3 d0 = DT.Sample(MS, float3(m / dc_run.z, b0)).rgb + DT.Sample(MS, float3(m / dc_run.w, b0)).rgb;\n"
-"    float3 d1 = DT.Sample(MS, float3(m / dc_run.z, b1)).rgb + DT.Sample(MS, float3(m / dc_run.w, b1)).rgb;\n"
+"    float3 d0 = DT.Sample(MSD, float3(m / dc_run.z, b0)).rgb + DT.Sample(MSD, float3(m / dc_run.w, b0)).rgb, d1 = d0;\n"
+"    [branch] if (a < 0.98) d1 = DT.Sample(MSD, float3(m / dc_run.z, b1)).rgb + DT.Sample(MSD, float3(m / dc_run.w, b1)).rgb;\n"	/* (the second material only where it shows) */
 "    float3 d = max(lerp(d1, d0, a) * (255.0 / 256.0), 0.05);\n"	/* stored halved: the two sizes' sum is their mean */
 "    base *= exp2(clamp(log2(d), -2, 2) * fade);\n"			/* stronger than 1 without going below 0 */
 "  }\n"
@@ -1425,6 +1429,19 @@ static int r11_init(void)
 		if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateSamplerState(R.dev, &sw, &R.smp_wrap);
 		sw.AddressU = sw.AddressV = sw.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
 		if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateSamplerState(R.dev, &sw, &R.smp_clamp);
+		if (SUCCEEDED(h4)) {	/* The ground's detail: a fine grain, faded with distance - its four samples a pixel through the 8x
+					 * anisotropic sampler were ~1.7 ms of the R5 430's GPU at 1920x1080 against 2x (24 December 2026) */
+			int k, a = cfg_int("d3d11", "detail_aniso", 8);
+			sw.AddressU = sw.AddressV = sw.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+			for (k = 0; k < 3; k++) {
+				sw.Filter = k ? D3D11_FILTER_ANISOTROPIC : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+				sw.MaxAnisotropy = k ? 2 * k : 1;
+				if (FAILED(ID3D11Device_CreateSamplerState(R.dev, &sw, &R.smp_det[k]))) R.smp_det[k] = NULL;
+			}
+			R.smp_det[3] = R.smp_wrap;
+			R.det_smp = a <= 0 ? 0 : a <= 2 ? 1 : a <= 4 ? 2 : 3;
+			if (!R.smp_det[R.det_smp]) R.det_smp = 3;
+		}
 		memset(&dd, 0, sizeof dd);
 		dd.DepthEnable = TRUE; dd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL; dd.DepthFunc = D3D11_COMPARISON_LESS;
 		if (SUCCEEDED(h4)) h4 = ID3D11Device_CreateDepthStencilState(R.dev, &dd, &R.ds_less);
@@ -2241,6 +2258,7 @@ static void r11_clear(void *dev7, DWORD n, LPD3DRECT rects, DWORD flags, D3DCOLO
 				   n && rects ? rects[0].x1 : -1, n && rects ? rects[0].y1 : -1, n && rects ? rects[0].x2 : -1, n && rects ? rects[0].y2 : -1, (unsigned long)color);
 	}
 	if (!r11_mine(dev7)) return;
+	r11_gt_start();
 	c[0] = ((color >> 16) & 255) / 255.0f;
 	c[1] = ((color >> 8) & 255) / 255.0f;
 	c[2] = (color & 255) / 255.0f;
@@ -3229,6 +3247,8 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "pntshadows")) R.pnt_on = (int)v;
 	else if (!strcmp(name, "pntallfaces")) R.pnt_allfaces = (int)v;
 	else if (!strcmp(name, "drawfast")) g_r11_drawfast = v != 0;	/* research: the scene pass's normals the old way (0) */
+	else if (!strcmp(name, "gbuffer") && R.gb_rtv) R.mlr_gbuffer = v != 0;	/* research: the G-buffer off (0: normals from the distances) */
+	else if (!strcmp(name, "detailaniso")) { int k = v <= 0 ? 0 : v <= 2 ? 1 : v <= 4 ? 2 : 3; if (R.smp_det[k]) R.det_smp = k; }	/* detail_aniso: 0, 2, 4, 8 */
 	else if (!strcmp(name, "vmcache")) {	/* research: the memory checks' regions kept across frames (1) or not (0) */
 		g_vm_hooked = v != 0 && g_vm_installed;
 		g_vm_seen = g_vm_gen; g_vm_r = g_vm_w; g_mlr_nok = g_mlr_last = g_mlr_next = 0;
@@ -3248,7 +3268,7 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "scenelights")) g_scene_lights_on = v != 0;	/* every light of the scene (0: only those on shapes drawn, as before) */
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
-	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 3) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's */	/* every view's shapes cast, as before 5 December */
+	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 4) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's; 4: the game's, ours not drawn at all */	/* every view's shapes cast, as before 5 December */
 	else { say("r11: no setting %s", name); return; }
 	say("r11: %s = %g", name, v);
 }
@@ -4777,6 +4797,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		if (R.ps_mlr_ground) {
 			ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 5, 1, &R.cbd);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 9, 1, &R.det_srv);
+			ID3D11DeviceContext_PSSetSamplers(R.ctx, 5, 1, &R.smp_det[R.det_smp]);
 		}
 		for (i = 0; i < nrun; i++) {
 			ID3D11PixelShader *ps = run[i].water && R.ps_mlr_water ? R.ps_mlr_water : run[i].ground && R.ps_mlr_ground ? R.ps_mlr_ground : R.ps_mlr_in;
@@ -4803,8 +4824,10 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 			}
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &run[i].srv);
 			if (R.lit_win) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 18, 1, &run[i].wsrv);
+			if (!i) r11_gt_world(0);
 			ID3D11DeviceContext_Draw(R.ctx, run[i].n, run[i].first);
 		}
+		r11_gt_world(1);
 		if (R.mlrf_vb && R.frun_ok) {			/* kept for the G-buffer */
 			if (R.mlrf_n + (int)n <= 300000 && R.nfrun + nrun <= 8192) {
 				D3D11_BOX box = { 0, 0, 0, n * 36, 1, 1 };
@@ -4988,6 +5011,90 @@ static void r11_glow(ID3D11ShaderResourceView *depth)
 	ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.blit_sampler);
 }
 
+/* The GPU's time for the frame's parts ([d3d11] gpu_timing, on unless 0): timestamp queries, read back a few frames
+ * late (never waited for); the log's "GPU per frame" every 10 s with the CPU's. Marks: 0 the frame's first Clear, 1
+ * the scene done (the post begins), 2 the sun's shadow map, 3 the G-buffer, 4 the occlusion, 5 the composite and the
+ * rest of the post (before Present); 6, 7 about our world's draws in the scene (the frame's first batch). The scene's
+ * time includes the GPU waiting for the game's draws: with the CPU in Present (blocked: the GPU behind) it tells
+ * which of the two holds the frame back. */
+#define R11_GT_N 8
+#define R11_GT_RING 4
+static struct {
+	ID3D11Device *dev;
+	ID3D11Query *dis[R11_GT_RING], *ts[R11_GT_RING][R11_GT_N];
+	int on, cur, open[R11_GT_RING], started, world;	/* (open: 2, our world's marks made too) */
+	double sum[R11_GT_N], world_sum;
+	int n, world_n;
+} GT;
+
+static void r11_gt_collect(int r)
+{
+	D3D11_QUERY_DATA_TIMESTAMP_DISJOINT dj;
+	UINT64 t[R11_GT_N];
+	int k, was = GT.open[r];
+	GT.open[r] = 0;
+	if (ID3D11DeviceContext_GetData(R.ctx, (ID3D11Asynchronous *)GT.dis[r], &dj, sizeof dj, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK || dj.Disjoint || !dj.Frequency) return;
+	for (k = 0; k < (was == 2 ? 8 : 6); k++)
+		if (ID3D11DeviceContext_GetData(R.ctx, (ID3D11Asynchronous *)GT.ts[r][k], &t[k], sizeof t[k], D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK) return;
+	for (k = 1; k < 6; k++) GT.sum[k] += t[k] > t[k - 1] ? (double)(t[k] - t[k - 1]) * 1000.0 / (double)dj.Frequency : 0;
+	GT.n++;
+	if (was == 2 && t[7] >= t[6]) { GT.world_sum += (double)(t[7] - t[6]) * 1000.0 / (double)dj.Frequency; GT.world_n++; }
+}
+
+static void r11_gt_mark(int k)
+{
+	if (GT.on && GT.open[GT.cur]) ID3D11DeviceContext_End(R.ctx, (ID3D11Asynchronous *)GT.ts[GT.cur][k]);
+}
+
+static void r11_gt_begin(void)		/* a frame starts (after Present) */
+{
+	if (GT.dev != R.dev) {			/* (made for this device) */
+		D3D11_QUERY_DESC qd;
+		int r, k;
+		for (r = 0; r < R11_GT_RING; r++) {
+			if (GT.dis[r]) ID3D11Query_Release(GT.dis[r]);
+			for (k = 0; k < R11_GT_N; k++) if (GT.ts[r][k]) ID3D11Query_Release(GT.ts[r][k]);
+		}
+		memset(&GT, 0, sizeof GT);
+		GT.dev = R.dev;
+		GT.on = R.dev && cfg_int("d3d11", "gpu_timing", 1);
+		for (r = 0; GT.on && r < R11_GT_RING; r++) {
+			qd.MiscFlags = 0;
+			qd.Query = D3D11_QUERY_TIMESTAMP_DISJOINT;
+			if (FAILED(ID3D11Device_CreateQuery(R.dev, &qd, &GT.dis[r]))) GT.on = 0;
+			qd.Query = D3D11_QUERY_TIMESTAMP;
+			for (k = 0; GT.on && k < R11_GT_N; k++) if (FAILED(ID3D11Device_CreateQuery(R.dev, &qd, &GT.ts[r][k]))) GT.on = 0;
+		}
+	}
+	if (!GT.on) return;
+	GT.cur = (GT.cur + 1) % R11_GT_RING;
+	if (GT.open[GT.cur]) r11_gt_collect(GT.cur);	/* (this slot's frame, four back) */
+	ID3D11DeviceContext_Begin(R.ctx, (ID3D11Asynchronous *)GT.dis[GT.cur]);
+	GT.open[GT.cur] = 1;
+	GT.started = GT.world = 0;
+}
+
+static void r11_gt_start(void)		/* the frame's drawing begins (its first Clear) */
+{
+	if (GT.on && GT.open[GT.cur] && !GT.started) { GT.started = 1; r11_gt_mark(0); }
+}
+
+static void r11_gt_world(int end)	/* our world's draws in the scene pass: begin (0), end (1) - the frame's first batch */
+{
+	if (!GT.on || !GT.open[GT.cur] || GT.open[GT.cur] == 2) return;
+	if (!end) { GT.world = 1; r11_gt_mark(6); }
+	else if (GT.world) { GT.world = 0; r11_gt_mark(7); GT.open[GT.cur] = 2; }
+}
+
+static void r11_gt_end(void)		/* before Present */
+{
+	if (!GT.on || !GT.open[GT.cur]) return;
+	r11_gt_start();				/* (a frame without a Clear: from here) */
+	if (GT.world) { GT.world = 0; r11_gt_mark(7); GT.open[GT.cur] = 2; }
+	r11_gt_mark(5);
+	ID3D11DeviceContext_End(R.ctx, (ID3D11Asynchronous *)GT.dis[GT.cur]);
+}
+
 /* The frame is done: our picture into the window. 1 if presented. */
 static int r11_present(struct dev *d)
 {
@@ -5002,6 +5109,7 @@ static int r11_present(struct dev *d)
 		ID3D11DeviceContext_ResolveSubresource(R.ctx, (ID3D11Resource *)R.resolved, 0, (ID3D11Resource *)R.rt, 0, DXGI_FORMAT_B8G8R8A8_UNORM);
 	else
 		ID3D11DeviceContext_CopyResource(R.ctx, (ID3D11Resource *)R.resolved, (ID3D11Resource *)R.rt);
+	r11_gt_mark(1);
 	hr = IDXGISwapChain1_GetBuffer(R.sc, 0, &IID_ID3D11Texture2D, (void **)&bb);
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)bb, NULL, &bbv);
 	if (FAILED(hr)) { if (bb) ID3D11Texture2D_Release(bb); r11_fail("the swap chain's buffer", hr); return 0; }
@@ -5046,6 +5154,7 @@ static int r11_present(struct dev *d)
 		} else if (R.mlr_replace && r11_sun_view(cp + 16))
 			cp[19] = 0;	/* no sun shadows, but the sun's direction still lights what we draw: without it the
 					 * ground went pinkish (lit by the ambient alone, 5 December) */
+		r11_gt_mark(2);
 		R.lk_post = 0;
 		R.sun_mapped = cp[19] > 0 && cp[22] > 0.5f;
 		R.fmap_on = cp[76] > 0.5f;
@@ -5060,7 +5169,7 @@ static int r11_present(struct dev *d)
 		cp[62] = R.glow;	/* weapon glow (lk_r3.z) */
 		cp[63] = (float)R.ao_taps;	/* the occlusion's samples (lk_r3.w) */
 		if (R.beams > 0 && R.mlr_replace && R.mlr_lights) cp[61] = R.beams * 0.000005f;	/* beams: per metre (100 = 0.05%: 1% made a 200 m beam a glare) */
-		if (R.mlr_gbuffer && (R.ssao || sun)) {
+		if (R.mlr_gbuffer && R.mlr_replace != 4 && (R.ssao || sun)) {
 			{ uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 1); R.t_us[2] += qpc_us() - t0; }
 			ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 			cp[36] = 1.0f;
@@ -5083,6 +5192,7 @@ static int r11_present(struct dev *d)
 			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 4, 1, nul);
 		}
+		r11_gt_mark(3);
 		v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.w; v.Height = (float)R.h; v.MinDepth = 0; v.MaxDepth = 1;
 		ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
 		if (R.ssao || sun) {
@@ -5104,6 +5214,7 @@ static int r11_present(struct dev *d)
 			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
 			if (R.ao_half) ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
 		}
+		r11_gt_mark(4);
 		if (R.bloom > 0) {			/* bright part, blurred across, then down */
 			D3D11_VIEWPORT q = v;
 			q.Width = (float)(R.w / 4); q.Height = (float)(R.h / 4);
@@ -5166,7 +5277,7 @@ static int r11_present(struct dev *d)
 	if (R.ibpos > R11_IB_BYTES / 2) R.ibpos = R11_IB_BYTES;
 	R.fresh = 1;			/* a start from the top here is not a wrap within a frame */
 	ID3D11RenderTargetView_Release(bbv);
-	if (R.mlr_draw && ((!R.mlr_gbuffer && !R.mlr_replace) || R.mlr_replace >= 2)) r11_mlr_draw(bbv, 0);
+	if (R.mlr_draw && ((!R.mlr_gbuffer && !R.mlr_replace) || R.mlr_replace == 2 || R.mlr_replace == 3)) r11_mlr_draw(bbv, 0);
 	if (R.mlr_debug) { mlr_dump_once(); mlr_dump_detail(); r11_mlr_debug(bbv); }
 	if (g_mlr_nflight > 2) {		/* research: the frame's other lights (not ambient, sun) */
 		static DWORD told;
@@ -5190,6 +5301,10 @@ static int r11_present(struct dev *d)
 		}
 	}
 	if (GR.ready) { uint32_t t0 = qpc_us(); r11_grass_map(); R.t_us[3] += qpc_us() - t0; }
+	/* MLR's textures looked for until their pool is found: the scene pass waits for it, and only the G-buffer's pass
+	 * had looked - without the G-buffer (or with neither occlusion nor sun shadows) the game drew its own world all
+	 * along, and with game_lightmaps off for ours, without its light maps (24 December 2026) */
+	if (R.mlr_replace == 1 && !g_mlr_pool && g_mlr_tscan) mlr_tex_scan();
 	mlr_frame_done();
 	mlr_tex_sweep();
 	if (g_mlr_nlight) {			/* research: MLR's lights - vtable, intensity, colour */
@@ -5252,6 +5367,12 @@ static int r11_present(struct dev *d)
 			say("d3d11: our CPU per frame: world %.2f ms, shadow map %.2f (far %.2f), G-buffer %.2f, grass map %.2f, grass %.2f",
 			    R.t_us[0] / R.t_frames / 1000, R.t_us[1] / R.t_frames / 1000, R.t_far_us / R.t_frames / 1000, R.t_us[2] / R.t_frames / 1000,
 			    R.t_us[3] / R.t_frames / 1000, R.t_us[4] / R.t_frames / 1000);
+			if (GT.n)
+				say("d3d11: GPU per frame: scene %.2f ms, shadow map %.2f, G-buffer %.2f, occlusion %.2f, composite %.2f (%d frames timed); "
+				    "our world's draws %.2f; the CPU in Present %.2f ms",
+				    GT.sum[1] / GT.n, GT.sum[2] / GT.n, GT.sum[3] / GT.n, GT.sum[4] / GT.n, GT.sum[5] / GT.n, GT.n,
+				    GT.world_n ? GT.world_sum / GT.world_n : 0.0, R.t_present / R.t_frames / 1000);
+			memset(GT.sum, 0, sizeof GT.sum); GT.n = 0; GT.world_sum = 0; GT.world_n = 0;
 			if (R.t_shn[0] && R.t_shn[1])
 				say("d3d11: the shadow map's meshes per frame (this run): %.2f ms without the far map (%d frames), %.2f with it (%d)",
 				    R.t_sh[0] / R.t_shn[0] / 1000, R.t_shn[0], R.t_sh[1] / R.t_shn[1] / 1000, R.t_shn[1]);
@@ -5260,7 +5381,7 @@ static int r11_present(struct dev *d)
 				    R.t_spln[1] ? R.t_spl[1] / R.t_spln[1] / 1000 : 0, R.t_spln[1], R.t_spln[2] ? R.t_spl[2] / R.t_spln[2] / 1000 : 0, R.t_spln[2],
 				    R.t_spln[3] ? R.t_spl[3] / R.t_spln[3] / 1000 : 0, R.t_spln[3], R.t_spln[4] ? R.t_spl[4] / R.t_spln[4] / 1000 : 0, R.t_spln[4]);
 			if (R.t_pntn) say("d3d11: the point lights' shadow pass per frame with any (this run): %.2f ms (%d frames)", R.t_pnt / R.t_pntn / 1000, R.t_pntn);
-			memset(R.t_us, 0, sizeof R.t_us); R.t_far_us = 0; R.t_frames = 0;
+			memset(R.t_us, 0, sizeof R.t_us); R.t_far_us = 0; R.t_frames = 0; R.t_present = 0;
 		}
 		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = R.mlr_kept = 0;
 		if (R.dump_now) {		/* the frame dump ends */
@@ -5336,8 +5457,10 @@ static int r11_present(struct dev *d)
 		r11_save(bb, d, "post");
 	}
 	ID3D11Texture2D_Release(bb);
-	hr = IDXGISwapChain1_Present(R.sc, 0, 0);
+	r11_gt_end();
+	{ uint32_t t0 = qpc_us(); hr = IDXGISwapChain1_Present(R.sc, 0, 0); R.t_present += qpc_us() - t0; }
 	if (FAILED(hr)) { r11_fail("Present", hr); return 0; }
+	r11_gt_begin();
 	if (++R.frame == 1) say("d3d11: first frame presented");
 	if (R.frame == 120 && cfg_int("d3d11", "cam_dump", 0)) {	/* research: MLR's lights, found by their vtables */
 		static const DWORD vts[] = { 0x6F8994, 0x6F6AA8, 0x6F8B7C, 0x6F8A90 };

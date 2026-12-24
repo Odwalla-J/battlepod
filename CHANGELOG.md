@@ -8,6 +8,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Ultimate: the GPU's time in the log.** `[d3d11] gpu_timing` (on): every
+  10 s the shim's log has the GPU's time per frame for the scene (and of it the
+  shim's world), the shadow map, the G-buffer, the occlusion and the composite,
+  and how long the CPU waited in Present - which of the two holds a frame back.
+  The control port has `r11 replace 4` (the game's own world, ours not drawn),
+  `r11 gbuffer 0/1` and `r11 detailaniso N` to compare in one match.
+
+- **Ultimate: the ground's detail through its own sampler.** `[d3d11]
+  detail_aniso` (0 trilinear, 2, 4, 8 as before), and the second material's
+  two samples taken only where it shows. On the pods' R5 430, 2x against 8x:
+  1.7 ms less of the GPU's frame, the same look.
+
 - **Ultimate: ambient occlusion's samples a setting.** `[d3d11] ssao_taps`
   (4-12, 12 as before; the control port's `r11 taps N` live). The pods'
   *Sun shadows and ambient occlusion* uses 6: by turns in one match, BigCity
@@ -401,6 +413,17 @@ All notable changes to this project are documented here. The format follows
   controls its racer takes.
 
 ### Fixed
+
+- **Ultimate: the shim's own world without the G-buffer.** With `[d3d11]
+  mlr_replace = 1` the scene waits for MLR's textures, and only the G-buffer's
+  pass looked for them: with `mlr_gbuffer = 0`, or with neither ambient
+  occlusion nor sun shadows on, the game drew its own world all along - and,
+  `game_lightmaps` being off for ours, without its light maps (lamp pools,
+  glows, searchlight cones). The search now runs each frame until it finds
+  them. The pods' Fast, Sun shadows and Sun shadows and ambient occlusion say
+  `mlr_replace = 0`: the game's own world, as they were measured, now with its
+  light maps. What had looked like a 9 ms G-buffer on the pods' R5 430 was the
+  shim's world it started; the G-buffer pass itself is 1-2 ms of the card's.
 
 - **Ultimate's graphics per pod.** A pod's Settings (its card on the console's
   Pods screen) has *Ultimate's graphics*: Fast (the default), Sun shadows or
