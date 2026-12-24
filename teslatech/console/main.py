@@ -218,7 +218,7 @@ class Console:
 
     def _push_select(self, ip, gid):
         try:
-            proto.call(ip, "/select", {"game": gid})
+            proto.call(ip, "/select", {"game": gid}, timeout=15)    # (a pod stopping Firestorm's MW4 takes a few s)
         except (OSError, ValueError) as e:
             log.warning("pod at %s: select %s: %s", ip, gid, e)
 
