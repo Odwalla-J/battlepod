@@ -62,7 +62,7 @@ DEFAULTS = {
     "radar": {"rotate": "0"},
     "plasma": {"port": "auto", "kind": "auto", "baud": "9600", "preview": "0"},
     "controls": {"rio": ""},        # the RIO board's port, COMn, on pods that have one
-    "graphics": {"ultimate": "fast"},   # Ultimate's renderer on this pod: fast | shadows | shadows_ao | full (games/mw4.py)
+    "graphics": {"ultimate": "fast"},   # Ultimate's renderer on this pod: fast | shadows | shadows_ao | full | strong (games/mw4.py)
     "dev": {"windowed": "0"},
     "audio": {"volume": ""},        # what the console last set (empty: Windows' own until it does)
 }
@@ -468,7 +468,7 @@ class Pod:
             ("plasma", "kind"): lambda v: v in ("auto", "bitmap", "rects"),
             ("plasma", "baud"): lambda v: v in ("9600", "19200", "38400", "57600", "115200"),
             ("controls", "rio"): lambda v: v == "" or bool(_re.fullmatch(r"COM\d{1,3}", v, _re.I)),
-            ("graphics", "ultimate"): lambda v: v in ("fast", "shadows", "shadows_ao", "full"),
+            ("graphics", "ultimate"): lambda v: v in ("fast", "shadows", "shadows_ao", "full", "strong"),
         }
         changed = []
         for sec, kv in vals.items():

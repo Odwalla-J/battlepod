@@ -356,8 +356,9 @@ and a pilot's own view while one runs.
 up), test its displays and inputs, its volume, details and log, settings, take
 it out of service, restart the program or the PC, shut it down. A pod's
 settings include *Ultimate's graphics*: **Fast** (the default, for the pods' 1 GB
-cards), **Sun shadows**, **Sun shadows and ambient occlusion**, or **Full** for a
-strong card. **SETTINGS**
+cards), **Sun shadows**, **Sun shadows and ambient occlusion**, **Full** (the
+release's look at the screen's size: about 30-40 fps on the pods' cards), or
+**Strong card** (the release's own, twice the size). **SETTINGS**
 holds the receipt printer, the pilots server's address and updates, which come
 on a USB stick and are pushed to the pods. Ctrl+Alt+Shift+F12 opens the
 service menu: restart the console, or exit to Windows.

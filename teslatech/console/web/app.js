@@ -555,7 +555,7 @@ async function podAction(key, a) {
         <label class="field"><span>Plasma sign</span>${sel("ps-plasma", [["auto", "Find its board" + (r.plasma_boards.length ? " (" + r.plasma_boards.join(", ") + ")" : " (none found)")], ["0", "None"], ...ports.map(p => [p, p])], v.plasma.port)}</label>
         <label class="field"><span>Plasma sign's kind</span>${sel("ps-kind", [["auto", "As its board says"], ["bitmap", "The Tesla pods' own sign"], ["rects", "An rp2040-plasma board"]], v.plasma.kind)}</label>
         <label class="field"><span>RIO board</span>${sel("ps-rio", [["", "None (the controls by USB)"], ...ports.map(p => [p, p])], v.controls.rio)}</label>
-        <label class="field"><span>Ultimate's graphics</span>${sel("ps-gfx", [["fast", "Fast (no sun shadows; for 1 GB cards)"], ["shadows", "Sun shadows"], ["shadows_ao", "Sun shadows and ambient occlusion (slower)"], ["full", "Full (a strong card)"]], (v.graphics || {}).ultimate || "fast")}</label>
+        <label class="field"><span>Ultimate's graphics</span>${sel("ps-gfx", [["fast", "Fast (no sun shadows; for 1 GB cards)"], ["shadows", "Sun shadows"], ["shadows_ao", "Sun shadows and ambient occlusion (slower)"], ["full", "Full (the release's look; slowest on 1 GB cards)"], ["strong", "Strong card (twice the size, 4x MSAA)"]], (v.graphics || {}).ultimate || "fast")}</label>
       </div>
       <p class="note">Saving restarts the pod's program (a few seconds) to use them.</p>
       <div class="row" style="margin-top:14px"><button class="big primary" id="ps-save">Save</button><button class="big ghost" id="ps-cancel">Cancel</button></div>`);

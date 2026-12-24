@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The pods' Full: the release's look on their 1 GB card.** A pod's
+  *Ultimate's graphics* has a new **Full**: the shim's own world, sun shadows
+  from its meshes out to 1.5 km (a 2048 map near, the far map beyond), the
+  G-buffer, ambient occlusion at half size, drawn at the screen's size with 2x
+  MSAA and FXAA. The release's own settings are now **Strong card** (twice the
+  size, 4x MSAA). On the first pod's R5 430 at 1920x1080, unpaced, a match with
+  two bots: BigCity 32 fps, Alpine 40, Coliseum 36, Grassland 34, Jungle 34,
+  Factory 27 - against 8-10 for the release's own and 66-74 for Fast. The GPU
+  holds it back: the post's G-buffer, occlusion and composite about 11 ms.
+
 - **Ultimate: FXAA.** `[d3d11] fxaa = 1`: the composite smooths the scene's
   edges as it reads it (the classic FXAA, nine reads a pixel, no pass of its
   own), not on the HUD (its distance 0, or the target boxes' 1 m) nor the sky.

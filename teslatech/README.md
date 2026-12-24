@@ -61,7 +61,7 @@ Windows). The 3D 'Mechs are the Mech Bay's models (`game\profiles\mechbay\models
 | `[radar]` | `rotate` = 0, 90 or 270 |
 | `[plasma]` | `port` = auto / COMn / 0, `kind` = auto / bitmap / rects, `baud`, `preview` |
 | `[controls]` | `rio` - the RIO board's COM port, checked by the health report |
-| `[graphics]` | `ultimate` = fast (default) / shadows / shadows_ao / full - Ultimate's renderer on this pod, written into its `shim.ini` as `[d3d11.ctcl2]` when the game starts. On the pods' R5 430 at 1920x1080 (BigCity): fast 66-74 fps, shadows (sun shadows at half size) 59-61, shadows_ao (and ambient occlusion, 6 samples) 57-60 unpaced, full (the release's own) 8-10 |
+| `[graphics]` | `ultimate` = fast (default) / shadows / shadows_ao / full / strong - Ultimate's renderer on this pod, written into its `shim.ini` as `[d3d11.ctcl2]` when the game starts. fast, shadows and shadows_ao draw the game's own world; full is the release's look (the shim's world, sun shadows from its meshes to 1.5 km, ambient occlusion, 2x MSAA and FXAA at the screen's size); strong is the release's own (twice the size, 4x MSAA) for a strong card. On the pods' R5 430 at 1920x1080, unpaced: fast 66-74 fps (BigCity), shadows (sun shadows at half size) 59-61, shadows_ao (and ambient occlusion, 6 samples) 57-60; full 32 (BigCity), 40 (Alpine), 27-36 (Coliseum, Factory, Jungle, Grassland); strong 8-10 |
 
 | `[preload]` | `on` = 1 (default) / 0 - the games' files read into memory after start-up (below); the console's `console.ini` has it too |
 

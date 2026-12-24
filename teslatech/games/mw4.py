@@ -552,7 +552,14 @@ GRAPHICS = {
                 "mlr_shadows=0", "ao_half=1", "mlr_replace=0"],
     "shadows_ao": ["scale=1", "msaa=1", "ssao=1", "sun_far_range=0", "sun_map_size=1024", "mlr_gbuffer=0",
                    "mlr_shadows=0", "ao_half=1", "ssao_taps=6", "mlr_replace=0"],     # (6 taps, not 12: 2-2.7 ms less, unpaced 49 -> 57 fps on BigCity)
-    "full": [],                     # the shim.ini's own [d3d11], as on a strong card
+    # The release's look on the pods' card: the shim's own world, sun shadows from its meshes (kept on the card) to
+    # 1.5 km, the G-buffer (without it the shadows broke up into a stipple), ambient occlusion - drawn at the
+    # screen's size with 2x MSAA and FXAA (2x MSAA cost no more than 1x; twice the size does not fit in 1 GB).
+    # Unpaced at 1920x1080, two bots (24 December 2026): BigCity 32 fps, Alpine 40, Coliseum 36, Grassland 34,
+    # Jungle 34, Factory 27 - the GPU the limit (the post ~11 ms).
+    "full": ["scale=1", "msaa=2", "fxaa=1", "ssao=1", "ao_half=1", "ssao_taps=6", "sun_shadows=1", "sun_method=map",
+             "sun_map_size=2048", "sun_far_range=1500", "mlr_replace=1", "mlr_shadows=1", "mlr_gbuffer=1", "detail_aniso=2"],
+    "strong": [],                   # the shim.ini's own [d3d11], as on a strong card (twice the size, 4x MSAA)
 }
 
 
