@@ -17,6 +17,7 @@
 #   3. Windows' DirectPlay (Firestorm and Ultimate's MW4 asks for it)
 #   4. Defender leaves C:\TeslaTech alone (the games' shims hook DirectDraw and
 #      DirectInput, which scanners dislike; scans mid-match stutter the games)
+#      pods: Ultimate's HD pictures compressed for the card (texbc.exe: game-combined\d3d11\textures-bc)
 #   5. tidy-windows.ps1: Windows quietened down (see there; all undoable)
 #   6. the pod's number (data\pod.ini) - the console can change it later; the
 #      time zone (-TimeZone, Windows' name for it; "" leaves it)
@@ -142,6 +143,22 @@ Step "Windows' DirectPlay feature on" {
 # 4. Defender
 Step "Defender leaves $Dest alone" {
     try { Add-MpPreference -ExclusionPath $Dest } catch { Say "  (Defender not available: $($_.Exception.Message))" }
+}
+
+# 4b. Ultimate's HD pictures compressed for the card: d3d11\textures-bc beside the pictures, BC1/BC3 DDS files
+# the shim draws instead (a sixth of the card's memory). Made here rather than shipped (2 GB); pictures done
+# before are left. Pods only: the console's MW4 draws no view.
+$texbc = Join-Path $Dest "game-combined\texbc.exe"
+$pics = Join-Path $Dest "game-combined\d3d11\textures"
+if ($Role -eq "pod") {
+    Step "Ultimate's HD pictures compressed for the card (game-combined\d3d11\textures-bc; a few minutes the first time)" {
+        if ((Test-Path $texbc) -and (Test-Path $pics)) {
+            & $texbc $pics (Join-Path $Dest "game-combined\d3d11\textures-bc") | Select-Object -Last 1 | ForEach-Object { Say "  $_" }
+            if ($LASTEXITCODE) { Say "  (some pictures were not compressed: those are drawn as they are)" }
+        } else {
+            Say "  (no texbc.exe or no HD pictures in this release: the pictures are drawn as they are)"
+        }
+    }
 }
 
 # 5. Windows quietened

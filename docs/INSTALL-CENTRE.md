@@ -99,6 +99,7 @@ will run TeslaTech. Leave out `-Address` while the PCs are on another network
 | Files | the release to `C:\TeslaTech`. Installing again keeps the machine's `data\` and the pilots' profiles, reports and stats |
 | DirectPlay | Windows' optional DirectPlay, which Firestorm and Ultimate's MW4 loads |
 | Defender | leaves `C:\TeslaTech` alone: the shims hook DirectDraw and DirectInput, and a scan mid-match stutters a game |
+| HD pictures (pods) | Ultimate's HD texture pack compressed for the card - `game-combined\d3d11\textures-bc`, BC1/BC3 with mips, a sixth of the card's memory (`texbc.exe`; about 2.5 minutes on an i5-4590 the first time, seconds after) |
 | Windows quietened | `tidy-windows.ps1`, below |
 | Time zone | `-TimeZone`, Windows' name for it (default `Eastern Standard Time`; `tzutil /l` lists them, `""` leaves it) |
 | Pod number | `data\pod.ini`; the console can change it later |

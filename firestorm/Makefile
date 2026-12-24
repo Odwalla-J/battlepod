@@ -13,9 +13,9 @@ export TMPDIR := $(CURDIR)/$(BUILD)/tmp
 export TMP    := $(TMPDIR)
 export TEMP   := $(TMPDIR)
 
-all: $(BUILD)/ddraw.dll $(BUILD)/fsrun.exe $(BUILD)/Firestorm.exe
+all: $(BUILD)/ddraw.dll $(BUILD)/fsrun.exe $(BUILD)/Firestorm.exe $(BUILD)/texbc.exe
 
-$(BUILD)/ddraw.dll: src/ddraw.c src/d3dprobe.c src/r11.c src/r11tex.c src/r11grass.c src/r11radar.c src/r11flip.c src/r11lamps.c src/mw4addr.h src/conapi.c src/gditext.c src/mlrprobe.c src/mlr.c src/mfdstream.c src/mfdstream.h src/ddraw.def | $(BUILD)/tmp
+$(BUILD)/ddraw.dll: src/ddraw.c src/d3dprobe.c src/r11.c src/r11tex.c src/bcenc.h src/r11grass.c src/r11radar.c src/r11flip.c src/r11lamps.c src/mw4addr.h src/conapi.c src/gditext.c src/mlrprobe.c src/mlr.c src/mfdstream.c src/mfdstream.h src/ddraw.def | $(BUILD)/tmp
 	$(CC) $(CFLAGS) -shared -static-libgcc -o $@ src/ddraw.c src/mfdstream.c src/ddraw.def -ldxguid -ld3d11 -ldxgi -lwindowscodecs -lole32 -luuid -lgdi32 -luser32 -lws2_32 -lwinmm
 
 # The MFD stream's encoder alone, and the tests that hold it to the Python
@@ -25,6 +25,10 @@ $(BUILD)/streamtest.exe: tests/streamtest.c src/mfdstream.c src/mfdstream.h | $(
 
 test: $(BUILD)/streamtest.exe
 	python ../tools/test_mfdstream.py
+
+# Ultimate's HD pictures compressed for the card ahead of time (BC1/BC3 DDS files the shim draws instead).
+$(BUILD)/texbc.exe: src/texbc.c src/bcenc.h | $(BUILD)/tmp
+	$(CC) $(CFLAGS) -static-libgcc -o $@ src/texbc.c -lwindowscodecs -lole32 -luuid
 
 $(BUILD)/fsrun.exe: src/fsrun.c | $(BUILD)/tmp
 	$(CC) $(CFLAGS) -static-libgcc -o $@ src/fsrun.c

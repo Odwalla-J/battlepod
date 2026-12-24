@@ -8,9 +8,15 @@
  * Windows Imaging Component reads) is drawn instead of that texture, at its
  * own size, mipmapped on the card: draw over a dumped picture, at any size,
  * and save it under the textures folder. The folder is read once, when the
- * main view's device is made. */
+ * main view's device is made.
+ *
+ * A picture compressed ahead of time - d3d11\textures-bc\<name>.dds, BC1 or BC3
+ * with its mip levels (texbc.exe, bcenc.h) - is drawn instead of the picture
+ * itself: a sixth of the card's memory, and no decoding or mipmapping as the
+ * game loads ([d3d11] textures_bc names the folder; empty: pictures only). */
 
 #include <wincodec.h>
+#include "bcenc.h"
 
 static IWICImagingFactory *g_wic;
 
@@ -43,7 +49,7 @@ static void r11_tex_name(char *out, size_t n, const uint32_t *px, DWORD w, DWORD
 #define R11_PICS 32768	/* (9,054 on 5 December: the list had stopped at 8,192) */
 static struct { char name[48]; char ext[8]; } g_pics[R11_PICS];
 static int g_npics, g_pics_read;
-static char g_picdir[MAX_PATH];
+static char g_picdir[MAX_PATH], g_bcdir[MAX_PATH];
 
 static int r11_pic_cmp(const void *a, const void *b)
 {
@@ -57,6 +63,10 @@ static void r11_pics_read(void)
 	HANDLE h;
 
 	g_pics_read = 1;
+	cfg_str("d3d11", "textures_bc", "d3d11\\textures-bc", dir, sizeof dir);
+	if (!dir[0]) g_bcdir[0] = 0;
+	else if (dir[1] == ':') snprintf(g_bcdir, sizeof g_bcdir, "%s\\", dir);
+	else snprintf(g_bcdir, sizeof g_bcdir, "%s%s\\", g_dir, dir);
 	cfg_str("d3d11", "textures", "d3d11\\textures", dir, sizeof dir);
 	if (dir[0] && dir[1] == ':') snprintf(g_picdir, sizeof g_picdir, "%s\\", dir);
 	else snprintf(g_picdir, sizeof g_picdir, "%s%s\\", g_dir, dir);
@@ -184,8 +194,57 @@ static void r11_tex_dump(const char *name, const uint32_t *px, DWORD w, DWORD h)
 static struct { char name[40]; ID3D11Texture2D *t; ID3D11ShaderResourceView *srv; } g_pic_cache[R11_PIC_CACHE];
 static int g_npic_cache;
 
-/* A picture in a texture's place: a texture of its size with every mipmap
- * level, made on the card. 1 if it took the texture's place. */
+/* The picture's compressed copy (d3d11\textures-bc\<name>.dds) as the texture: its blocks and levels as
+ * they are, made once and never changed. 1 if made. */
+static int r11_tex_from_dds(struct r11_tex *t, const char *name, char *path, size_t n)
+{
+	D3D11_TEXTURE2D_DESC td;
+	D3D11_SUBRESOURCE_DATA init[15];
+	unsigned w, h, levels, lv, cw, ch;
+	int bc3;
+	size_t len, off = BC_DDS_HEADER;
+	uint8_t *b;
+	HRESULT hr;
+
+	if (!g_bcdir[0]) return 0;
+	snprintf(path, n, "%s%s.dds", g_bcdir, name);
+	if (!(b = bc_read_dds(path, &w, &h, &levels, &bc3, &len))) return 0;
+	for (lv = 0, cw = w, ch = h; lv < levels; lv++) {
+		init[lv].pSysMem = b + off;
+		init[lv].SysMemPitch = ((cw + 3) / 4) * (bc3 ? 16 : 8);
+		init[lv].SysMemSlicePitch = 0;
+		off += bc_level_bytes(cw, ch, bc3);
+		cw = cw > 1 ? cw / 2 : 1;
+		ch = ch > 1 ? ch / 2 : 1;
+	}
+	memset(&td, 0, sizeof td);
+	td.Width = w;
+	td.Height = h;
+	td.MipLevels = levels;
+	td.ArraySize = 1;
+	td.Format = bc3 ? DXGI_FORMAT_BC3_UNORM : DXGI_FORMAT_BC1_UNORM;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_IMMUTABLE;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	r11_tex_free(t);
+	hr = ID3D11Device_CreateTexture2D(R.dev, &td, init, &t->t);
+	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)t->t, NULL, &t->srv);
+	free(b);
+	if (FAILED(hr)) {
+		say("d3d11: %s: no %s texture of %ux%u (%08lX) - the picture instead", path, bc3 ? "BC3" : "BC1", w, h, (unsigned long)hr);
+		r11_tex_free(t);
+		return 0;
+	}
+	R.hd_made++;
+	R.hd_bc++;
+	R.hd_mb += (len - BC_DDS_HEADER) / 1048576.0;
+	say("d3d11: texture %s (%lux%lu) drawn as %s, %ux%u %s", name, (unsigned long)t->w, (unsigned long)t->h, path, w, h,
+	    bc3 ? "BC3" : "BC1");
+	return 1;
+}
+
+/* A picture in a texture's place: its compressed copy if there is one (above), else a texture of its size
+ * with every mipmap level, made on the card. 1 if it took the texture's place. */
 static int r11_tex_replace(struct r11_tex *t, const char *name)
 {
 	char path[MAX_PATH];
@@ -204,6 +263,8 @@ static int r11_tex_replace(struct r11_tex *t, const char *name)
 			return 1;
 		}
 	if (!r11_pic_for(name, path, sizeof path)) return 0;
+	if (r11_tex_from_dds(t, name, path, sizeof path)) goto made;
+	r11_pic_for(name, path, sizeof path);		/* (the path again: the DDS's was tried in it) */
 	if (!(px = r11_pic_load(path, &w, &h))) return 0;
 	memset(&td, 0, sizeof td);
 	td.Width = w;
@@ -225,19 +286,27 @@ static int r11_tex_replace(struct r11_tex *t, const char *name)
 	if (SUCCEEDED(hr)) {
 		ID3D11DeviceContext_UpdateSubresource(R.ctx, (ID3D11Resource *)t->t, 0, NULL, px, w * 4, 0);
 		ID3D11DeviceContext_GenerateMips(R.ctx, t->srv);
+		R.hd_made++;
+		R.hd_mb += w * h * 4 * 4.0 / 3 / 1048576.0;
 		say("d3d11: texture %s (%lux%lu) drawn as %s, %ux%u", name, (unsigned long)t->w, (unsigned long)t->h, path, w, h);
-		if (w * h <= 256 * 256 && g_npic_cache < R11_PIC_CACHE && strlen(name) < sizeof g_pic_cache[0].name) {
-			strcpy(g_pic_cache[g_npic_cache].name, name);
-			g_pic_cache[g_npic_cache].t = t->t; ID3D11Texture2D_AddRef(t->t);
-			g_pic_cache[g_npic_cache].srv = t->srv; ID3D11ShaderResourceView_AddRef(t->srv);
-			g_npic_cache++;
-		}
 	} else {
 		say("d3d11: %s: no texture of %ux%u (%08lX)", path, w, h, (unsigned long)hr);
 		r11_tex_free(t);
 	}
 	free(px);
-	return t->srv != NULL;
+	if (!t->srv) return 0;
+made:
+	{	/* small ones kept: the effects that rewrite a texture with a few contents would read them again */
+		D3D11_TEXTURE2D_DESC d;
+		ID3D11Texture2D_GetDesc(t->t, &d);
+		if (d.Width * d.Height <= 256 * 256 && g_npic_cache < R11_PIC_CACHE && strlen(name) < sizeof g_pic_cache[0].name) {
+			strcpy(g_pic_cache[g_npic_cache].name, name);
+			g_pic_cache[g_npic_cache].t = t->t; ID3D11Texture2D_AddRef(t->t);
+			g_pic_cache[g_npic_cache].srv = t->srv; ID3D11ShaderResourceView_AddRef(t->srv);
+			g_npic_cache++;
+		}
+	}
+	return 1;
 }
 
 /* The ground's detail ([d3d11] ground_detail): the materials' grain from d3d11\detail (tools\detail_prep.py),

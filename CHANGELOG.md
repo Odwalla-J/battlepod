@@ -8,6 +8,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Ultimate's HD textures compressed for the card.** `texbc.exe` makes each
+  picture of the HD pack a DDS file - BC1 when opaque, BC3 with alpha, every
+  mip level built ahead - and the shim draws it in the picture's place
+  (`[d3d11] textures_bc`): a sixth of the card's memory, and nothing to
+  decode or mipmap as the game loads. Our own encoder (`src/bcenc.h`: principal
+  axis, then least squares; 40 dB against the pictures). The pack: 12.3 GB on
+  the card as pictures, 1.9 GB compressed. On the first pod (R5 430, 1 GB,
+  BigCity): HD textures 213 MB -> 37 MB, the card's memory in use 742 -> 578
+  MB, Sun shadows 47 -> 50 fps. The TeslaTech install makes them on each pod
+  (157 s on its i5-4590) rather than ship 2 GB more.
+
 - **Set-up kit: no Windows on screen, and the time zone.** A pod or the
   console now shows nothing of Windows between the PC's own logo and
   TeslaTech: no Windows logo or spinner (boot graphics off), no "Welcome",

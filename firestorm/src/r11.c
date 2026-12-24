@@ -240,6 +240,8 @@ static struct {
 	struct r11_tex tx[R11_TEXES];
 	int ntx;
 	DWORD frame, draws, tris, uploads, texfail;
+	DWORD hd_made, hd_bc;		/* HD pictures made into textures; of them, from compressed DDS (r11tex.c) */
+	double hd_mb;			/* the card's memory they take, MB */
 	int water_on, wnow, w_ok, w_n;	/* [d3d11] water; this draw is water; the frame's view known; water draws this frame */
 	DWORD wframe;
 	float w_up[3], w_x[3], w_z[3], w_sun[3], w_col[3], w_fx, w_fy;
@@ -5347,9 +5349,11 @@ static int r11_present(struct dev *d)
 				say("d3d11: the game's address space: %lu MB used of %lu MB",
 				    (unsigned long)((ms.ullTotalVirtual - ms.ullAvailVirtual) >> 20), (unsigned long)(ms.ullTotalVirtual >> 20));
 		}
-		say("d3d11: frame %lu: %lu draws, %lu triangles a frame; %d textures, %lu uploads so far",
+		say("d3d11: frame %lu: %lu draws, %lu triangles a frame; %d textures, %lu uploads so far; "
+		    "HD pictures %lu (%lu compressed), %.0f MB on the card",
 		    (unsigned long)R.frame, (unsigned long)(R.draws / (R.frame ? R.frame : 1)),
-		    (unsigned long)(R.tris / (R.frame ? R.frame : 1)), R.ntx, (unsigned long)R.uploads);
+		    (unsigned long)(R.tris / (R.frame ? R.frame : 1)), R.ntx, (unsigned long)R.uploads,
+		    (unsigned long)R.hd_made, (unsigned long)R.hd_bc, R.hd_mb);
 	}
 	return 1;
 }
