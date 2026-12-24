@@ -28,7 +28,8 @@ static int g_r11_drawfast;			/* (defined with the scene pass, r11_mlr_draw) */
 static void r11_gt_start(void);			/* (the GPU's timing, with r11_present: the frame's drawing begins; our world's draws) */
 static void r11_gt_world(int end);
 static int g_r11_shc = 1;
-static int g_r11_gbfirst = 1;			/* the occlusion's normal from the G-buffer first (r11 gbfirst 0: from the distances always, as before) */			/* the shadow casters kept on the card when made (r11 shcache 0: the CPU's, to compare) */
+static int g_r11_gbfirst = 1;			/* the occlusion's normal from the G-buffer first (r11 gbfirst 0: from the distances always, as before) */
+static UINT g_mlrvb_pos, g_fmapvb_pos;		/* the sun casters' vertex buffers as rings: the next free vertex (r11_mlr_shadow) */			/* the shadow casters kept on the card when made (r11 shcache 0: the CPU's, to compare) */
 #define R11_LEVELS 13
 
 struct r11_tex {
@@ -171,6 +172,7 @@ static struct {
 	ID3D11Buffer *mlr_vb;
 	UINT mlr_tris;
 	int fmap_shc;			/* the far map has the pool's casters this frame */
+	UINT fmap_base;			/* its CPU-made casters' first vertex (the ring) */
 	int shc_on;			/* [d3d11] shadow_cache: MLR's casters kept on the card (r11_shc_*) */
 	ID3D11Buffer *shc_vb, *shc_mb, *shc_cb[2];	/* their vertices; each slot's matrices (near map, far map); which (0, 3) */
 	ID3D11ShaderResourceView *shc_srv;
@@ -261,7 +263,7 @@ static struct {
 	float w_up[3], w_x[3], w_z[3], w_sun[3], w_col[3], w_fx, w_fy;
 	int wl_want, wl_ok, wl_next_ok;	/* the water's level near the camera (for grass): wanted; last frame's; this frame's */
 	float wl, wl_next;
-	double t_us[6], tw[5], t_present, t_map; int t_frames, t_calls;	/* the world draw's parts (us, summed): texture scan, ground-normals pre-pass, main loop */	/* CPU time of our passes (us, summed): world, shadow map, G-buffer, grass map, grass, water copy */
+	double t_us[6], tw[5], t_present, t_map, t_mapk[4]; int t_frames, t_calls;	/* (t_mapk: Map's time by buffer - our world's, the casters', their matrices, the rings) */	/* the world draw's parts (us, summed): texture scan, ground-normals pre-pass, main loop */	/* CPU time of our passes (us, summed): world, shadow map, G-buffer, grass map, grass, water copy */
 	int dump_req, dump_now, dump_x, dump_y, dump_n;	/* the control port's "dump X Y": every draw of the next frame, and which cover (X, Y) */
 	FILE *dump_f;
 	int w_stage; float w_lastup;	/* the frame dump: how far a draw got in r11_is_water (2 camera, 3 HUD, 4 degenerate, 5 not flat, 6 water) */
@@ -2456,7 +2458,9 @@ static HRESULT r11_map(ID3D11Resource *res, UINT sub, D3D11_MAP how, UINT flags,
 {
 	uint32_t t0 = qpc_us();
 	HRESULT hr = ID3D11DeviceContext_Map(R.ctx, res, sub, how, flags, m);
-	R.t_map += qpc_us() - t0;
+	t0 = qpc_us() - t0;
+	R.t_map += t0;
+	R.t_mapk[res == (ID3D11Resource *)R.mlrd_vb ? 0 : res == (ID3D11Resource *)R.mlr_vb || res == (ID3D11Resource *)R.fmap_vb ? 1 : res == (ID3D11Resource *)R.shc_mb ? 2 : 3] += t0;
 	return hr;
 }
 
@@ -3732,7 +3736,7 @@ static int r11_mlr_shadow(const float *rows, const float *frows)
 	D3D11_MAPPED_SUBRESOURCE m, m2;
 	float *out, *out2 = NULL;
 	float reach = R.smap_range + 200.0f, freach = R.fmap_range + 200.0f, skip = R.smap_range * 0.5f;
-	UINT n = 0, n2 = 0, max = 600000, stride = 16, off = 0;
+	UINT n = 0, n2 = 0, max = 600000, stride = 16, off = 0, base, base2;
 	int i, kept = 0, skipped = 0, cached = 0;
 	static void *set[4096];
 	float *sm = NULL;			/* the pool's matrices, mapped (shadow_cache) */
@@ -3742,13 +3746,20 @@ static int r11_mlr_shadow(const float *rows, const float *frows)
 
 	R.fmap_ready = 0;
 	if (!(c = r11_view())) return 0;
-	if (FAILED(r11_map((ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
-	out = m.pData;
+	/* The two vertex buffers as rings: written after the last frames' (NO_OVERWRITE), thrown away (DISCARD) only past
+	 * half - each frame a DISCARD of the 9.6 MB buffers had the driver wait for a fresh copy: 16 ms a frame in a
+	 * paced 10-minute match on the pods' R5 430 (24 December 2026) */
+	if (g_mlrvb_pos > 300000) g_mlrvb_pos = 0;
+	if (g_fmapvb_pos > 300000) g_fmapvb_pos = 0;
+	base = g_mlrvb_pos; base2 = g_fmapvb_pos;
+	if (FAILED(r11_map((ID3D11Resource *)R.mlr_vb, 0, base ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
+	out = (float *)m.pData + (size_t)base * 4;
+	max = 600000 - (base > base2 ? base : base2);
 	if (R.shc_on && g_r11_shc && r11_shc_make()) {
 		if (g_shc_used >= SHC_SLOTS * 3 / 4 || g_shc_top > SHC_VERTS - 65536 || g_shc_nord >= SHC_SLOTS - 64) r11_shc_reset();	/* (full: start again) */
 		if (SUCCEEDED(r11_map((ID3D11Resource *)R.shc_mb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m3))) sm = m3.pData;
 	}
-	if (frows && SUCCEEDED(r11_map((ID3D11Resource *)R.fmap_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m2))) out2 = m2.pData;
+	if (frows && SUCCEEDED(r11_map((ID3D11Resource *)R.fmap_vb, 0, base2 ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, 0, &m2))) out2 = (float *)m2.pData + (size_t)base2 * 4;
 	mlr_regions_forget();				/* (the frame's shapes, read again at its end: some may be gone) */
 	R.sh_water = 0;
 	if (R.frame >= 1800 && R.frame < 1803 && cfg_int("d3d11", "shape_survey", 0)) {	/* research (9 Dec 2026): shapes whose primitive lists hold
@@ -3814,7 +3825,8 @@ static int r11_mlr_shadow(const float *rows, const float *frows)
 	}
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlr_vb, 0);
 	if (sm) ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.shc_mb, 0);
-	if (out2) { ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.fmap_vb, 0); R.fmap_n = n2; R.fmap_ready = 1; }
+	if (out2) { ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.fmap_vb, 0); R.fmap_n = n2; R.fmap_base = base2; R.fmap_ready = 1; g_fmapvb_pos = base2 + n2; }
+	g_mlrvb_pos = base + n;
 	R.fmap_shc = sm && cached;		/* (the far map draws the pool's too: r11_far_draw) */
 	if (sm && cached) ctris = r11_shc_draw(0);
 	R.mlr_tris = n / 3 + ctris;
@@ -3834,7 +3846,7 @@ static int r11_mlr_shadow(const float *rows, const float *frows)
 	ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 	ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_dbg, NULL, 0);
 	ID3D11DeviceContext_PSSetShader(R.ctx, NULL, NULL, 0);
-	ID3D11DeviceContext_Draw(R.ctx, n, 0);
+	ID3D11DeviceContext_Draw(R.ctx, n, base);
 	return 1;
 }
 
@@ -3894,6 +3906,7 @@ static int r11_spl_pass(void)
 	if (!R.spl_on || R.spl_n <= 0 || !R.spl_srv || !g_mlr_nshapes || !(c = r11_view())) return 0;
 	if (FAILED(r11_map((ID3D11Resource *)R.mlr_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return 0;
 	seg = 600000 / R.spl_n / 3 * 3;			/* the buffer shared out among the maps */
+	g_mlrvb_pos = 600000;				/* (all of it in use: the sun's ring starts again, DISCARD) */
 	for (j = 0; j < R.spl_n; j++) {
 		o[j].rows = R.spl_rows[j]; o[j].wrow = R.spl_rows[j] + 12;
 		o[j].out = (float *)m.pData + (size_t)j * seg * 4; o[j].n = 0; o[j].max = seg;
@@ -4029,7 +4042,7 @@ static void r11_far_draw(float *cp, const float *rows)
 		ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 		ID3D11DeviceContext_VSSetShader(R.ctx, R.vs_dbg, NULL, 0);
 		ID3D11DeviceContext_PSSetShader(R.ctx, NULL, NULL, 0);
-		if (R.fmap_n) ID3D11DeviceContext_Draw(R.ctx, R.fmap_n, 0);
+		if (R.fmap_n) ID3D11DeviceContext_Draw(R.ctx, R.fmap_n, R.fmap_base);
 		if (R.fmap_shc) r11_shc_draw(1);
 	}
 	R.t_far_us += qpc_us() - t0;
@@ -5720,9 +5733,10 @@ static int r11_present(struct dev *d)
 			    R.t_us[3] / R.t_frames / 1000, R.t_us[4] / R.t_frames / 1000);
 			if (GT.n)
 				say("d3d11: GPU per frame: scene %.2f ms, shadow map %.2f, G-buffer %.2f, occlusion %.2f, composite %.2f (%d frames timed); "
-				    "our world's draws %.2f; the CPU in Present %.2f ms, in Map %.2f",
+				    "our world's draws %.2f; the CPU in Present %.2f ms, in Map %.2f (world %.2f, casters %.2f, their matrices %.2f, rings %.2f)",
 				    GT.sum[1] / GT.n, GT.sum[2] / GT.n, GT.sum[3] / GT.n, GT.sum[4] / GT.n, GT.sum[5] / GT.n, GT.n,
-				    GT.world_n ? GT.world_sum / GT.world_n : 0.0, R.t_present / R.t_frames / 1000, R.t_map / R.t_frames / 1000);
+				    GT.world_n ? GT.world_sum / GT.world_n : 0.0, R.t_present / R.t_frames / 1000, R.t_map / R.t_frames / 1000,
+				    R.t_mapk[0] / R.t_frames / 1000, R.t_mapk[1] / R.t_frames / 1000, R.t_mapk[2] / R.t_frames / 1000, R.t_mapk[3] / R.t_frames / 1000);
 			memset(GT.sum, 0, sizeof GT.sum); GT.n = 0; GT.world_sum = 0; GT.world_n = 0;
 			if (R.t_shn[0] && R.t_shn[1])
 				say("d3d11: the shadow map's meshes per frame (this run): %.2f ms without the far map (%d frames), %.2f with it (%d)",
@@ -5732,7 +5746,7 @@ static int r11_present(struct dev *d)
 				    R.t_spln[1] ? R.t_spl[1] / R.t_spln[1] / 1000 : 0, R.t_spln[1], R.t_spln[2] ? R.t_spl[2] / R.t_spln[2] / 1000 : 0, R.t_spln[2],
 				    R.t_spln[3] ? R.t_spl[3] / R.t_spln[3] / 1000 : 0, R.t_spln[3], R.t_spln[4] ? R.t_spl[4] / R.t_spln[4] / 1000 : 0, R.t_spln[4]);
 			if (R.t_pntn) say("d3d11: the point lights' shadow pass per frame with any (this run): %.2f ms (%d frames)", R.t_pnt / R.t_pntn / 1000, R.t_pntn);
-			memset(R.t_us, 0, sizeof R.t_us); R.t_far_us = 0; R.t_frames = 0; R.t_present = 0; R.t_map = 0;
+			memset(R.t_us, 0, sizeof R.t_us); R.t_far_us = 0; R.t_frames = 0; R.t_present = 0; R.t_map = 0; memset(R.t_mapk, 0, sizeof R.t_mapk);
 		}
 		R.mlr_in_runs = R.mlr_in_tris = R.mlr_in_notex = R.mlr_kept = 0;
 		if (R.dump_now) {		/* the frame dump ends */

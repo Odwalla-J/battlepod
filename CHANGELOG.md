@@ -14,8 +14,10 @@ All notable changes to this project are documented here. The format follows
   G-buffer, ambient occlusion at half size, drawn at the screen's size with 2x
   MSAA and FXAA. The release's own settings are now **Strong card** (twice the
   size, 4x MSAA). On the first pod's R5 430 at 1920x1080, unpaced, a match with
-  two bots: BigCity 32 fps, Alpine 40, Coliseum 36, Grassland 34, Jungle 34,
-  Factory 27 - against 8-10 for the release's own and 66-74 for Fast. The GPU
+  two bots: BigCity 32-33 fps, Alpine 38-40, Coliseum 36, Grassland 34-37,
+  Jungle 33-34, Factory 27 - against 8-10 for the release's own and 66-74 for
+  Fast; a whole 10-minute BigCity match with three bots, paced as in service,
+  35-37 throughout with no faults. The GPU
   holds it back (91% busy; 720 MB of the card's 1 GB): the post's G-buffer,
   occlusion and composite about 11 ms. What each part costs, by turns in one
   BigCity match (38.5 fps with all): ambient occlusion 3.1 ms a frame (43.7
@@ -445,6 +447,13 @@ All notable changes to this project are documented here. The format follows
   controls its racer takes.
 
 ### Fixed
+
+- **Ultimate: no wait on the sun casters' buffers.** The shadow map's vertex
+  buffers (9.6 MB each) were thrown away and mapped afresh every frame; in a
+  paced 10-minute match on the pods' R5 430 the driver came to wait ~16 ms a
+  frame there for a fresh copy (25-27 fps). They are now rings, written after
+  the last frames' and thrown away only past half: 0 ms there, 35-37 fps. The
+  log's GPU line gives the CPU's time in Map by buffer.
 
 - **Ultimate: the shim's own world without the G-buffer.** With `[d3d11]
   mlr_replace = 1` the scene waits for MLR's textures, and only the G-buffer's
