@@ -29,7 +29,7 @@ static void r11_gt_start(void);			/* (the GPU's timing, with r11_present: the fr
 static void r11_gt_world(int end);
 static int g_r11_shc = 1;
 static int g_r11_gbfirst = 1;			/* the occlusion's normal from the G-buffer first (r11 gbfirst 0: from the distances always, as before) */
-static UINT g_mlrvb_pos, g_fmapvb_pos;		/* the sun casters' vertex buffers as rings: the next free vertex (r11_mlr_shadow) */			/* the shadow casters kept on the card when made (r11 shcache 0: the CPU's, to compare) */
+static UINT g_mlrvb_pos, g_fmapvb_pos, g_mlrdvb_pos;		/* the sun casters' vertex buffers as rings: the next free vertex (r11_mlr_shadow) */			/* the shadow casters kept on the card when made (r11 shcache 0: the CPU's, to compare) */
 #define R11_LEVELS 13
 
 struct r11_tex {
@@ -4741,7 +4741,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	D3D11_MAPPED_SUBRESOURCE m;
 	D3D11_VIEWPORT v;
 	float *out;
-	UINT n = 0, max = 300000, stride = 36, off = 0;
+	UINT n = 0, max = 300000, stride = 36, off = 0, base = 0;
 	int i, k, t, nrun = 0, notex = 0;
 	static DWORD told;
 
@@ -4833,8 +4833,14 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		}
 	}
 	{ uint32_t tq2 = qpc_us(); R.tw[1] += tq2 - tq1; tq1 = tq2; }
-	if (FAILED(r11_map((ID3D11Resource *)R.mlrd_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
-	out = m.pData;
+	/* a ring too (as the sun casters'): a DISCARD of these 10.8 MB at each of a frame's batches had the driver wait
+	 * ~12 ms a frame for fresh copies (night Cantina, the pods' Full). The batch is bound at its offset (off). */
+	if (g_mlrdvb_pos > 150000) g_mlrdvb_pos = 0;
+	base = g_mlrdvb_pos;
+	if (FAILED(r11_map((ID3D11Resource *)R.mlrd_vb, 0, base ? D3D11_MAP_WRITE_NO_OVERWRITE : D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+	out = (float *)m.pData + (size_t)base * 9;
+	max = 300000 - base;
+	off = base * 36;
 	for (i = from; i < g_mlr_nshapes && n + 3 <= max && nrun < 4096; i++) {
 		const float *M = g_mlr_shapes[i].m, *cc = g_mlr_shapes[i].clipper;
 		void **prims;
@@ -5116,6 +5122,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 	}
 	{ uint32_t tq2 = qpc_us(); R.tw[2] += tq2 - tq1; tq1 = tq2; }
 	ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.mlrd_vb, 0);
+	g_mlrdvb_pos = base + n;
 	if (gbuffer == 2) { R.mlr_in_runs += nrun; R.mlr_in_tris += n / 3; R.mlr_in_notex += notex; }
 	else if (GetTickCount() - told > 10000) {
 		told = GetTickCount();
@@ -5191,7 +5198,7 @@ static void r11_mlr_draw(ID3D11RenderTargetView *bbv, int gbuffer)
 		r11_gt_world(1);
 		if (R.mlrf_vb && R.frun_ok) {			/* kept for the G-buffer */
 			if (R.mlrf_n + (int)n <= 300000 && R.nfrun + nrun <= 8192) {
-				D3D11_BOX box = { 0, 0, 0, n * 36, 1, 1 };
+				D3D11_BOX box = { base * 36, 0, 0, (base + n) * 36, 1, 1 };
 				ID3D11DeviceContext_CopySubresourceRegion(R.ctx, (ID3D11Resource *)R.mlrf_vb, 0, R.mlrf_n * 36, 0, 0,
 									  (ID3D11Resource *)R.mlrd_vb, 0, &box);
 				for (i = 0; i < nrun; i++) {
