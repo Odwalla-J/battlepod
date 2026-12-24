@@ -112,7 +112,8 @@ static struct {
 	ID3D11Texture2D *rt2, *dres, *aot;
 	ID3D11RenderTargetView *rtv2, *dres_rtv, *ao_rtv;
 	ID3D11ShaderResourceView *rt2_srv, *dres_srv, *ao_srv;
-	ID3D11PixelShader *ps_ao, *ps_post, *ps_dres;
+	ID3D11PixelShader *ps_ao, *ps_post, *ps_dres, *ps_ao_h;
+	int ao_half;		/* [d3d11] ao_half: the occlusion and sun-shadow pass at half the size, each sample with its distance */
 	ID3D11Buffer *cbp;
 	int ssao;
 	float ao_radius, ao_strength, sharpen;
@@ -495,7 +496,8 @@ static const char R11_HLSL[] =
 "  if (sun.w <= 0 || dot(N, sun.xyz) <= 0.05) return 1;\n"
 "  return min(sun_vis0(P, N, uv0, noise), baked_sun(P));\n"
 "}\n"
-"float ps_ao(BO i) : SV_Target {\n"
+"float ao_at(BO i, float2 pix, out float wo) {\n"	/* the occlusion and sun shadow at i.t (pix: the window's pixel there); wo its distance */
+"  wo = depth1(i.t);\n"
 "  if (ao_p2.y > 2.5 && ao_p2.y < 4.5 && sun_p.z > 0.5) {\n"	/* ssao_debug=3: each pixel's depth from the sun against the map's (grey = equal, white = in front) */
 "    float w0 = depth1(i.t); if (w0 <= 0) return 0;\n"
 "    float4 q = float4(view_at(i.t, w0), 1);\n"
@@ -507,7 +509,7 @@ static const char R11_HLSL[] =
 "  }\n"
 "  if (ao_p2.y > 1.5 && ao_p2.y < 2.5 && sun_p.z > 0.5) { float m = SM.Load(int3(int2(i.t / sun_p.w), 0)); return m < 1 ? 0.2 + 0.8 * frac(m * 8) : 1; }\n"	/* ssao_debug=2: the map */
 "  if (ao_p.z < 0.5 && sun.w <= 0) return 1;\n"
-"  float w = depth1(i.t);\n"
+"  float w = wo;\n"
 "  if (w <= 0) return 1;\n"
 "  float3 P = view_at(i.t, w);\n"
 "  float2 px = out_size.zw;\n"
@@ -519,12 +521,12 @@ static const char R11_HLSL[] =
 "  if (N.z > 0) N = -N;\n"
 "  float kind = 0;\n"	/* the G-buffer's kind (0: not ours) */
 "  if (gb_p.x > 0.5) {\n"	/* MLR's own surface here, where it agrees with the game's depth: exact */
-"    float4 g = GB.Load(int3(int2(i.p.xy), 0));\n"
+"    float4 g = GB.Load(int3(int2(pix), 0));\n"
 "    if (g.w > 0 && abs(g.w - w) < 0.03 * w + 0.3) { P = view_at(i.t, g.w); kind = length(g.xyz); N = g.xyz / max(kind, 1e-4); if (N.z > 0) N = -N; }\n"
 "  }\n"
 "  if (ao_p2.y > 4.5) return sun_vis(P, N, i.t, 0.5);\n"	/* ssao_debug=5: the sun's shadows alone */
 "  if (ao_p2.y > 3.5) return saturate(dot(N, sun.xyz));\n"	/* ssao_debug=4: how squarely each surface faces the sun */
-"  float noise = frac(52.9829189 * frac(dot(i.p.xy, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
+"  float noise = frac(52.9829189 * frac(dot(pix, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
 "  float vis = sun_vis(P, N, i.t, noise), shadow = lerp(1 - sun.w, 1, vis);\n"
 "  if (kind > 0.5 && kind < 1.5 && lt_amb.w > 0.5 && vis < 1) {\n"	/* a lit object: the shadow takes the sun's light away, as the game's baked shade does */
 "    float nl = saturate(dot(N, sun.xyz)), la = dot(lt_amb.rgb, 0.333), ls = dot(lt_sun.rgb, 0.333) * nl;\n"
@@ -547,6 +549,13 @@ static const char R11_HLSL[] =
 "    sum += max(0, dot(v, N) - 0.01 * w) / (vv + 0.01);\n"
 "  }\n"
 "  return saturate(1 - ao_p.y * 2.0 * sum / K) * shadow;\n"
+"}\n"
+"float ps_ao(BO i) : SV_Target { float w; return ao_at(i, i.p.xy, w); }\n"
+"float2 ps_ao_h(BO i) : SV_Target {\n"	/* half size, with its distance: each sample on the centre of the window pixel whose distance it
+					 * takes (the 2x2's top left) - at the 2x2's centre, half a pixel off, the ground rebuilt from
+					 * depth came out striped (24 December 2026) */
+"  float2 pix = floor(i.p.xy) * 2 + 0.5; BO j = i; j.t = pix * out_size.zw;\n"
+"  float w; float a = ao_at(j, pix, w); return float2(a, w);\n"
 "}\n"
 /* MLR's drawing constants (b3), here for the post's searchlight beams too. */
 "cbuffer MF : register(b3) { float4 mf_fog; float4 mf_fp; float4 mf_amb; float4 mf_sun;\n"	/* fog colour; fog a, b, on; MLR's ambient and sun colours */
@@ -610,14 +619,29 @@ static const char R11_HLSL[] =
 "    c = saturate(c + (c - n * 0.25) * ao_p.w);\n"
 "  }\n"
 "  if (ao_p.z > 0.5 || sun.w > 0) {\n"	/* occlusion and sun shadow, blurred across pixels at about the same distance */
-"    float w = depth1(i.t), s = 0, n = 0;\n"
-"    [unroll] for (int y = -2; y <= 2; y++) [unroll] for (int x = -2; x <= 2; x++) {\n"
-"      float2 uv = i.t + float2(x, y) * out_size.zw;\n"
-"      float ww = depth1(uv);\n"
-"      float k = (w <= 0 || ww <= 0) ? (w <= 0 && ww <= 0 ? 1 : 0) : exp(-abs(ww - w) / (0.05 * w + 0.01));\n"
-"      s += AO.Load(int3(int2(uv * out_size.xy), 0)) * k; n += k;\n"
+"    float w = depth1(i.t), s = 0, n = 0, ao;\n"
+"    if (gb_p.y > 0.5) {\n"	/* ao_half: the 3x3 half-size samples about the pixel, each weighed by how near its distance is to the pixel's
+					 * (the same reach as the 5x5 below in 9 reads instead of 50) */
+"      float2 hp = i.t * gb_p.zw - 0.25;\n"	/* (half-size sample k stands at k + 0.25: its 2x2's top-left pixel, ps_ao_h) */
+"      int2 c = int2(floor(hp + 0.5)), hi = int2(gb_p.zw) - 1;\n"
+"      float2 a0 = AO.Load(int3(clamp(c, 0, hi), 0)).xy;\n"
+"      [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) {\n"
+"        float2 a = AO.Load(int3(clamp(c + int2(x, y), 0, hi), 0)).xy;\n"
+"        float2 d = abs(float2(c + int2(x, y)) - hp);\n"
+"        float k = saturate(1.5 - d.x) * saturate(1.5 - d.y);\n"	/* a tent by where the sample stands: the 2x2 blocks' edges smoothed */
+"        k *= (w <= 0 || a.y <= 0) ? (w <= 0 && a.y <= 0 ? 1 : 0) : exp(-abs(a.y - w) / (0.05 * w + 0.01));\n"
+"        s += a.x * k; n += k;\n"
+"      }\n"
+"      ao = n > 1e-3 ? s / n : a0.x;\n"	/* (a pixel unlike all of them - a thin edge: its own sample) */
+"    } else {\n"
+"      [unroll] for (int y = -2; y <= 2; y++) [unroll] for (int x = -2; x <= 2; x++) {\n"
+"        float2 uv = i.t + float2(x, y) * out_size.zw;\n"
+"        float ww = depth1(uv);\n"
+"        float k = (w <= 0 || ww <= 0) ? (w <= 0 && ww <= 0 ? 1 : 0) : exp(-abs(ww - w) / (0.05 * w + 0.01));\n"
+"        s += AO.Load(int3(int2(uv * out_size.xy), 0)) * k; n += k;\n"
+"      }\n"
+"      ao = n > 0 ? s / n : 1;\n"
 "    }\n"
-"    float ao = n > 0 ? s / n : 1;\n"
 "    if (ao_p2.y > 0) return float4(ao, ao, ao, 1);\n"
 "    c *= ao;\n"
 "  }\n"
@@ -1091,9 +1115,13 @@ static int r11_targets(void)
 		if (SUCCEEDED(hr)) hr = ID3D11Device_CreateShaderResourceView(R.dev, (ID3D11Resource *)R.dres, NULL, &R.dres_srv);
 	}
 	if (FAILED(hr)) { r11_fail("the distance target", hr); return 0; }
-	td.Width = R.w;
-	td.Height = R.h;
-	td.Format = DXGI_FORMAT_R8_UNORM;
+	/* The occlusion and sun shadow: at the window's size, or ([d3d11] ao_half) at half of it each way, with each
+	 * sample's distance beside it for the composite's depth-aware 3x3 - on the pods' R5 430 the full-size pass
+	 * and the composite's 5x5 over it were ~12 ms of a frame (24 December 2026). */
+	R.ao_half = cfg_int("d3d11", "ao_half", 0) != 0;
+	td.Width = R.ao_half ? (R.w + 1) / 2 : R.w;
+	td.Height = R.ao_half ? (R.h + 1) / 2 : R.h;
+	td.Format = R.ao_half ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R8_UNORM;
 	td.SampleDesc.Count = 1;
 	hr = ID3D11Device_CreateTexture2D(R.dev, &td, NULL, &R.aot);
 	if (SUCCEEDED(hr)) hr = ID3D11Device_CreateRenderTargetView(R.dev, (ID3D11Resource *)R.aot, NULL, &R.ao_rtv);
@@ -1208,10 +1236,10 @@ static int r11_core(const char *why)
 	ID3D10Blob_Release(b);
 	if (FAILED(hr)) { r11_fail("the blit shader", hr); goto out; }
 	{
-		static const char *const names[8] = { "ps_ao", "ps_post", "ps_dres", "ps_bright", "ps_blur_h", "ps_blur_v", "ps_wdist", "ps_glow" };
-		ID3D11PixelShader **outs[8] = { &R.ps_ao, &R.ps_post, &R.ps_dres, &R.ps_bright, &R.ps_blur_h, &R.ps_blur_v, &R.ps_wdist, &R.ps_glow };
+		static const char *const names[9] = { "ps_ao", "ps_post", "ps_dres", "ps_bright", "ps_blur_h", "ps_blur_v", "ps_wdist", "ps_glow", "ps_ao_h" };
+		ID3D11PixelShader **outs[9] = { &R.ps_ao, &R.ps_post, &R.ps_dres, &R.ps_bright, &R.ps_blur_h, &R.ps_blur_v, &R.ps_wdist, &R.ps_glow, &R.ps_ao_h };
 		int k;
-		for (k = 0; k < 8; k++) {
+		for (k = 0; k < 9; k++) {
 			if (!(b = r11_compile(names[k], "ps_5_0"))) { r11_fail("a post shader", E_FAIL); goto out; }
 			hr = ID3D11Device_CreatePixelShader(R.dev, ID3D10Blob_GetBufferPointer(b), ID3D10Blob_GetBufferSize(b), NULL, outs[k]);
 			ID3D10Blob_Release(b);
@@ -5031,6 +5059,9 @@ static int r11_present(struct dev *d)
 			ID3D11DeviceContext_IASetPrimitiveTopology(R.ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 			cp[36] = 1.0f;
 		}
+		if (R.ao_half) {	/* gb_p.yzw: the occlusion at half size, and that size */
+			cp[37] = 1.0f; cp[38] = (float)((R.w + 1) / 2); cp[39] = (float)((R.h + 1) / 2);
+		}
 		if (SUCCEEDED(ID3D11DeviceContext_Map(R.ctx, (ID3D11Resource *)R.cbp, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
 			memcpy(m.pData, cp, sizeof cp);
 			ID3D11DeviceContext_Unmap(R.ctx, (ID3D11Resource *)R.cbp, 0);
@@ -5050,7 +5081,12 @@ static int r11_present(struct dev *d)
 		ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
 		if (R.ssao || sun) {
 			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.ao_rtv, NULL);
-			ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_ao, NULL, 0);
+			ID3D11DeviceContext_PSSetShader(R.ctx, R.ao_half ? R.ps_ao_h : R.ps_ao, NULL, 0);
+			if (R.ao_half) {		/* half the size each way (the composite reads it by gb_p.zw) */
+				D3D11_VIEWPORT q = v;
+				q.Width = (float)((R.w + 1) / 2); q.Height = (float)((R.h + 1) / 2);
+				ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &q);
+			}
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
 			if (cp[22] > 0.5f) {
 				ID3D11DeviceContext_PSSetShaderResources(R.ctx, 6, 1, &R.smap_srv);
@@ -5060,6 +5096,7 @@ static int r11_present(struct dev *d)
 			if (cp[36] > 0.5f) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 7, 1, &R.gb_srv);
 			if (cp[60] > 0.5f) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 13, 1, &R.lk_srv);
 			ID3D11DeviceContext_Draw(R.ctx, 3, 0);
+			if (R.ao_half) ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
 		}
 		if (R.bloom > 0) {			/* bright part, blurred across, then down */
 			D3D11_VIEWPORT q = v;

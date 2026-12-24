@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Ultimate: shadows and ambient occlusion at half the size.** `[d3d11]
+  ao_half = 1` runs the occlusion and sun-shadow pass on a quarter of the
+  pixels, each sample kept with its distance, and the composite takes the 3x3
+  of them about each pixel by a tent and by distance - 9 reads instead of the
+  5x5's 50. On the first pod (R5 430, 1920x1080, BigCity): sun shadows 47 ->
+  61 fps, ambient occlusion 37.5 -> 54, both 38 -> 53-57. The pods' *Sun
+  shadows* setting uses it, and a new *Sun shadows and ambient occlusion*.
+
 - **Ultimate's HD textures compressed for the card.** `texbc.exe` makes each
   picture of the HD pack a DDS file - BC1 when opaque, BC3 with alpha, every
   mip level built ahead - and the shim draws it in the picture's place

@@ -61,7 +61,7 @@ Windows). The 3D 'Mechs are the Mech Bay's models (`game\profiles\mechbay\models
 | `[radar]` | `rotate` = 0, 90 or 270 |
 | `[plasma]` | `port` = auto / COMn / 0, `kind` = auto / bitmap / rects, `baud`, `preview` |
 | `[controls]` | `rio` - the RIO board's COM port, checked by the health report |
-| `[graphics]` | `ultimate` = fast (default) / shadows / full - Ultimate's renderer on this pod, written into its `shim.ini` as `[d3d11.ctcl2]` when the game starts. On the pods' R5 430 at 2560x1080: fast 65-67 fps, shadows 49, full (the release's own) 8-10 |
+| `[graphics]` | `ultimate` = fast (default) / shadows / shadows_ao / full - Ultimate's renderer on this pod, written into its `shim.ini` as `[d3d11.ctcl2]` when the game starts. On the pods' R5 430 at 1920x1080 (BigCity): fast 66-74 fps, shadows (sun shadows at half size) 59-61, shadows_ao (and ambient occlusion) 53-57, full (the release's own) 8-10 |
 
 ## The pilots server
 
