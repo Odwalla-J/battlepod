@@ -63,6 +63,24 @@ Windows). The 3D 'Mechs are the Mech Bay's models (`game\profiles\mechbay\models
 | `[controls]` | `rio` - the RIO board's COM port, checked by the health report |
 | `[graphics]` | `ultimate` = fast (default) / shadows / shadows_ao / full - Ultimate's renderer on this pod, written into its `shim.ini` as `[d3d11.ctcl2]` when the game starts. On the pods' R5 430 at 1920x1080 (BigCity): fast 66-74 fps, shadows (sun shadows at half size) 59-61, shadows_ao (and ambient occlusion) 53-57, full (the release's own) 8-10 |
 
+| `[preload]` | `on` = 1 (default) / 0 - the games' files read into memory after start-up (below); the console's `console.ini` has it too |
+
+## Starting fast after power-on
+
+The centre's PCs have 16 GB and mechanical disks. After start-up the pod reads the games' folders once
+(`common/preload.py`, 5.5 GB in about 4.5 minutes on a pod; the console its MW4 copies, 4.3 GB), so
+Windows keeps them in memory; it runs at the lowest I/O priority and waits whenever a game is starting
+or running - on a mechanical disk even that priority costs a game a seek at every turn. Both programs
+also start PowerShell once at start-up (`mw4.warm`): the launcher's process list asks it, and its first
+start after power-on was most of the first setup's delay.
+
+When the operator picks Firestorm or Ultimate, each pod in service starts its MW4 behind its splash, and
+the console starts the game's console (hidden) for those pods once their MW4 is up - before the setup
+rather than at it. The setup finds them running and keeps them; with other pods seated the game's
+console starts again, as before. The game's console draws nothing anyone sees, so it runs without
+Direct3D 11 (`[d3d11.ctcl1] enable = 0`). Measured on the first console and pod, Ultimate's first match
+after power-on: the setup to ready 36.6 s before, 11.2 s with the pick 40 s ahead of it.
+
 ## The pilots server
 
 ```

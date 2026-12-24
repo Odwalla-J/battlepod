@@ -8,6 +8,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **TeslaTech: the first match after power-on ready in 11 s, not 37.** The pod
+  and the console read the games' files into memory after start-up, at the
+  lowest I/O priority and waiting whenever a game starts or runs (a match set
+  up while the preload read had taken 104 s); both start PowerShell once at
+  start-up, which the launcher's process list asks and whose first start after
+  power-on was slow; picking Firestorm or Ultimate starts each pod's MW4 behind
+  its splash, and the game's console for those pods once they are up, so the
+  setup finds them running; the game's console, hidden, runs without Direct3D
+  11 (~10 s of its first start); and its preparation asks Windows for its
+  processes once instead of three times. Measured on the first console and pod:
+  Ultimate's setup to ready after power-on 36.6 s -> 11.2 s. Red Planet's
+  34 s start was measured too: the same warm or cold - the original game's own
+  start-up in real time, not loading.
+
 - **Even frame pacing on the pods (120 Hz).** `[shim] min_refreshes = N`
   (or `auto`: as many as still give 60 fps - 2 at 120 and 144 Hz) lets each
   frame go no sooner than N of the desktop's refreshes after the last, by the

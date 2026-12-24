@@ -310,6 +310,31 @@ class Console:
         for ip, b in targets:
             self.reconcile(ip, b)
         self.bump()
+        if getattr(games.adapter(self.game), "MW4", False):
+            threading.Thread(target=self._mw4_ahead, args=(self.game,), name="mw4-ahead", daemon=True).start()
+
+    def _mw4_ahead(self, gid):
+        """Firestorm or Ultimate chosen: the game's console started now for the pods in service, once their MW4
+        is up (they start it at the choice) - its first start after power-on is the longest wait of a match's
+        preparation, and the operator seating the pilots hides it. The setup finds it running for the same pods
+        and keeps it (another set of pods: it starts again, as before). Nothing if a setup comes first."""
+        from ..games import mw4
+        until = time.time() + 90
+        while True:
+            if self.game != gid or self.match:
+                return
+            pods = sorted((p for p in self.pod_list() if p["num"] and p["online"] and p["service"]), key=lambda p: p["num"])
+            if pods and all(p.get("game_running") for p in pods):
+                break
+            if time.time() > until:
+                return
+            time.sleep(1)
+        time.sleep(3)                   # their MW4 listening
+        with mw4.PREP_LOCK:
+            if self.game != gid or self.match:
+                return
+            log.info("the game's console started ahead, for pods %s", ", ".join(str(p["num"]) for p in pods))
+            mw4.start_console(gid, [{"pod": p["num"], "address": p["address"]} for p in pods])
 
     # ------------------------------------------------------------ matches
     def setup_for(self, gid):
@@ -1051,6 +1076,14 @@ class Console:
         subprocess.Popen([sys.executable, boot, "server"], cwd=conf.ROOT, creationflags=0x08000000)
         log.info("the pilots server started on this PC")
 
+    def preload_busy(self):
+        """A match starting or running (the preload waits): launching, running, or set up and still preparing."""
+        m = self.match
+        if not m:
+            return False
+        return m["status"] in ("launching", "running") or (
+            m["status"] == "setup" and getattr(m.get("runner"), "phase", "") in ("preparing", "starting", "connecting", "loading"))
+
     def run(self):
         threading.Thread(target=self.start_server, name="server-start", daemon=True).start()
         for target in (self.who_loop, self.beacon_loop):
@@ -1058,6 +1091,10 @@ class Console:
         if self.want_browser:
             threading.Thread(target=self.browser_loop, name="browser", daemon=True).start()
             threading.Thread(target=self.spectator_loop, name="spectator", daemon=True).start()
+        if self.s.get("preload", "on", "1") != "0":     # the games' consoles into memory (common/preload.py)
+            from ..common import preload
+            preload.start([conf.find_dir(d) for d in ("game-combined", "game", "launcher", "python")], busy=self.preload_busy)
+        threading.Thread(target=games.mw4.warm, args=(True,), name="mw4-warm", daemon=True).start()
         self.serve()
 
 

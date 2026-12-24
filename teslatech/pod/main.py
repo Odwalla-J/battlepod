@@ -284,6 +284,7 @@ class Pod:
                 [sys.executable, "-c", "import time; time.sleep(86400)"], creationflags=0x08000000)
             return
         self.game_ad = ad
+        self.started_at = time.time()       # (the preload waits a while: the game is reading its files)
         self.view_node = (run or {}).get("seat")           # (whose view the cockpit shares: /view.mjpg)
         self.proc = ad.pod_start(self.s, self.windowed, run)
         if not getattr(ad, "MW4", False):
@@ -313,9 +314,22 @@ class Pod:
         gid = b.get("game")
         if gid and not game(gid):
             raise ValueError("no such game: %s" % gid)
-        self.stop_game()
+        ad = games.adapter(gid) if gid else None
+        if not (getattr(ad, "MW4", False) and self.game_ad is ad and self.game_running()):
+            self.stop_game()
         self.set_view(state=proto.SELECTED if gid else proto.IDLE, game=gid or None, seat=None, match=None,
                       result=None)
+        # Firestorm or Ultimate chosen: the pod's MW4 starts now, behind the splash, rather than at the setup -
+        # its first start after power-on is the longest part of a match's preparation (the console's MW4 waits
+        # for it), and the operator seating the pilots meanwhile hides it. The setup keeps it (cmd_setup).
+        if getattr(ad, "MW4", False) and self.service and not self.game_running():
+            def ahead():            # (on a thread: its first start after power-on outlasts the console's asking)
+                try:
+                    if self.v["game"] == gid and not self.game_running():
+                        self.start_game()
+                except (OSError, ValueError) as e:
+                    log.info("%s not started ahead: %s", gid, e)
+            threading.Thread(target=ahead, name="mw4-ahead", daemon=True).start()
 
     def cmd_setup(self, b):
         gid = b.get("game") or self.v["game"]
@@ -766,6 +780,13 @@ class Pod:
         for target in ((self.beacon_loop, self.who_loop) if os.environ.get("TESLATECH_SIM_HEADLESS")
                        else (self.render_loop, self.beacon_loop, self.who_loop)):
             threading.Thread(target=target, name=target.__name__, daemon=True).start()
+        if self.s.get("preload", "on", "1") != "0" and not SIM_ADDR:     # the games' files into memory (common/preload.py)
+            from ..common import preload
+            preload.start([conf.find_dir(d) for d in ("game-combined", "game", "redplanet", "battletech", "rp4", "python")],
+                          busy=lambda: self.v["state"] in (proto.SETUP, proto.LAUNCHING, proto.INGAME)
+                          or time.time() - getattr(self, "started_at", 0) < 30)    # (not game_running: MW4 runs on between matches)
+        if not SIM_ADDR:            # what the first Firestorm or Ultimate setup would wait for, done now
+            threading.Thread(target=games.mw4.warm, name="mw4-warm", daemon=True).start()
         self.changed.set()
         self.serve()
 

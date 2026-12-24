@@ -139,6 +139,57 @@ def camera_on(seats):
     return not any(fsl.on_this_pc(s["address"]) for s in seats)
 
 
+def start_console(edition, seats, say=log.info):
+    """The game's console - MW4 as ctcl1, hidden - started for these seats (pod numbers and addresses),
+    with the report printer and the camera's station; started again if the pods it lists changed, left as it
+    is if it runs for them already. Under PREP_LOCK. The camera (on or off) returned."""
+    camera = camera_on(seats)
+    changed = write_teslas(edition, seats, camera)
+    running = launcher_module("fslauncher").processes(fresh=True)    # (once: each asking starts PowerShell)
+    procs = [p for p in running if p["role"] in ("console",)]
+    if procs and changed:
+        say("the pods changed: the console starts again")
+        subprocess.run(["taskkill", "/F"] + sum([["/PID", str(p["pid"])] for p in procs], []),
+                       capture_output=True, creationflags=NO_WINDOW)
+        time.sleep(2)
+        procs = []
+    if not procs:
+        game = folder(edition)
+        shim = launcher_module("fslauncher").Ini(os.path.join(game, "shim.ini"))
+        shim.set("profiles", "fill_console", "0")      # TeslaTech seats the pilots, not the shim's clicks
+        # The game's console runs hidden: nothing of its own drawing is seen, so no Direct3D 11 device
+        # for it - on the console PC (R5 240) making that device and its shaders was ~10 s of its
+        # first start after power-on, of the ~26 s the pods wait for it (24 December 2026).
+        shim.set("d3d11.ctcl1", "enable", "0")
+        if camera:
+            shim.set("rio.ctcl3", "control_port", "9102")     # (the console's is 9101)
+            mon = spectator_monitor()
+            if mon:
+                shim.set("main.ctcl3", "fullscreen", "1")
+                shim.set("main.ctcl3", "monitor", str(mon["n"]))
+        shim.save()
+        if not any(p["role"] == "report printer" for p in running):
+            # VWE's report printer: the pods write their match records (the scoreboard) for it
+            pr = subprocess.STARTUPINFO()
+            pr.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            pr.wShowWindow = 7          # SW_SHOWMINNOACTIVE
+            subprocess.Popen([os.path.join(game, "fsrun.exe"), "-exe", "mw4print.exe"], cwd=game,
+                             startupinfo=pr, creationflags=NO_WINDOW)
+        if camera and not any(p["role"] == "pod launcher" for p in running):
+            say("starting the spectator camera's station")
+            subprocess.Popen([os.path.join(game, "fsrun.exe"), "-exe", "Launcher.exe"], cwd=game,
+                             creationflags=NO_WINDOW)
+            time.sleep(4)
+        say("starting the game's console")
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 4          # SW_SHOWNOACTIVATE: never taking the kiosk's front
+        subprocess.Popen([os.path.join(game, "fsrun.exe"), "-ctcltype", "1", "/gosnoblade"], cwd=game,
+                         startupinfo=si, creationflags=NO_WINDOW)
+        time.sleep(5)           # its process up before another preparation looks for it
+    return camera
+
+
 def write_teslas(edition, seats, camera=False):
     """[teslas] in the edition's ctcl.ini: the seated pods, in pod order,
     named PodN; this PC's own pod (a one-PC centre) as the launcher lists it;
@@ -292,46 +343,7 @@ class MW4Match:
             self._log("not ready: %s" % e)
 
     def _start_console(self):
-            self.camera = camera_on(self.seats)
-            changed = write_teslas(self.edition, self.seats, self.camera)
-            procs = console_procs()
-            if procs and changed:
-                self._log("the pods changed: the console starts again")
-                subprocess.run(["taskkill", "/F"] + sum([["/PID", str(p["pid"])] for p in procs], []),
-                               capture_output=True, creationflags=NO_WINDOW)
-                time.sleep(2)
-                procs = []
-            if not procs:
-                game = folder(self.edition)
-                shim = launcher_module("fslauncher").Ini(os.path.join(game, "shim.ini"))
-                shim.set("profiles", "fill_console", "0")      # TeslaTech seats the pilots, not the shim's clicks
-                if self.camera:
-                    shim.set("rio.ctcl3", "control_port", "9102")     # (the console's is 9101)
-                    mon = spectator_monitor()
-                    if mon:
-                        shim.set("main.ctcl3", "fullscreen", "1")
-                        shim.set("main.ctcl3", "monitor", str(mon["n"]))
-                shim.save()
-                if not any(p["role"] == "report printer" for p in launcher_module("fslauncher").processes(fresh=True)):
-                    # VWE's report printer: the pods write their match records (the scoreboard) for it
-                    pr = subprocess.STARTUPINFO()
-                    pr.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                    pr.wShowWindow = 7          # SW_SHOWMINNOACTIVE
-                    subprocess.Popen([os.path.join(game, "fsrun.exe"), "-exe", "mw4print.exe"], cwd=game,
-                                     startupinfo=pr, creationflags=NO_WINDOW)
-                if self.camera and not any(p["role"] == "pod launcher"
-                                           for p in launcher_module("fslauncher").processes(fresh=True)):
-                    self._log("starting the spectator camera's station")
-                    subprocess.Popen([os.path.join(game, "fsrun.exe"), "-exe", "Launcher.exe"], cwd=game,
-                                     creationflags=NO_WINDOW)
-                    time.sleep(4)
-                self._log("starting the game's console")
-                si = subprocess.STARTUPINFO()
-                si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                si.wShowWindow = 4          # SW_SHOWNOACTIVATE: never taking the kiosk's front
-                subprocess.Popen([os.path.join(game, "fsrun.exe"), "-ctcltype", "1", "/gosnoblade"], cwd=game,
-                                 startupinfo=si, creationflags=NO_WINDOW)
-                time.sleep(5)           # its process up before another preparation looks for it
+        self.camera = start_console(self.edition, self.seats, self._log)
 
     def console_pods(self):
         try:
@@ -590,6 +602,22 @@ def pod_game_path(game):
         return
     conf.set_ini(ini, "Games", "1", want + args)
     log.info("ctcl.ini: the pod's game is %s", want)
+
+
+def warm(console=False):
+    """What the first Firestorm or Ultimate setup after power-on waits for, done beforehand (in the background,
+    at start-up): the launcher's modules imported, and Windows asked for its processes once - that starts
+    PowerShell, whose first start after power-on is slow. On the first pod the first setup took 6.7 s before
+    its game side even started, a later one 1.1 s (24 December 2026)."""
+    t0 = time.time()
+    try:
+        launcher_module("fslauncher").processes(fresh=True)
+        if console:
+            launcher_module("console")
+    except Exception as e:      # (only a head start: the setup does it all again if this fails)
+        log.info("warm-up: %s", e)
+        return
+    log.info("warm-up: the launcher's modules and the process list ready in %.1f s", time.time() - t0)
 
 
 def stop_pod_side():
