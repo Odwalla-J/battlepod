@@ -15,7 +15,7 @@
 #   - no Windows on screen at power-on or off: no boot logo or spinner, no
 #     "Welcome", name or "Shutting down", no picture behind the sign-in
 #   - USB devices (MFDs, plasma sign, RIO) never powered down to save energy
-#   - opens the firewall for TeslaTech's ports on the centre's network
+#   - opens the firewall for TeslaTech's ports and the games' programs on the centre's network
 #   - locks it down: no Task Manager, and nothing on Ctrl+Alt+Del's screen but
 #     restart and shut down (no lock, switch user, sign out, change password);
 #     Edge's kiosk window cannot be left for the browser around it
@@ -180,6 +180,24 @@ foreach ($r in $rules) {
     Step "firewall: $($r.n) ($($r.p) $($r.port)), from the local subnet" {
         Get-NetFirewallRule -DisplayName $r.n -ErrorAction SilentlyContinue | Remove-NetFirewallRule
         New-NetFirewallRule -DisplayName $r.n -Direction Inbound -Protocol $r.p -LocalPort $r.port `
+            -RemoteAddress LocalSubnet -Profile Any -Action Allow | Out-Null
+    }
+}
+# The games network on ports of their own - the BattleTech 3.0 and Red Planet hubs (TeslaTech's Python,
+# on the console), Red Planet 4's rpl4opt on each pod, Firestorm's MW4 and its DirectPlay (ports it picks
+# as it goes) - so each program is let in from the centre's network, whatever its port. A kiosk has no
+# desktop for Windows' "allow access?" question, which would otherwise block them unseen.
+$progs = @(Join-Path $Root "python\python.exe"; Join-Path $Root "python\pythonw.exe")
+foreach ($d in "game", "game-combined", "battletech", "redplanet", "rp4\game") {
+    $dir = Join-Path $Root $d
+    if (Test-Path $dir) { $progs += Get-ChildItem -Path $dir -Filter *.exe -File | ForEach-Object FullName }
+}
+$progs += @("$env:WINDIR\SysWOW64\dplaysvr.exe", "$env:WINDIR\System32\dplaysvr.exe") | Where-Object { Test-Path $_ }
+Step "firewall: the games' own programs ($($progs.Count)), from the local subnet" {
+    Get-NetFirewallRule -DisplayName "TeslaTech program: *" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+    foreach ($p in $progs) {
+        $rel = if ($p.StartsWith($Root)) { $p.Substring($Root.Length).TrimStart("\") } else { Split-Path $p -Leaf }
+        New-NetFirewallRule -DisplayName "TeslaTech program: $rel" -Direction Inbound -Program $p `
             -RemoteAddress LocalSubnet -Profile Any -Action Allow | Out-Null
     }
 }

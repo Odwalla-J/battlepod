@@ -102,7 +102,7 @@ will run TeslaTech. Leave out `-Address` while the PCs are on another network
 | Windows quietened | `tidy-windows.ps1`, below |
 | Time zone | `-TimeZone`, Windows' name for it (default `Eastern Standard Time`; `tzutil /l` lists them, `""` leaves it) |
 | Pod number | `data\pod.ini`; the console can change it later |
-| Kiosk | `setup-kiosk.ps1`: automatic sign-in, TeslaTech as the account's shell (no desktop, no taskbar), no sleep or screen-off, USB and PCIe power saving off, TeslaTech's firewall rules (local subnet only), no Task Manager, Ctrl+Alt+Del with only restart and shut down; nothing of Windows on screen at power-on or off - no boot logo or spinner, no "Welcome", account name or "Shutting down", a black sign-in screen (the PC's own logo, before Windows, is the BIOS's) |
+| Kiosk | `setup-kiosk.ps1`: automatic sign-in, TeslaTech as the account's shell (no desktop, no taskbar), no sleep or screen-off, USB and PCIe power saving off, TeslaTech's firewall rules (local subnet only) - its own ports, and each game's programs whatever port they use (the BattleTech 3.0 and Red Planet hubs, Red Planet 4's `rpl4opt`, MW4 and DirectPlay), no Task Manager, Ctrl+Alt+Del with only restart and shut down; nothing of Windows on screen at power-on or off - no boot logo or spinner, no "Welcome", account name or "Shutting down", a black sign-in screen (the PC's own logo, before Windows, is the BIOS's) |
 | Name | TT-POD1..16 or TT-CONSOLE (`-KeepName` to leave it) |
 | Address | with `-Address auto`: 10.10.0.10 for the console, 10.10.0.(10+N) for pod N - .11 to .26 - no gateway, the network Private (`-Adapter` names the console's centre adapter) |
 

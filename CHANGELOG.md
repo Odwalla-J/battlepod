@@ -345,6 +345,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Set-up kit: matches across PCs.** The kiosk opened only TeslaTech's own
+  ports, so Windows' firewall would have stopped every game's network - the
+  BattleTech 3.0 and Red Planet hubs on the console (5170, 5171), Red Planet
+  4's `rpl4opt` on the pods (1501), MW4 and DirectPlay - with no desktop to
+  show Windows' question. Each game program now has its own rule, from the
+  local subnet. Checked: a BattleTech 3.0 match run from the real console on
+  the real pod (pod 1 joined the console's hub, 5 minutes, two CPU pilots,
+  ended with the standings); the cockpit took about 6% of the i5-4590 and
+  10% of the R5 430.
+
 - **Set-up kit, on its first real PC.** `setup-kiosk.ps1` made registry keys
   with `New-Item -Force`, which empties a key that already exists: it wiped
   the account's own Winlogon values (restored by hand on that pod) and stopped
