@@ -117,6 +117,7 @@ static struct {
 	ID3D11Buffer *cbp;
 	int ssao;
 	float ao_radius, ao_strength, sharpen;
+	int ao_taps;		/* [d3d11] ssao_taps: the occlusion's samples a pixel (4-12, 12 as before) */
 	/* bloom: two quarter-size pictures, the bright part and its blur */
 	ID3D11Texture2D *bla, *blb;
 	ID3D11RenderTargetView *bla_rtv, *blb_rtv;
@@ -496,7 +497,7 @@ static const char R11_HLSL[] =
 "  if (sun.w <= 0 || dot(N, sun.xyz) <= 0.05) return 1;\n"
 "  return min(sun_vis0(P, N, uv0, noise), baked_sun(P));\n"
 "}\n"
-"float ao_at(BO i, float2 pix, out float wo) {\n"	/* the occlusion and sun shadow at i.t (pix: the window's pixel there); wo its distance */
+"float ao_at(BO i, float2 pix, float2 npix, out float wo) {\n"	/* the occlusion and sun shadow at i.t (pix: the window's pixel there; npix: where its rotation comes from); wo its distance */
 "  wo = depth1(i.t);\n"
 "  if (ao_p2.y > 2.5 && ao_p2.y < 4.5 && sun_p.z > 0.5) {\n"	/* ssao_debug=3: each pixel's depth from the sun against the map's (grey = equal, white = in front) */
 "    float w0 = depth1(i.t); if (w0 <= 0) return 0;\n"
@@ -526,7 +527,7 @@ static const char R11_HLSL[] =
 "  }\n"
 "  if (ao_p2.y > 4.5) return sun_vis(P, N, i.t, 0.5);\n"	/* ssao_debug=5: the sun's shadows alone */
 "  if (ao_p2.y > 3.5) return saturate(dot(N, sun.xyz));\n"	/* ssao_debug=4: how squarely each surface faces the sun */
-"  float noise = frac(52.9829189 * frac(dot(pix, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
+"  float noise = frac(52.9829189 * frac(dot(npix, float2(0.06711056, 0.00583715))) + ao_p2.x * 0.618034);\n"
 "  float vis = sun_vis(P, N, i.t, noise), shadow = lerp(1 - sun.w, 1, vis);\n"
 "  if (kind > 0.5 && kind < 1.5 && lt_amb.w > 0.5 && vis < 1) {\n"	/* a lit object: the shadow takes the sun's light away, as the game's baked shade does */
 "    float nl = saturate(dot(N, sun.xyz)), la = dot(lt_amb.rgb, 0.333), ls = dot(lt_sun.rgb, 0.333) * nl;\n"
@@ -536,8 +537,8 @@ static const char R11_HLSL[] =
 "  float rpx = R * cam.x * 0.5 * out_size.x / w;\n"
 "  if (ao_p.z < 0.5 || rpx < 2) return shadow;\n"
 "  rpx = min(rpx, 80);\n"
-"  float sum = 0; const int K = 12;\n"
-"  [unroll] for (int k = 0; k < K; k++) {\n"
+"  float sum = 0; int K = lk_r3.w > 0.5 ? (int)clamp(lk_r3.w, 4, 12) : 12;\n"	/* [d3d11] ssao_taps */
+"  [unroll] for (int k = 0; k < 12; k++) { if (k >= K) break;\n"
 "    float a = (k + noise) * 2.39996323;\n"
 "    float r = sqrt((k + 0.5) / K) * rpx;\n"
 "    float2 uv = i.t + float2(cos(a), sin(a)) * r * px;\n"
@@ -550,12 +551,12 @@ static const char R11_HLSL[] =
 "  }\n"
 "  return saturate(1 - ao_p.y * 2.0 * sum / K) * shadow;\n"
 "}\n"
-"float ps_ao(BO i) : SV_Target { float w; return ao_at(i, i.p.xy, w); }\n"
+"float ps_ao(BO i) : SV_Target { float w; return ao_at(i, i.p.xy, i.p.xy, w); }\n"
 "float2 ps_ao_h(BO i) : SV_Target {\n"	/* half size, with its distance: each sample on the centre of the window pixel whose distance it
 					 * takes (the 2x2's top left) - at the 2x2's centre, half a pixel off, the ground rebuilt from
 					 * depth came out striped (24 December 2026) */
 "  float2 pix = floor(i.p.xy) * 2 + 0.5; BO j = i; j.t = pix * out_size.zw;\n"
-"  float w; float a = ao_at(j, pix, w); return float2(a, w);\n"
+"  float w; float a = ao_at(j, pix, i.p.xy, w); return float2(a, w);\n"	/* (its rotation from the half-size pixel: from the window's, every second one, it lined up into diagonal hatching) */
 "}\n"
 /* MLR's drawing constants (b3), here for the post's searchlight beams too. */
 "cbuffer MF : register(b3) { float4 mf_fog; float4 mf_fp; float4 mf_amb; float4 mf_sun;\n"	/* fog colour; fog a, b, on; MLR's ambient and sun colours */
@@ -1569,6 +1570,9 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			R.ssao = cfg_int("d3d11", "ssao", 1);
 			cfg_str("d3d11", "ssao_radius", "3.0", v, sizeof v); R.ao_radius = (float)atof(v);
 			cfg_str("d3d11", "ssao_strength", "1.5", v, sizeof v); R.ao_strength = (float)atof(v);
+			R.ao_taps = cfg_int("d3d11", "ssao_taps", 12);
+			if (R.ao_taps < 4) R.ao_taps = 4;
+			if (R.ao_taps > 12) R.ao_taps = 12;
 			cfg_str("d3d11", "sharpen", "0", v, sizeof v); R.sharpen = (float)atof(v);
 			cfg_str("d3d11", "bloom", "0.12", v, sizeof v); R.bloom = (float)atof(v);
 			cfg_str("d3d11", "bloom_threshold", "0.85", v, sizeof v); R.bloom_thr = (float)atof(v);
@@ -3199,6 +3203,7 @@ static void r11_ctl(const char *s)
 	if (!strcmp(name, "sun")) R.sun_on = v != 0;
 	else if (!strcmp(name, "strength")) R.sun_strength = v;
 	else if (!strcmp(name, "ssao")) R.ssao = v != 0;
+	else if (!strcmp(name, "taps") && v >= 4 && v <= 12) R.ao_taps = (int)v;	/* ssao_taps */
 	else if (!strcmp(name, "debug")) g_r11_dbg = (int)v;
 	else if (!strcmp(name, "fogscale") && v >= 0.25f && v <= 10.0f) R.fog_scale = v;
 	else if (!strcmp(name, "groundsharpen")) R.det_sharpen = v / 100.0f;
@@ -5053,6 +5058,7 @@ static int r11_present(struct dev *d)
 			}
 		}
 		cp[62] = R.glow;	/* weapon glow (lk_r3.z) */
+		cp[63] = (float)R.ao_taps;	/* the occlusion's samples (lk_r3.w) */
 		if (R.beams > 0 && R.mlr_replace && R.mlr_lights) cp[61] = R.beams * 0.000005f;	/* beams: per metre (100 = 0.05%: 1% made a 200 m beam a glare) */
 		if (R.mlr_gbuffer && (R.ssao || sun)) {
 			{ uint32_t t0 = qpc_us(); r11_mlr_draw(NULL, 1); R.t_us[2] += qpc_us() - t0; }

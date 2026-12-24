@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Ultimate: ambient occlusion's samples a setting.** `[d3d11] ssao_taps`
+  (4-12, 12 as before; the control port's `r11 taps N` live). The pods'
+  *Sun shadows and ambient occlusion* uses 6: by turns in one match, BigCity
+  49.3 -> 56.8 fps unpaced, Coliseum 53.9 -> 60.2; the frame looks the same.
+  At half size each sample's rotation now comes from its own pixel (it had
+  lined up into a faint hatching).
+
 - **The pods' MW4 above the PC's other programs.** `[shim] priority =
   above_normal` (or `high`); TeslaTech pods set it in `[shim.ctcl2]`. On the
   first pod, Factory, Normal and Above normal by turns in one match: the same

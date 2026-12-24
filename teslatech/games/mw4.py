@@ -547,7 +547,7 @@ GRAPHICS = {
     "shadows": ["scale=1", "msaa=1", "ssao=0", "sun_far_range=0", "sun_map_size=1024", "mlr_gbuffer=0",
                 "mlr_shadows=0", "ao_half=1"],
     "shadows_ao": ["scale=1", "msaa=1", "ssao=1", "sun_far_range=0", "sun_map_size=1024", "mlr_gbuffer=0",
-                   "mlr_shadows=0", "ao_half=1"],
+                   "mlr_shadows=0", "ao_half=1", "ssao_taps=6"],     # (6 taps, not 12: 2-2.7 ms less, unpaced 49 -> 57 fps on BigCity)
     "full": [],                     # the shim.ini's own [d3d11], as on a strong card
 }
 
