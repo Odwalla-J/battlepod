@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Mech Bay: every game's garage on a computer too.** On the TeslaTech pilots
+  server (`:8770/mechbay/`) the desktop page now has the phone's game buttons
+  in its header - Firestorm & Ultimate, BattleTech 3.0, Red Planet, Red Planet
+  4.0. Another game's garage shows its five slots and that game's own settings
+  (BattleTech 3.0: chassis, then variant), the model in 3D in the colours
+  chosen with its stats and loadout over it, and Save, Make primary and Empty
+  slot as on the phone; the bay opens on the game last chosen. The launcher's
+  own bay (`:8765`) keeps the Firestorm garage alone, without the buttons.
+
 - **BattleTech 3.0: watching while down.** A pilot whose 'Mech is destroyed no
   longer looks at a black screen until it drops in again (or, out of the
   battle, to the match's end): their cockpit shows the battle through another
