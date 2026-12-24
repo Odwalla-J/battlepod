@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Set-up kit: no Windows on screen, and the time zone.** A pod or the
+  console now shows nothing of Windows between the PC's own logo and
+  TeslaTech: no Windows logo or spinner (boot graphics off), no "Welcome",
+  account name or "Shutting down", and a black sign-in screen - `-Undo` brings
+  them back. `install.ps1 -TimeZone` sets the centre's time zone (default
+  Eastern; the first pod came set to Pacific). On a mechanical system disk
+  SysMain now stays on: its ReadyBoot shortens every start. Tried on the first
+  real pod (OptiPlex 7020, R5 430, WD 500 GB disk): about 75 s from a restart
+  to the pod's screen, 33 s of it shutdown and the BIOS.
+
 - **Mech Bay: every game's garage on a computer too.** On the TeslaTech pilots
   server (`:8770/mechbay/`) the desktop page now has the phone's game buttons
   in its header - Firestorm & Ultimate, BattleTech 3.0, Red Planet, Red Planet
@@ -334,6 +344,15 @@ All notable changes to this project are documented here. The format follows
   controls its racer takes.
 
 ### Fixed
+
+- **Set-up kit, on its first real PC.** `setup-kiosk.ps1` made registry keys
+  with `New-Item -Force`, which empties a key that already exists: it wiped
+  the account's own Winlogon values (restored by hand on that pod) and stopped
+  at the notifications key; keys are now made only when missing. And
+  `install.ps1` wrote `data\pod.ini` as Windows PowerShell's UTF-8, with a
+  byte-order mark, so the pod read no `[pod]` section and showed POD NUMBER
+  NOT SET: the file is written without one now, and TeslaTech's settings read
+  either.
 
 - **Shots landing at 'Mechs' feet.** The crosshair's answer took a 'Mech as a
   cylinder 6.8 m above its position and 7.2 below - 3 m into the ground, so a

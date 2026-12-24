@@ -12,6 +12,8 @@
 #   - makes TeslaTech that account's shell in place of the desktop: Explorer
 #     never starts (per-user Winlogon\Shell - works on Windows 10 Home)
 #   - no sleep, no screen off, no screen saver, no notifications
+#   - no Windows on screen at power-on or off: no boot logo or spinner, no
+#     "Welcome", name or "Shutting down", no picture behind the sign-in
 #   - USB devices (MFDs, plasma sign, RIO) never powered down to save energy
 #   - opens the firewall for TeslaTech's ports on the centre's network
 #   - locks it down: no Task Manager, and nothing on Ctrl+Alt+Del's screen but
@@ -37,6 +39,8 @@ $shell = "`"$pyw`" `"$boot`" $Role"
 function Step($what, [scriptblock]$do) {
     if ($Apply) { & $do; Write-Output "done: $what" } else { Write-Output "would: $what" }
 }
+# A registry key, made if it is missing (New-Item -Force on a key that exists empties it: its values and subkeys go).
+function Key([string]$Path) { if (-not (Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null } }
 
 if (-not $Apply) { Write-Output "(a dry run: nothing is changed without -Apply)" }
 if ($Apply) {
@@ -49,6 +53,8 @@ if ($Apply) {
 $policies = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System"
 $explorerPol = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
 $edgePol = "HKLM:\SOFTWARE\Policies\Microsoft\Edge"
+$sysPol = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+$logonPol = "HKLM:\SOFTWARE\Policies\Microsoft\Windows\System"
 
 # The MFDs, plasma sign and RIO are USB-serial boards: Windows must never
 # power them down to save energy, or one drops out in the middle of a match.
@@ -79,6 +85,13 @@ if ($Undo) {
         Remove-ItemProperty -Path $winlogon -Name DefaultPassword -ErrorAction SilentlyContinue
     }
     Step "USB power saving back to Windows' defaults" { UsbPowerSaving 1 }
+    Step "Windows' boot logo, spinner and messages back" {
+        bcdedit.exe /deletevalue "{globalsettings}" bootuxdisabled | Out-Null
+        bcdedit.exe /deletevalue "{current}" quietboot | Out-Null
+        Remove-ItemProperty -Path $sysPol -Name DisableStatusMessages -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $sysPol -Name DontDisplayUserName -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $logonPol -Name DisableLogonBackgroundImage -ErrorAction SilentlyContinue
+    }
     Step "TeslaTech's firewall rules removed" { Get-NetFirewallRule -DisplayName "TeslaTech*" -ErrorAction SilentlyContinue | Remove-NetFirewallRule }
     Write-Output "Sign out and in again for the desktop."
     exit 0
@@ -99,11 +112,11 @@ Step "sign $User in automatically at power-on" {
     if ($Password) { Set-ItemProperty -Path $winlogon -Name DefaultPassword -Value $Password }
     # Windows 10's "passwordless sign-in" setting hides automatic sign-in: off
     $pl = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device"
-    New-Item -Path $pl -Force | Out-Null
+    Key $pl
     Set-ItemProperty -Path $pl -Name DevicePasswordLessBuildVersion -Value 0 -Type DWord
 }
 Step "TeslaTech as $User's shell: $shell" {
-    New-Item -Path $userShell -Force | Out-Null
+    Key $userShell
     Set-ItemProperty -Path $userShell -Name Shell -Value $shell
 }
 Step "no sleep, no hibernation, screens always on" {
@@ -118,18 +131,31 @@ Step "no screen saver, no lock after it" {
     Set-ItemProperty -Path "HKCU:\Control Panel\Desktop" -Name ScreenSaverIsSecure -Value "0"
 }
 Step "no notification pop-ups" {
-    New-Item -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications" -Force | Out-Null
+    Key "HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications"
     Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\PushNotifications" -Name ToastEnabled -Value 0 -Type DWord
+}
+# What Windows shows between the PC's own logo and TeslaTech: the Windows logo and its spinner (boot
+# graphics off: the screen stays dark), "Welcome", "Preparing Windows", "Shutting down" (status
+# messages off), the account's name as it signs in, and the sign-in screen's picture (a plain colour instead).
+Step "no Windows on screen at power-on or off: no boot logo, spinner, Welcome, name or Shutting down" {
+    bcdedit.exe /set "{globalsettings}" bootuxdisabled on | Out-Null
+    if ($LASTEXITCODE) { throw "bcdedit could not turn the boot graphics off" }
+    bcdedit.exe /set "{current}" quietboot on | Out-Null
+    Key $sysPol
+    Set-ItemProperty -Path $sysPol -Name DisableStatusMessages -Value 1 -Type DWord
+    Set-ItemProperty -Path $sysPol -Name DontDisplayUserName -Value 1 -Type DWord
+    Key $logonPol
+    Set-ItemProperty -Path $logonPol -Name DisableLogonBackgroundImage -Value 1 -Type DWord
 }
 Step "Windows Update's active hours 6:00-24:00 (it restarts only outside them)" {
     $wu = "HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings"
-    New-Item -Path $wu -Force | Out-Null
+    Key $wu
     Set-ItemProperty -Path $wu -Name ActiveHoursStart -Value 6 -Type DWord
     Set-ItemProperty -Path $wu -Name ActiveHoursEnd -Value 0 -Type DWord
 }
 Step "no Task Manager; Ctrl+Alt+Del offers only restart and shut down" {
-    New-Item -Path $policies -Force | Out-Null
-    New-Item -Path $explorerPol -Force | Out-Null
+    Key $policies
+    Key $explorerPol
     Set-ItemProperty -Path $policies -Name DisableTaskMgr -Value 1 -Type DWord
     Set-ItemProperty -Path $policies -Name DisableLockWorkstation -Value 1 -Type DWord
     Set-ItemProperty -Path $policies -Name DisableChangePassword -Value 1 -Type DWord
@@ -137,7 +163,7 @@ Step "no Task Manager; Ctrl+Alt+Del offers only restart and shut down" {
     Set-ItemProperty -Path $explorerPol -Name HideFastUserSwitching -Value 1 -Type DWord
 }
 Step "Edge's kiosk: no sign-in, no first-run pages, no translation offers" {
-    New-Item -Path $edgePol -Force | Out-Null
+    Key $edgePol
     Set-ItemProperty -Path $edgePol -Name BrowserSignin -Value 0 -Type DWord
     Set-ItemProperty -Path $edgePol -Name HideFirstRunExperience -Value 1 -Type DWord
     Set-ItemProperty -Path $edgePol -Name TranslateEnabled -Value 0 -Type DWord

@@ -182,9 +182,18 @@ Set-Reg "HKCU:\Control Panel\Desktop" "LogPixels" 96
 Set-Reg "HKCU:\Control Panel\Desktop" "Win8DpiScaling" 1
 
 Write-Output "-- services the centre has no use for"
-foreach ($s in "DiagTrack", "dmwappushservice", "WSearch", "SysMain", "XblAuthManager", "XblGameSave", "XboxNetApiSvc",
+foreach ($s in "DiagTrack", "dmwappushservice", "WSearch", "XblAuthManager", "XblGameSave", "XboxNetApiSvc",
                "XboxGipSvc", "MapsBroker", "RetailDemo", "lfsvc", "WMPNetworkSvc", "Fax", "wisvc") {
     Set-Svc $s
+}
+# SysMain is also ReadyBoot, which reads ahead what Windows' start needs: on a mechanical system disk it
+# saves many seconds at every power-on, so it stays (or comes back) there; on an SSD it does nothing.
+$sysDisk = try { (Get-Partition -DriveLetter ($env:SystemDrive.TrimEnd(":")) | Get-Disk | Get-PhysicalDisk).MediaType } catch { "" }
+if ("$sysDisk" -eq "HDD") {
+    Set-Svc "SysMain" "Automatic"
+    if ($Apply) { Start-Service SysMain -ErrorAction SilentlyContinue }
+} else {
+    Set-Svc "SysMain"
 }
 if ($Role -eq "pod") {
     # pods print nothing (receipts come off the console's printer) and have no internet

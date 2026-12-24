@@ -100,8 +100,9 @@ will run TeslaTech. Leave out `-Address` while the PCs are on another network
 | DirectPlay | Windows' optional DirectPlay, which Firestorm and Ultimate's MW4 loads |
 | Defender | leaves `C:\TeslaTech` alone: the shims hook DirectDraw and DirectInput, and a scan mid-match stutters a game |
 | Windows quietened | `tidy-windows.ps1`, below |
+| Time zone | `-TimeZone`, Windows' name for it (default `Eastern Standard Time`; `tzutil /l` lists them, `""` leaves it) |
 | Pod number | `data\pod.ini`; the console can change it later |
-| Kiosk | `setup-kiosk.ps1`: automatic sign-in, TeslaTech as the account's shell (no desktop, no taskbar), no sleep or screen-off, USB and PCIe power saving off, TeslaTech's firewall rules (local subnet only), no Task Manager, Ctrl+Alt+Del with only restart and shut down |
+| Kiosk | `setup-kiosk.ps1`: automatic sign-in, TeslaTech as the account's shell (no desktop, no taskbar), no sleep or screen-off, USB and PCIe power saving off, TeslaTech's firewall rules (local subnet only), no Task Manager, Ctrl+Alt+Del with only restart and shut down; nothing of Windows on screen at power-on or off - no boot logo or spinner, no "Welcome", account name or "Shutting down", a black sign-in screen (the PC's own logo, before Windows, is the BIOS's) |
 | Name | TT-POD1..16 or TT-CONSOLE (`-KeepName` to leave it) |
 | Address | with `-Address auto`: 10.10.0.10 for the console, 10.10.0.(10+N) for pod N - .11 to .26 - no gateway, the network Private (`-Adapter` names the console's centre adapter) |
 
@@ -118,7 +119,8 @@ will run TeslaTech. Leave out `-Address` while the PCs are on another network
   Windows Update downloads nothing by itself and never restarts while signed
   in (pods: off)
 - High performance power plan, no fast startup; 100% display scaling
-- stopped: telemetry, indexing, SysMain, Xbox services, maps, retail demo,
+- stopped: telemetry, indexing, SysMain (kept on a mechanical system disk,
+  where its ReadyBoot shortens every start), Xbox services, maps, retail demo,
   geolocation, media sharing, fax, Insider; on pods also printing and Edge's
   updater
 - OneDrive removed; Windows' OpenSSH server (if installed) starts with Windows,

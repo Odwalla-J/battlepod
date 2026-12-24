@@ -18,7 +18,8 @@
 #   4. Defender leaves C:\TeslaTech alone (the games' shims hook DirectDraw and
 #      DirectInput, which scanners dislike; scans mid-match stutter the games)
 #   5. tidy-windows.ps1: Windows quietened down (see there; all undoable)
-#   6. the pod's number (data\pod.ini) - the console can change it later
+#   6. the pod's number (data\pod.ini) - the console can change it later; the
+#      time zone (-TimeZone, Windows' name for it; "" leaves it)
 #   7. setup-kiosk.ps1: automatic sign-in, TeslaTech as the shell, no sleep,
 #      USB power saving off, firewall, lock-down
 #   8. the computer's name: TT-POD1..16 / TT-CONSOLE (-KeepName to leave it)
@@ -34,6 +35,7 @@ param(
     [string]$Dest = "C:\TeslaTech",
     [string]$User = $env:USERNAME,
     [string]$Password = "",
+    [string]$TimeZone = "Eastern Standard Time",     # the centre's: log times, receipts (tzutil /l lists them)
     [string]$Address = "",          # e.g. 10.10.0.11/24 ("auto": console .10, pod N .(10+N): .11-.26, on 10.10.0.0/24)
     [string]$Adapter = "",          # the centre's network adapter (default: the one wired adapter that is up)
     [switch]$KeepName,
@@ -50,7 +52,7 @@ function Say($s) { Write-Output $s }
 # One key of an ini file set, the rest left as it is.
 function Set-IniValue([string]$Path, [string]$Sec, [string]$Key, $Value) {
     $lines = @()
-    if (Test-Path $Path) { $lines = @(Get-Content $Path) }
+    if (Test-Path $Path) { $lines = @(Get-Content $Path -Encoding UTF8) }
     $out = @(); $inSec = $false; $done = $false
     foreach ($l in $lines) {
         if ($l -match "^\s*\[(.+)\]") {
@@ -61,7 +63,8 @@ function Set-IniValue([string]$Path, [string]$Sec, [string]$Key, $Value) {
     }
     if ($inSec -and -not $done) { $out += "$Key = $Value"; $done = $true }
     if (-not $done) { $out += "[$Sec]"; $out += "$Key = $Value" }
-    Set-Content -Path $Path -Value $out -Encoding UTF8
+    # UTF-8 without the byte-order mark Windows PowerShell's -Encoding UTF8 puts first
+    [IO.File]::WriteAllLines($Path, [string[]]$out)
 }
 function Step($what, [scriptblock]$do) {
     if ($Apply) { & $do; Say "done: $what" } else { Say "would: $what" }
@@ -149,7 +152,13 @@ if ($Apply) { $tidyArgs += "-Apply" }
 & powershell @tidyArgs
 if ($LASTEXITCODE) { throw "tidy-windows.ps1 failed" }
 
-# 6. the pod's number
+# 6. the time zone, and the pod's number
+if ($TimeZone) {
+    Step "time zone: $TimeZone" {
+        tzutil.exe /s $TimeZone
+        if ($LASTEXITCODE) { throw "no time zone '$TimeZone' (tzutil /l lists them)" }
+    }
+}
 if ($Role -eq "pod") {
     Step "this is pod $Pod, its radar monitor turned $RadarRotate (data\pod.ini)" {
         $ini = Join-Path $Dest "data\pod.ini"

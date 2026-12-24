@@ -240,7 +240,7 @@ A **pilots server** handles sign-in from phones, a garage per game, stats and
 results - and keeps working offline. Receipts print on a thermal printer,
 updates come on a USB stick, and a set-up kit installs each pod and the console
 on Windows 10 - from a USB stick or over SSH - so it boots straight into
-TeslaTech with Windows quietened down
+TeslaTech with Windows quietened down and nothing of it on screen
 ([installing the centre](docs/INSTALL-CENTRE.md)).
 
 ## Getting started

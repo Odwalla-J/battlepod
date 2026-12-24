@@ -44,7 +44,7 @@ class Settings:
             for k, v in kv.items():
                 self.c.set(sec, k, str(v))
         try:
-            self.c.read(self.path, encoding="utf-8")
+            self.c.read(self.path, encoding="utf-8-sig")     # (a byte-order mark from a Windows tool too)
         except configparser.Error:
             pass
 
