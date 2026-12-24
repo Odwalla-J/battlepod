@@ -526,6 +526,8 @@ def pod_start_for(edition, pod_settings, windowed, run=None):
     # The MFDs read back every second frame (30 a second): each read waits for the card, 0.8-1.7 ms of the
     # game thread's frame on the R5 430 at every frame, half that so.
     conf.set_ini(os.path.join(game, "shim.ini"), "shim.ctcl2", "mfd_every", "2")
+    # The pod's MW4 above the PC's other programs: the same frames, the worst in each 10 s 32 ms -> 20 on Factory.
+    conf.set_ini(os.path.join(game, "shim.ini"), "shim.ctcl2", "priority", "above_normal")
     if edition == "ultimate":
         pod_graphics(game, pod_settings.get("graphics", "ultimate", "fast") if pod_settings else "fast")
     log.info("starting %s's pod side", edition)

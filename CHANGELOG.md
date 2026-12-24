@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The pods' MW4 above the PC's other programs.** `[shim] priority =
+  above_normal` (or `high`); TeslaTech pods set it in `[shim.ctcl2]`. On the
+  first pod, Factory, Normal and Above normal by turns in one match: the same
+  frames (10.5 ms), the worst in each 10 s 32 ms against 20 - the hitches gone.
+
 - **TeslaTech: the first match after power-on ready in 11 s, not 37.** The pod
   and the console read the games' files into memory after start-up, at the
   lowest I/O priority and waiting whenever a game starts or runs (a match set

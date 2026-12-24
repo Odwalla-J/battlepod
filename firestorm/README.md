@@ -494,6 +494,7 @@ Optional, beside the game. A section can be specialised by role -
 | `shim` | `vsync_late_us` | 15500 | adaptive vsync: a frame whose work took longer than this (microseconds) is shown at once instead of waiting for the next refresh - just over a refresh no longer halves the rate to 30 fps (Factory, Coliseum: 30 -> 55); 0 always waits |
 | `shim` | `frame_stats` | 0 | log the frame rate, frame times and the shim's copying cost every 10 s, and how many refreshes apart frames were shown |
 | `shim` | `min_refreshes` | 0 | with vsync: each frame no sooner than this many of the desktop's refreshes after the last (its refresh length from the compositor) - even motion when frames can't make one refresh: 2 is 60 fps on a 120 Hz monitor; `auto` picks as many as still give 60 fps (120/144 Hz: 2); 0 or 1 as before |
+| `shim` | `priority` | normal | `above_normal` or `high`: the game's process ahead of the PC's others (not the launcher's) - MW4's frame is one thread, and others taking its core mid-frame made the hitches |
 | `shim` | `mfd_every` | 1 | read the MFDs back every Nth frame they draw (each read waits for the card); 2 halves their cost, 30 a second at 60 fps |
 | `keys` | `ramp_ms` | 600 | how long I/K/J/L take to push the stick all the way; 0 for all the way at once |
 | `keys` | `mask` | 1 | hide the cockpit's keys from the game |

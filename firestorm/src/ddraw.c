@@ -5761,6 +5761,18 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 		load_real();
 		redirect_ctcl();
 		if (strcmp(g_role, "launcher")) {
+			/* [shim] priority = above_normal / high: the game's process ahead of the PC's others. MW4 does its
+			 * frame on one thread; on the pods (i5-4590) others now and then took its core mid-frame - Factory,
+			 * Normal and Above normal by turns in one match: the same 10.5 ms frames, the worst in each 10 s
+			 * 32 ms against 20 (24 December 2026). */
+			char pr[16];
+			cfg_str("shim", "priority", "normal", pr, sizeof pr);
+			if (!_stricmp(pr, "above_normal") || !_stricmp(pr, "high")) {
+				DWORD cls = !_stricmp(pr, "high") ? HIGH_PRIORITY_CLASS : ABOVE_NORMAL_PRIORITY_CLASS;
+				say("priority: %s (%s)", pr, SetPriorityClass(GetCurrentProcess(), cls) ? "set" : "refused");
+			}
+		}
+		if (strcmp(g_role, "launcher")) {
 			char from[MAX_PATH];
 			snprintf(from, sizeof from, "%soptions.ini", g_dir);
 			/* mw4print shares the console's folder; it reads [battle tech
