@@ -130,6 +130,7 @@ static struct {
 	/* sun shadows: MLR's sun (an MLRInfiniteLight, found by its vtable) and the camera */
 	int sun_on, sh_water, bigwatch, mlr_unlit;
 	float fog_scale, lookup_sun;
+	int fxaa;			/* [d3d11] fxaa: the composite smooths the scene's edges (ps_post's fxaa) */
 	float lt[8]; int lt_ok, shadow_relight, shadowlight_turn;	/* the frame's MLR ambient (0..2) and sun (4..6) colours, for the post's shadows */		/* [d3d11] fog_scale: the fog's clear and full distances times this (with far_clip) */
 	float sun_strength, sun_len, sun_thick, sun_flip, sun_flipz;
 	DWORD *sun_obj;			/* the light, once found */
@@ -621,8 +622,30 @@ static const char R11_HLSL[] =
 "  }\n"
 "  return sum * lk_r3.y;\n"
 "}\n"
+/* FXAA ([d3d11] fxaa, lt_sun.w): the scene's colour smoothed along its edges as the composite reads it - five
+ * reads find an edge by brightness, four more along it (the classic FXAA of Timothy Lottes, its PC console
+ * form); the occlusion, shadows and bloom go on top as before. No pass or target of its own: the R5 430's memory
+ * is the dear part. */
+"float fxl(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }\n"
+"float3 fxaa(float2 uv) {\n"
+"  float2 px = out_size.zw / cam.zw;\n"
+"  float3 nw = B.SampleLevel(LS, uv + float2(-0.5, -0.5) * px, 0).rgb, ne = B.SampleLevel(LS, uv + float2(0.5, -0.5) * px, 0).rgb;\n"
+"  float3 sw = B.SampleLevel(LS, uv + float2(-0.5, 0.5) * px, 0).rgb, se = B.SampleLevel(LS, uv + float2(0.5, 0.5) * px, 0).rgb;\n"
+"  float3 m = B.SampleLevel(LS, uv, 0).rgb;\n"
+"  float lnw = fxl(nw), lne = fxl(ne), lsw = fxl(sw), lse = fxl(se), lm = fxl(m);\n"
+"  float lo = min(lm, min(min(lnw, lne), min(lsw, lse))), hi = max(lm, max(max(lnw, lne), max(lsw, lse)));\n"
+"  if (hi - lo < max(0.0312, hi * 0.125)) return m;\n"	/* no edge here */
+"  float2 d = float2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));\n"
+"  float r = max((lnw + lne + lsw + lse) * 0.03125, 1.0 / 128);\n"
+"  d = clamp(d / (min(abs(d.x), abs(d.y)) + r), -8, 8) * px;\n"
+"  float3 a = 0.5 * (B.SampleLevel(LS, uv - d / 6, 0).rgb + B.SampleLevel(LS, uv + d / 6, 0).rgb);\n"
+"  float3 b = a * 0.5 + 0.25 * (B.SampleLevel(LS, uv - d * 0.5, 0).rgb + B.SampleLevel(LS, uv + d * 0.5, 0).rgb);\n"
+"  float lb = fxl(b);\n"
+"  return lb < lo || lb > hi ? a : b;\n"
+"}\n"
 "float4 ps_post(BO i) : SV_Target {\n"
-"  float3 c = B.Sample(LS, i.t).rgb;\n"
+"  float3 c = lt_sun.w > 0.5 && depth1(i.t) > 1.02 ? fxaa(i.t) : B.Sample(LS, i.t).rgb;\n"	/* (not on the HUD - its distance 0, or 1 m: the target
+								 * boxes' quads - nor the sky: it had softened the HUD's digits) */
 "  if (ao_p.w > 0) {\n"	/* sharpen: the picture minus its blur, a little */
 "    float2 o = out_size.zw;\n"
 "    float3 n = B.Sample(LS, i.t + float2(o.x, 0)).rgb + B.Sample(LS, i.t - float2(o.x, 0)).rgb\n"
@@ -1603,6 +1626,7 @@ static void r11_device_created(void *dev7, LPDIRECTDRAWSURFACE7 rt)
 			if (R.ao_taps < 4) R.ao_taps = 4;
 			if (R.ao_taps > 12) R.ao_taps = 12;
 			cfg_str("d3d11", "sharpen", "0", v, sizeof v); R.sharpen = (float)atof(v);
+			R.fxaa = cfg_int("d3d11", "fxaa", 0);
 			cfg_str("d3d11", "bloom", "0.12", v, sizeof v); R.bloom = (float)atof(v);
 			cfg_str("d3d11", "bloom_threshold", "0.85", v, sizeof v); R.bloom_thr = (float)atof(v);
 			R.sun_on = cfg_int("d3d11", "sun_shadows", 1);
@@ -3281,7 +3305,8 @@ static void r11_ctl(const char *s)
 	else if (!strcmp(name, "scenelights")) g_scene_lights_on = v != 0;	/* every light of the scene (0: only those on shapes drawn, as before) */
 	else if (!strcmp(name, "allviews")) g_r11_allviews = v != 0;
 	else if (!strcmp(name, "watercasts")) g_r11_watercasts = v != 0;	/* MLR's flat water meshes cast, as before */
-	else if (!strcmp(name, "shcache")) g_r11_shc = (int)v;	/* (2: each checked against the CPU's way, research) */	/* the shadow casters kept on the card (1) or turned by the CPU each frame (0) */
+	else if (!strcmp(name, "shcache")) g_r11_shc = (int)v;
+	else if (!strcmp(name, "fxaa")) R.fxaa = v != 0;	/* FXAA in the composite */	/* (2: each checked against the CPU's way, research) */	/* the shadow casters kept on the card (1) or turned by the CPU each frame (0) */
 	else if (!strcmp(name, "replace") && R.mlr_replace && v >= 1 && v <= 4) R.mlr_replace = (int)v;	/* 2: ours left, the game's right; 3: the game's; 4: the game's, ours not drawn at all */	/* every view's shapes cast, as before 5 December */
 	else { say("r11: no setting %s", name); return; }
 	say("r11: %s = %g", name, v);
@@ -5442,6 +5467,7 @@ static int r11_present(struct dev *d)
 		}
 		memcpy(cp + 40, R.lt, sizeof R.lt);	/* MLR's ambient and sun colours (r11_mlr_consts), for the shadows on lit objects */
 		cp[43] = R.lt_ok && R.shadow_relight ? 1.0f : 0.0f;
+		cp[47] = R.fxaa ? 1.0f : 0.0f;	/* FXAA in the composite (lt_sun.w) */
 		cp[14] = R.bloom;
 		cp[15] = R.bloom_thr;
 		r11_sun_scan();
@@ -5483,7 +5509,7 @@ static int r11_present(struct dev *d)
 		}
 		ID3D11DeviceContext_PSSetConstantBuffers(R.ctx, 1, 1, &R.cbp);
 		ID3D11DeviceContext_PSSetSamplers(R.ctx, 0, 1, &R.blit_sampler);
-		if ((R.ssao || sun) && R.msaa > 1) {	/* sample 0 of each pixel: its distance */
+		if ((R.ssao || sun || R.fxaa) && R.msaa > 1) {	/* sample 0 of each pixel: its distance */
 			v.TopLeftX = 0; v.TopLeftY = 0; v.Width = (float)R.rw; v.Height = (float)R.rh; v.MinDepth = 0; v.MaxDepth = 1;
 			ID3D11DeviceContext_OMSetRenderTargets(R.ctx, 1, &R.dres_rtv, NULL);
 			ID3D11DeviceContext_RSSetViewports(R.ctx, 1, &v);
@@ -5540,6 +5566,7 @@ static int r11_present(struct dev *d)
 		ID3D11DeviceContext_PSSetShader(R.ctx, R.ps_post, NULL, 0);
 		if (R.bloom > 0) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 5, 1, &R.bla_srv);
 		ID3D11DeviceContext_PSSetShaderResources(R.ctx, 0, 1, &R.resolved_srv);
+		if (R.fxaa) ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);	/* (FXAA: not where the distance is 0) */
 		if (R.ssao || sun) {
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 2, 1, &depth);
 			ID3D11DeviceContext_PSSetShaderResources(R.ctx, 3, 1, &R.ao_srv);

@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **Ultimate: FXAA.** `[d3d11] fxaa = 1`: the composite smooths the scene's
+  edges as it reads it (the classic FXAA, nine reads a pixel, no pass of its
+  own), not on the HUD (its distance 0, or the target boxes' 1 m) nor the sky.
+  On the pods' R5 430 at 1920x1080 it costs 0.04 ms; there 2x MSAA costs no
+  more than 1x, so 2x MSAA with FXAA stands in for drawing at twice the size
+  with 4x MSAA, which a 1 GB card cannot hold. `r11 fxaa 0/1` live.
+
 - **Ultimate: shadow casters kept on the card.** `[d3d11] shadow_cache` (on):
   with `mlr_shadows`, each MLR shape's casting triangles go once, in its own
   space, into a pool on the card, and each frame only its matrix into the sun
