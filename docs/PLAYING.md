@@ -55,9 +55,11 @@ BattleTech 3.0's 'Mechs have garages of their own.
 
 The launcher's Mech Bay (port 8765) holds the Firestorm & Ultimate garage only.
 Every game's garage is on the TeslaTech pilots server, at
-`http://<console PC>:8770/mechbay/`: after signing in, the buttons along the
-top - **Firestorm & Ultimate**, **3.0**, **Red Planet**, **Red Planet 4.0** -
-switch between them, on a computer (in the header) and on a phone alike. In
+`http://<console PC>:8770/mechbay/`; while that server runs on the same PC,
+the links and QR codes on the launcher's **Mech Bay server** tab point there
+(and its **Fix firewall** opens both ports). After signing in, the buttons
+along the top - **Firestorm & Ultimate**, **3.0**, **Red Planet**, **Red
+Planet 4.0** - switch between them, on a computer (in the header) and on a phone alike. In
 another game's garage each slot is that game's own settings (a BattleTech 3.0
 'Mech is a chassis, then its variant, then paint and trim), shown in 3D in the
 colours chosen, with its stats and loadout; **Make primary** marks the one the

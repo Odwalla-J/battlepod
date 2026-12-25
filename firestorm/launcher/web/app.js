@@ -1155,6 +1155,7 @@ function drawBay() {
     const q = qrcode(0, "M"); q.addData(urls[0]); q.make();
     return q.createSvgTag({ cellSize: 4, margin: 0, scalable: true });
   })() : "";
+  $("#bs-share-note").innerHTML = v.pilots ? `To the TeslaTech pilots server on port ${v.share_port}: its Mech Bay has a garage for each of the four games.` : "";
   $("#bs-links").innerHTML = urls.map((u, i) => `<div class="bs-url${i ? " alt" : ""}"><span>${esc(u)}</span>
     <button class="btn ghost" data-copy="${esc(u)}">Copy</button></div>`).join("");
   $$("#bs-links [data-copy]").forEach(b => b.onclick = () => navigator.clipboard.writeText(b.dataset.copy)
@@ -1181,7 +1182,7 @@ function drawBay() {
       r ? `Rule "BattleTech Mech Bay (phones)": TCP ${esc(r.ports.join(", "))}, ${esc(r.profiles.join(", "))} networks.` : "");
     else add("bad", "Windows Firewall keeps devices out",
       !r ? "There is no rule for the Mech Bay yet." :
-      !r.ports.includes(String(v.port)) ? `The rule is for port ${esc(r.ports.join(", "))}, but the server is on ${v.port}.` :
+      !r.ports.includes(String(v.share_port)) || !r.ports.includes(String(v.port)) ? `The rule is for port ${esc(r.ports.join(", "))}, but phones come in on ${[...new Set([v.port, v.share_port])].join(" and ")}.` :
       `The rule covers ${esc(r.profiles.join(", "))} networks only, and this network is not one of them.`,
       `<button class="btn ghost" data-fw>Fix firewall</button>`);
   } else if (v.running && !v.quick) add("warn", "Could not read Windows Firewall's rules");
@@ -1287,7 +1288,7 @@ function drawHotspot() {
         DisabledByOperator: "the network doesn't allow sharing" }[h.capability] || h.capability)}).</span>` :
     `<div class="row"><span class="bs-dot${on ? " on" : ""}"></span><b>${on ? "On" : busy ? "Switching" : "Off"}</b>
       ${on ? `<span class="hint">${h.count} of ${h.max} phones joined</span>` : ""}</div>`;
-  const url = "http://" + v.hotspot_addr + ":" + v.port + "/mechbay/";
+  const url = "http://" + v.hotspot_addr + ":" + v.share_port + "/mechbay/";
   $("#hs-steps").hidden = !on || !v.running;
   if (on && v.running) {
     $("#hs-qr-wifi").innerHTML = qrSvg(`WIFI:T:WPA;S:${wifiEsc(h.ssid)};P:${wifiEsc(h.passphrase)};;`);

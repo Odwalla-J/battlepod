@@ -446,8 +446,19 @@ All notable changes to this project are documented here. The format follows
   board for rpl4opt.exe from the keyboard and USB controllers - the only
   controls its racer takes.
 
+### Changed
+
+- **The launcher sends phones to every game's garage.** When the TeslaTech
+  pilots server answers on the same PC, the Mech Bay server tab's links and
+  QR codes (and the hotspot's) give its port, 8770, where the bay has all four
+  games, instead of the launcher's own Firestorm-only bay on 8765; without it
+  they stay on 8765. The firewall check and **Fix firewall** cover both ports.
+
 ### Fixed
 
+- **TeslaTech pilots server: one at a time.** A second copy no longer binds
+  port 8770 beside the first (Windows' SO_REUSEADDR, both answering at
+  random); it says the port is taken and exits.
 - **Ultimate: the big per-frame vertex buffers as rings.** Our world's (10.8
   MB) and the sun casters' (9.6 MB each) were thrown away and mapped afresh at
   every use; they are now written after the last frames' vertices and thrown

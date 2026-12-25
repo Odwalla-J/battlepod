@@ -938,9 +938,31 @@ class Launcher:
         """This PC's network addresses a phone could use: not loopback, not self-assigned (169.254)."""
         return [a for a in local_addresses() if not a.startswith(("127.", "169.254."))]
 
+    def bay_pilots(self):
+        """Whether the TeslaTech pilots server answers on this PC (teslatech/server, PILOTS_PORT): its Mech
+        Bay has a garage for each of the four games, so the phones are sent there. Asked at most every 5 s."""
+        t, up = getattr(self, "bay_pilots_seen", (0, False))
+        if time.time() - t > 5:
+            import urllib.request
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:%d/mechbay/api/games" % PILOTS_PORT, timeout=1) as r:
+                    up = "games" in json.loads(r.read() or b"{}")
+            except (OSError, ValueError):
+                up = False
+            self.bay_pilots_seen = (time.time(), up)
+        return up
+
+    def bay_share_port(self):
+        """The port the phones' links and QR codes give: the pilots server's when it runs, else this bay's."""
+        return PILOTS_PORT if self.bay_pilots() else getattr(self, "bay_port", 0)
+
+    def bay_ports(self):
+        """The ports phones come in on, for the firewall: this bay's and the pilots server's."""
+        return sorted({p for p in (getattr(self, "bay_port", 0), self.bay_share_port()) if p})
+
     def bay_urls(self):
         """Where a phone on the network finds the Mech Bay."""
-        port = getattr(self, "bay_port", 0)
+        port = self.bay_share_port()
         if not port:
             return []
         return ["http://%s:%d/mechbay/" % (a, port) for a in self.bay_addresses()]
@@ -993,16 +1015,16 @@ class Launcher:
         return {"ports": sorted(rule["ports"]), "profiles": sorted(rule["profiles"]), "enabled": rule["enabled"]}
 
     def bay_firewall(self, networks=None):
-        """Whether Windows Firewall lets phones in to the bay's port: True, False, or None (unknown)."""
-        port = getattr(self, "bay_port", 0)
-        if not port:
+        """Whether Windows Firewall lets phones in to the bay's ports: True, False, or None (unknown)."""
+        ports = self.bay_ports()
+        if not ports:
             return None
         rule = self.bay_firewall_rule()
         if rule is None:
             return False
         if rule.get("unknown"):
             return None
-        if not rule["enabled"] or str(port) not in rule["ports"] and "any" not in [p.lower() for p in rule["ports"]]:
+        if not rule["enabled"] or "any" not in [p.lower() for p in rule["ports"]] and                 any(str(p) not in rule["ports"] for p in ports):
             return False
         if {"all", "any"} & set(rule["profiles"]):
             return True
@@ -1026,20 +1048,21 @@ class Launcher:
         return os.path.exists(ok)
 
     def bay_firewall_allow(self):
-        """The bay's rule made anew for its port, as an administrator (Windows asks first, UAC).
-        Inbound TCP on that port alone; private networks, and public ones too if the tab says so."""
-        port = getattr(self, "bay_port", 0)
-        if not port:
+        """The bay's rule made anew for its ports (bay_ports), as an administrator (Windows asks first, UAC).
+        Inbound TCP on those ports alone; private networks, and public ones too if the tab says so."""
+        ports = self.bay_ports()
+        if not ports:
             return {"error": "the Mech Bay server is not running"}
+        port = ",".join(map(str, ports))
         prof = "private,public" if self.bay_settings()["public"] else "private"
         if not self._elevated(['netsh advfirewall firewall delete rule name="%s" >nul 2>&1' % BAY_RULE,
                                'netsh advfirewall firewall add rule name="%s" dir=in action=allow protocol=TCP '
-                               'localport=%d profile=%s' % (BAY_RULE, port, prof),
+                               'localport=%s profile=%s' % (BAY_RULE, port, prof),
                                # the hotspot's own network has no profile of its own (Windows counts it public):
                                # its rule is for the hotspot's address alone, which exists only while it is on
                                'netsh advfirewall firewall delete rule name="%s" >nul 2>&1' % BAY_HOTSPOT_RULE,
                                'netsh advfirewall firewall add rule name="%s" dir=in action=allow protocol=TCP '
-                               'localport=%d localip=%s profile=any' % (BAY_HOTSPOT_RULE, port, HOTSPOT_ADDR)],
+                               'localport=%s localip=%s profile=any' % (BAY_HOTSPOT_RULE, port, HOTSPOT_ADDR)],
                               "mechbay-firewall"):
             return {"error": "Windows Firewall was not changed (the administrator's permission was not given)"}
         return {"ok": bool(self.bay_firewall())}
@@ -1091,7 +1114,7 @@ class Launcher:
         return out
 
     def bay_hotspot_rule(self):
-        """Whether the hotspot's firewall rule lets devices in on the bay's port."""
+        """Whether the hotspot's firewall rule lets devices in on the bay's ports."""
         try:
             r = subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", "name=" + BAY_HOTSPOT_RULE, "verbose"],
                                capture_output=True, text=True, timeout=10, creationflags=0x08000000)
@@ -1099,8 +1122,9 @@ class Launcher:
             return None
         if r.returncode:
             return False
-        port = getattr(self, "bay_port", 0)
-        return bool(re.search(r"LocalPort:\s*%d\b" % port, r.stdout)) and bool(re.search(r"Action:\s*Allow", r.stdout))
+        m = re.search(r"LocalPort:\s*(\S+)", r.stdout)
+        have = m.group(1).split(",") if m else []
+        return all(str(p) in have for p in self.bay_ports()) and bool(re.search(r"Action:\s*Allow", r.stdout))
 
     def bay_make_private(self, adapter):
         """A network Windows calls Public marked Private (home or work), as an administrator."""
@@ -1163,7 +1187,8 @@ class Launcher:
         changed = rec.get("changed", 0)
         return {"settings": s, "running": bool(getattr(self, "bay_srv", None)), "port": getattr(self, "bay_port", 0),
                 "error": getattr(self, "bay_error", ""), "since": getattr(self, "bay_since", 0), "now": now,
-                "urls": self.bay_urls(), "addresses": addrs, "hostname": socket.gethostname(),
+                "urls": self.bay_urls(), "share_port": self.bay_share_port(), "pilots": self.bay_pilots(),
+                "addresses": addrs, "hostname": socket.gethostname(),
                 "previous": rec.get("previous", []) if now - changed < 14 * 86400 else [], "changed": changed,
                 "hotspot": None if quick else self.bay_hotspot(),
                 "hotspot_rule": None if quick else self.bay_hotspot_rule(), "hotspot_addr": HOTSPOT_ADDR,
@@ -3590,6 +3615,7 @@ def window_titled(title):
 
 
 MECHBAY_PORT = 8765
+PILOTS_PORT = 8770                            # the TeslaTech pilots server's (teslatech/server): all four games' garages
 BAY_RULE = "BattleTech Mech Bay (phones)"     # Windows Firewall: the bay's port, inbound, private networks
 BAY_HOTSPOT_RULE = "BattleTech Mech Bay (hotspot)"  # ... and on the Mobile Hotspot's address alone
 HOTSPOT_ADDR = "192.168.137.1"                # Windows' Mobile Hotspot (Internet Connection Sharing) address
