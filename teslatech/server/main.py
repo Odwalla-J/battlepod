@@ -53,6 +53,12 @@ def launcher_module(name):
     return __import__(name)
 
 
+class HTTPServer(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets a second program bind a port already in
+    # use, both then answering at random: a second server must fail instead.
+    allow_reuse_address = False
+
+
 class Server:
     def __init__(self):
         h = logging.handlers.RotatingFileHandler(conf.data_path("logs", "server.log"), maxBytes=1 << 20,
@@ -356,7 +362,11 @@ class Server:
             def do_PUT(self):
                 self.handle_any("PUT")
 
-        httpd = ThreadingHTTPServer(("0.0.0.0", port), H)
+        try:
+            httpd = HTTPServer(("0.0.0.0", port), H)
+        except OSError as e:
+            log.error("port %d is taken (%s): is another server running?", port, e)
+            raise SystemExit(1)
         httpd.daemon_threads = True
         log.info("serving on port %d (phones: http://%s:%d/mechbay/)", port, proto.own_ip(), port)
         httpd.serve_forever()
