@@ -17,11 +17,15 @@ import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.net.RouteInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.JsResult;
 import android.webkit.RenderProcessGoneDetail;
@@ -333,6 +337,29 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------ the bay itself
+    /** The whole screen for the bay: the phone's bars hidden (a swipe from the edge shows them a moment). */
+    @SuppressWarnings("deprecation") private void fill(boolean on) {
+        Window w = getWindow();
+        if (Build.VERSION.SDK_INT >= 28) {      // up beside the camera too: the page keeps its own distance
+            WindowManager.LayoutParams p = w.getAttributes();
+            p.layoutInDisplayCutoutMode = on ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            w.setAttributes(p);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = w.getDecorView().getWindowInsetsController();
+            if (c == null) return;
+            c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            if (on) c.hide(WindowInsets.Type.systemBars()); else c.show(WindowInsets.Type.systemBars());
+        } else w.getDecorView().setSystemUiVisibility(!on ? 0 : View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+    }
+
+    @Override public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        if (has) fill(web != null);             // a dialog or the keyboard may have brought the bars back
+    }
+
     private void show(Finder.Bay b) {
         // The center's Wi-Fi may have no internet, and the phone then sends everything by mobile data:
         // the page has to go by the network the bay was found on.
@@ -352,6 +379,7 @@ public class MainActivity extends Activity {
         root.addView(web, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         search.setVisibility(View.GONE);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        fill(true);
         web.loadUrl(b.url());
     }
 
@@ -361,6 +389,7 @@ public class MainActivity extends Activity {
         web.destroy();
         web = null;
         open = null;
+        fill(false);
         search.setVisibility(View.VISIBLE);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
     }

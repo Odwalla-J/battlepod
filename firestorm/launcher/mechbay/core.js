@@ -34,6 +34,17 @@ export async function api(method, what, body) {
 
 // ---------------------------------------------------------------- names and pictures
 export const gamePic = (p) => (p ? "/game/" + p.split("/").map(encodeURIComponent).join("/") : "");
+// The names of the camos and units, 1 to 16 and 1 to 17. The camos': the game's own table (tables\\skinstable.tbl),
+// but for the six whose picture is no longer what its name says (9, 11-15), which are named for the picture. The
+// units have no names in the game: the BattleTech factions' insignia (7 and 15: what they show).
+const NAMES = {
+  camo: ["Ops Blue", "Ops Red", "Ops Yellow", "Ops Olive Drab", "Ops Purple", "Ops Cyan", "Ops Orange", "Ops Charcoal",
+    "Desert", "Tree Line", "Smoke", "Black Flame", "Tiger Gold", "Lava", "Seascape", "Jungle"],
+  unit: ["House Steiner", "House Kurita", "House Davion", "House Liao", "House Marik", "ComStar", "Sextant", "Star League",
+    "Clan Wolf", "Clan Jade Falcon", "Clan Ghost Bear", "Clan Hell's Horses", "Clan Coyote", "Clan Blood Spirit",
+    "White Hawk", "Clan Goliath Scorpion", "331st Minnesota Tribe"],
+};
+export const liveryName = (kind, i) => NAMES[kind][i - 1] || "#" + i;
 // a camo's or unit's picture: the game's own (tools\mechbay_livery.py), else the console's small one
 export const liveryPic = (cat, k, i) => (cat.paint && cat.paint[k][i]) || gamePic(cat.livery[k][i]);
 
@@ -91,9 +102,9 @@ export function swatches(box, cat, n, kind, cur, set) {
   box.innerHTML = "";
   for (let i = 1; i <= n; i++) {
     const b = document.createElement("button");
-    b.className = i === cur ? "on" : ""; b.title = String(i); b.type = "button";
+    b.className = i === cur ? "on" : ""; b.title = liveryName(kind, i); b.type = "button";
     const pic = liveryPic(cat, kind, i);
-    b.innerHTML = pic ? `<img src="${pic}" alt="${i}">` : `<span class="num">${i}</span>`;
+    b.innerHTML = pic ? `<img src="${pic}" alt="${esc(liveryName(kind, i))}">` : `<span class="num">${i}</span>`;
     b.onclick = () => set(i);
     box.appendChild(b);
   }

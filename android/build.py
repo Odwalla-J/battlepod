@@ -22,7 +22,7 @@ import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BUILD, TOOLS, OUT = (os.path.join(HERE, "build", d) for d in ("work", "tools", ""))
-VERSION, CODE = "1.0", "1"
+VERSION, CODE = "1.1", "2"
 MIN, TARGET = "26", "34"            # Android 8 and later; behaves as on Android 14
 GOOGLE, CENTRAL = "https://dl.google.com/android/maven2/com/android/tools", "https://repo1.maven.org/maven2"
 EXE = {"win32": "windows", "darwin": "osx"}.get(sys.platform, "linux")

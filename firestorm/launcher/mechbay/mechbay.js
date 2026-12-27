@@ -1,7 +1,7 @@
 // The Mech Bay (desktop): sign in, five slots, a primary, the 'Mech in 3D (mechbay.py's API; core.js the
 // parts the phone's page, mobile.js, shares). On a TeslaTech server, a garage for each game (the bar in the header).
 import {
-  $, SLOTS, esc, session, setToken, tokenFromAddress, api, liveryPic, mechName, variantLabel, specOf, newMech,
+  $, SLOTS, esc, session, setToken, tokenFromAddress, api, liveryPic, mechName, variantLabel, specOf, newMech, liveryName,
   fillChassisSelect, fillVariantSelect, swatches, statsHtml, loadout, createViewer,
 } from "./core.js";
 
@@ -249,8 +249,8 @@ function renderEditor() {
   fillVariantSelect($("#ed-variant"), cat, draft);
   swatches($("#ed-camo"), cat, cat.livery.camos, "camo", draft.camo, (i) => { draft.camo = i; renderEditor(); viewer.paint(draft); });
   swatches($("#ed-unit"), cat, cat.livery.units, "unit", draft.unit, (i) => { draft.unit = i; renderEditor(); viewer.paint(draft); });
-  $("#ed-camo-n").textContent = "#" + draft.camo;
-  $("#ed-unit-n").textContent = "#" + draft.unit;
+  $("#ed-camo-n").textContent = liveryName("camo", draft.camo);
+  $("#ed-unit-n").textContent = liveryName("unit", draft.unit);
   $("#ed-nick").value = draft.nickname || "";
   $("#ed-primary-btn").disabled = !m || pilot.primary === sel;
   $("#ed-clear").disabled = !m;

@@ -11,7 +11,8 @@ All notable changes to this project are documented here. The format follows
 - **The Mech Bay's Android app** ([android/](android/README.md)): it looks for
   the center's Mech Bay on the phone's Wi-Fi and opens it - no address to type,
   no QR code. A lone bay opens by itself, the last one used is tried first,
-  several are listed. For Android 8 and later; built with a JDK alone.
+  several are listed. The bay fills the whole screen, without the phone's bars.
+  For Android 8 and later; built with a JDK alone.
 - **The TeslaTech console, in the style of the pod games' own.** Every operator
   page is new: worn green steel, black wells and a striped main button, after
   the original BattleTech console, instead of the flat pages over a 3D stage.
@@ -23,8 +24,12 @@ All notable changes to this project are documented here. The format follows
 - **The Mech Bay on a phone, in the console's look.** Worn green steel, black
   wells, the 'Mech in a green-edged display turned by hand, and a sign-in under
   the radar. The five slots are always in sight above the display, the primary's
-  corner marked; an information box says what a slot is and what is not saved;
-  emptying a slot, or leaving one with changes, asks in the page's own style.
+  corner marked; emptying a slot, or leaving one with changes, asks in the page's
+  own style. In a phone's browser the first tap goes to the whole screen, and the
+  page offers the Android app once (or an iPhone's home screen).
+- **Names for the camos and the units** in the Mech Bay, instead of numbers: the
+  game's own for the camos (six by their picture, which its name no longer fits),
+  the BattleTech factions' for the units.
   The launcher's bay and the TeslaTech server's now show the same page (before:
   two looks). It fits itself to the screen: small phones, a phone on its side
   or a folding one open (the display on the left, the rest on the right), and a

@@ -72,10 +72,18 @@ On a phone the bay is one screen at a time, in the console's look (on its side,
 the 'Mech stays on the left and the rest is on the right). The games are
 at the top and the five slots under them: tap a slot to open it, and the one
 with the yellow corner is the primary. Drag the 'Mech to turn it; **Stats** lays
-its stats and loadout over it. **Save** keeps a slot's changes - the **Bay
-information** box says when there are some - and **Make Primary** and **Empty
-Slot** are beside it. **Menu** has the slots with their skins and decals, the
-pilot's name, career and highscores, **Change PIN** and **Sign Out**.
+its stats and loadout over it. **Save** keeps a slot's changes, and **Make
+Primary** and **Empty Slot** are above it. **Menu** has the slots with their
+skins and decals, the pilot's name, career and highscores, **Change PIN** and
+**Sign Out**.
+
+In a phone's browser the first tap on a button takes the whole screen, without
+the browser's bars. The phone's back gesture leaves it; **Full Screen** in the
+menu has it either way, and the phone remembers. The page also offers to install
+the Mech Bay, once, and in the menu after that: on Android it downloads
+[the app](#the-mech-bay-on-an-android-phone), when the server has it; on an
+iPhone it says how to put the page on the home screen, where it opens without
+Safari's bars.
 
 ## BattleTech 3.0
 
@@ -332,7 +340,12 @@ itself. Join the center's Wi-Fi and open it: it asks every address on the
 network, a few seconds, and opens the Mech Bay it finds; the next time it goes
 straight there. If there are several - the console's, and a launcher's, marked
 *Firestorm only* - choose one. **SEARCH** looks again, **Address** takes one
-typed in, and the phone's back button leads from the bay to the search.
+typed in, and the phone's back button leads from the bay to the search. The bay
+fills the screen: a swipe from the edge shows the phone's bars for a moment.
+
+Phones get it from the Mech Bay's own page, which offers it to an Android phone:
+put `MechBay.apk` in `launcher/mechbay/` on the PC that serves the bay. Android
+asks once to allow installing from the browser.
 
 ## The TeslaTech console
 

@@ -35,13 +35,14 @@ button { font: 400 11px var(--m); color: #fff; cursor: pointer; border: 0; paddi
 .go:active { background: repeating-linear-gradient(125deg, #ff1010 0 17px, #0a0000 17px 34px); }
 .go:disabled { filter: saturate(.35) brightness(.7); }
 
-/* ---- wells: a page's panel, the information box, fields */
+/* ---- wells: a page's panel, a question's box, fields */
 .panel { margin: 0 12px 12px; background: #000; border: 1px solid #c8cfc4; padding: 14px 12px; }
 .head { display: flex; align-items: center; justify-content: space-between; margin: -14px -12px 12px; padding: 9px 12px; background: #12382b; color: var(--green); font: 400 12px var(--m); }
 .head .n { color: var(--amber); font-size: 10px; }
-.cap { margin: 0 0 3px 14px; font-size: 11px; color: var(--pale); text-shadow: 1px 1px #000; }
 .info { margin: 0 12px 12px; min-height: 58px; padding: 9px 11px; background: #000; border: 2px solid #e8e8e8; border-radius: 6px; color: var(--green); font-size: 13px; overflow-wrap: anywhere; }
-.info.bad { color: var(--red); } .info.warn { color: var(--amber); }
+.say { position: fixed; z-index: 95; left: 12px; right: 12px; bottom: calc(14px + env(safe-area-inset-bottom)); max-width: 520px; margin: 0 auto; padding: 12px 14px; background: #000;
+  border: 2px solid #e8e8e8; border-radius: 6px; box-shadow: 0 4px 18px #000; color: var(--green); font-size: 14px; text-align: center; overflow-wrap: anywhere; pointer-events: none; }
+.say.bad { color: var(--red); }
 .f { display: grid; grid-template-columns: 104px 1fr; align-items: center; gap: 8px; margin: 0 0 10px; color: var(--yellow); font-size: 13px; }
 .f:last-child { margin-bottom: 0; }
 input, select { width: 100%; height: 42px; margin: 0; padding: 0 10px; background: #000; color: #fff; border: 1px solid #a7ada3; border-radius: 0; font: 16px Verdana, "DejaVu Sans", Roboto, sans-serif; }
@@ -131,7 +132,7 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .m-item.empty b { color: #87938a; } .m-item .star { color: var(--yellow); font-size: 11px; }
 .m-liv { display: flex; gap: 4px; } .m-liv img { width: 30px; height: 30px; object-fit: cover; border: 1px solid #5d7164; }
 .m-item.plain { grid-template-columns: 1fr; }
-.m-menu .b { width: 100%; }
+.m-menu .b { width: 100%; margin-bottom: 10px; }
 
 /* ---- the pilot: career and highscores */
 .cr-title { display: flex; align-items: center; gap: 9px; margin: 0 0 9px; font: 400 14px var(--m); color: var(--amber); }

@@ -28,3 +28,6 @@ Launcher.cmd
 # TeslaTech: libraries vendored by teslatech/tools/vendor.py, and a dev run's data
 teslatech/vendor/
 /data/
+
+# The Android app put beside the Mech Bay's pages for phones to download (android/build.py makes it)
+firestorm/launcher/mechbay/MechBay.apk

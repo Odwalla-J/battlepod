@@ -26,6 +26,7 @@ API (JSON; a session's token in the X-MechBay-Token header):
   PUT  /mechbay/api/name     {name}               -> {pilot}           (the pilot renamed; careers follow the id)
   PUT  /mechbay/api/pin      {old, new}           -> {ok}              (the pilot's other sessions end)
   GET  /mechbay/api/career                        -> {me, board}       (their stats; the highscore list)
+  GET  /mechbay/api/app                           -> {apk}             (is MechBay.apk here to download)
   GET  /mechbay/api/catalog                       -> chassis, variants, specs, livery pictures, models
 
 The pages: index.html (desktop) and mobile.html (phones: index.html sends narrow screens there).
@@ -47,7 +48,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "mechbay")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".png": "image/png", ".jpg": "image/jpeg", ".glb": "model/gltf-binary", ".svg": "image/svg+xml",
-         ".json": "application/json", ".ttf": "font/ttf"}
+         ".json": "application/json", ".ttf": "font/ttf",
+         ".webmanifest": "application/manifest+json", ".apk": "application/vnd.android.package-archive"}
 
 
 # The game's pictures the bay's pages show (the 'Mechs' portraits, the console's livery): the only game
@@ -370,6 +372,8 @@ class MechBay:
             tok = headers.get("X-MechBay-Token", "")
             if method == "GET" and what == "catalog":
                 return 200, self.catalog(), "application/json"
+            if method == "GET" and what == "app":      # the Android app, if it was put beside the pages
+                return 200, {"apk": os.path.isfile(os.path.join(WEB, "MechBay.apk"))}, "application/json"
             if method == "GET" and what == "me":
                 return 200, {"pilot": self._view(self._who(tok))}, "application/json"
             if method == "POST" and what == "signin":

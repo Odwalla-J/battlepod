@@ -2,7 +2,7 @@
 // from the menu (the burger, top right) - a slot's 'Mech (#slot=N), the pilot's name and stats (#pilot), the
 // PIN (#pin). The shared parts are core.js; the API is mechbay.py's.
 import {
-  $, SLOTS, esc, session, setToken, tokenFromAddress, api, liveryPic, mechName, variantLabel, specOf, newMech,
+  $, SLOTS, esc, session, setToken, tokenFromAddress, api, liveryPic, mechName, variantLabel, specOf, newMech, liveryName,
   fillChassisSelect, fillVariantSelect, swatches, statsHtml, loadout, createViewer,
 } from "./core.js";
 
@@ -38,14 +38,15 @@ function fit() {
 fit();
 addEventListener("resize", () => { if (!/^(INPUT|SELECT)$/.test(document.activeElement.tagName) || fit.w !== innerWidth) fit(); });
 
-// ---------------------------------------------------------------- a question, and the information boxes
+// ---------------------------------------------------------------- a question, and a word
 // ask("Empty Slot 2", "Its 'Mech is lost.", "Empty") -> true or false
 let answer = null;
-function ask(title, text, yes) {
+function ask(title, text, yes, no = "Cancel", lead = "Are you sure?") {
   if (answer) answer(false);
   $("#ask-h").textContent = title;
-  $("#ask-t").innerHTML = "<b>Are you sure?</b>" + esc(text);
+  $("#ask-t").innerHTML = (lead ? "<b>" + lead + "</b>" : "") + esc(text);
   $("#ask-yes").textContent = yes;
+  $("#ask-no").firstElementChild.textContent = no;
   $("#shade").hidden = false; document.body.classList.add("asking");
   $("#ask-no").focus({ preventScroll: true });
   return new Promise((ok) => { answer = (v) => { answer = null; $("#shade").hidden = true; document.body.classList.remove("asking"); ok(v); }; });
@@ -53,8 +54,50 @@ function ask(title, text, yes) {
 $("#ask-yes").onclick = () => answer && answer(true);
 $("#ask-no").onclick = () => answer && answer(false);
 $("#shade").onclick = (e) => { if (e.target === $("#shade") && answer) answer(false); };
-// kind: "" (as things stand), "bad" or "warn"
-function tell(id, text, kind) { const el = $(id); el.className = "info" + (kind ? " " + kind : ""); el.textContent = text ? text[0].toUpperCase() + text.slice(1) : ""; }
+// what came of a button, for a few seconds at the bottom of the screen; kind: "" or "bad"
+let saying = 0;
+function say(text, kind) {
+  clearTimeout(saying);
+  $("#say").hidden = !text;
+  if (!text) return;
+  $("#say").className = "say " + (kind || "");
+  $("#say").textContent = text[0].toUpperCase() + text.slice(1);
+  saying = setTimeout(() => say(""), kind ? 6000 : 3000);
+}
+
+// ---------------------------------------------------------------- the whole screen
+// A phone's browser keeps its bars unless asked: the first tap on a button asks for the whole screen. Left (the
+// phone's back gesture), it is not asked for again on this visit; the menu's button has it both ways, and remembers.
+const phone = matchMedia("(pointer: coarse)").matches && !matchMedia("(pointer: fine)").matches;
+const inApp = /; wv\)/.test(navigator.userAgent) || navigator.standalone === true || matchMedia("(display-mode: standalone), (display-mode: fullscreen)").matches;
+const canFull = phone && !inApp && !!document.fullscreenEnabled;
+let wantFull = canFull && pref.get("full", "1") === "1";
+const full = (on) => (on ? document.documentElement.requestFullscreen({ navigationUI: "hide" }) : document.exitFullscreen()).catch(() => {});
+function fullLabel() { $("#m-full").firstElementChild.textContent = document.fullscreenElement ? "Leave Full Screen" : "Full Screen"; }
+if (canFull) {
+  $("#m-full").hidden = false; fullLabel();
+  $("#m-full").onclick = () => { const on = !document.fullscreenElement; wantFull = on; pref.set("full", on ? "1" : "0"); full(on); };
+  addEventListener("click", (e) => {
+    if (wantFull && !document.fullscreenElement && e.target.closest("button, a") && !e.target.closest("#m-full, #m-install, #ask-yes")) full(true);
+  }, true);
+  document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement) wantFull = false; fullLabel(); fit(); });
+}
+// The app: Android's from the server, if it has it; an iPhone's is the page on its home screen. Offered once.
+const iphone = /iPhone|iPod/.test(navigator.userAgent);
+async function install() {
+  if (iphone) return ask("Install Mech Bay", "In Safari, tap Share, then Add to Home Screen. Open Mech Bay from there.", "OK", "Close", "");
+  location.href = "MechBay.apk";
+  say("Open the download to install it. Android asks once to allow it.");
+}
+async function offerInstall() {
+  if (!phone || inApp || !(iphone || (/Android/.test(navigator.userAgent) && (await api("GET", "app").catch(() => ({}))).apk))) return;
+  $("#m-install").hidden = false;
+  $("#m-install").onclick = () => { menu(false); install(); };
+  if (pref.get("offered", "0") === "1") return;
+  pref.set("offered", "1");
+  if (iphone) install();
+  else if (await ask("Install Mech Bay", "The whole screen without the browser's bars, and its own icon on your phone.", "Install", "Not Now", "Get the app")) install();
+}
 
 // ---------------------------------------------------------------- signing in (as on the desktop)
 let creating = false;
@@ -63,25 +106,25 @@ function signinMode(c) {
   $("#si-pin2-row").hidden = !c;
   $("#si-go").textContent = c ? "Create pilot" : "Sign in";
   $("#si-new").firstElementChild.textContent = c ? "I Have a Pilot" : "New Pilot";
-  tell("#si-msg", c ? "Choose a name and a PIN of 4 to 8 digits." : "Sign in to your garage. A pilot made at the center and new here: the PIN you type becomes yours.");
+  $("#si-pin").placeholder = c ? "4 to 8 digits" : "";
 }
 async function signin() {
   const name = $("#si-name").value.trim(), pin = $("#si-pin").value.trim();
-  if (creating && pin !== $("#si-pin2").value.trim()) { tell("#si-msg", "The two PINs differ.", "bad"); return; }
+  if (creating && pin !== $("#si-pin2").value.trim()) { say("The two PINs differ.", "bad"); return; }
   $("#si-go").disabled = true;
   try {
     const j = await api("POST", creating ? "pilots" : "signin", { name, pin });
     setToken(j.token);
     pilot = j.pilot;
     await enter();
-  } catch (e) { tell("#si-msg", e.message, "bad"); }
+  } catch (e) { say(e.message, "bad"); }
   $("#si-go").disabled = false;
 }
 function signedOut(msg) {
   setToken(""); pilot = null;
   menu(false);
   $("#app").hidden = true; $("#signin").hidden = false;
-  $("#si-pin").value = ""; signinMode(false); if (msg) tell("#si-msg", msg, "warn");
+  $("#si-pin").value = ""; signinMode(false); if (msg) say(msg, "bad");
 }
 session.onSignedOut = signedOut;
 $("#si-go").onclick = signin;
@@ -154,7 +197,6 @@ function renderRide() {
   if (document.activeElement !== $("#g-nick")) $("#g-nick").value = gdraft.nickname || "";
   $("#g-primary-btn").disabled = !r || garage.primary === sel;
   $("#g-clear").disabled = !r;
-  tell("#g-msg", slotNote(r, garage.primary === sel, "racer or 'Mech"));
   showRide();
 }
 // A field whose options the server's models group by chassis (BattleTech 3.0's 'Mechs): two lists, the
@@ -219,8 +261,8 @@ async function saveRide(ride) {
   try {
     garage = await api("PUT", "garage", { game: bay, slot: sel, ride });
     renderMenuSlots(); pickRide(sel);
-    tell("#g-msg", ride ? "Saved to slot " + (sel + 1) + "." : "Slot " + (sel + 1) + " is empty.");
-  } catch (e) { tell("#g-msg", e.message, "bad"); }
+    say(ride ? "Saved to slot " + (sel + 1) + "." : "Slot " + (sel + 1) + " is empty.");
+  } catch (e) { say(e.message, "bad"); }
 }
 $("#g-save").onclick = () => saveRide({ ...gdraft, nickname: (gdraft.nickname || "").trim() });
 $("#g-clear").onclick = async () => { if (await ask("Empty Slot " + (sel + 1), "What is saved in it is removed.", "Empty")) saveRide(null); };
@@ -228,8 +270,8 @@ $("#g-primary-btn").onclick = async () => {
   try {
     garage = await api("PUT", "garage/primary", { game: bay, slot: sel });
     renderMenuSlots(); renderRide();
-    tell("#g-msg", "Your primary now: the console seats you in this one.");
-  } catch (e) { tell("#g-msg", e.message, "bad"); }
+    say("Your primary now: the console seats you in this one.");
+  } catch (e) { say(e.message, "bad"); }
 };
 
 // ---------------------------------------------------------------- the menu
@@ -244,9 +286,6 @@ $("#scrim").onclick = () => menu(false);
 addEventListener("keydown", (e) => { if (e.key === "Escape") { if (answer) answer(false); else menu(false); } });
 $("#m-signout").onclick = async () => { if (!(await leaveOk())) return; try { await api("POST", "signout"); } catch (e) {} signedOut(); };
 
-// what a slot is, for its information box
-const slotNote = (m, primary, what) => (!m ? "Slot " + (sel + 1) + " is empty. Choose a " + what + " and press SAVE."
-  : primary ? "Your primary: the pods load this one." : "Slot " + (sel + 1) + ". The pods load your primary; this one is ready when you want it.");
 // the five slots, always in sight: number and name, the primary's corner marked
 function renderBays() {
   const own = bay === "firestorm" || !garage, g = gameOf(bay);
@@ -330,7 +369,6 @@ function go() {
   } else {
     $("#v-pin").hidden = false;
     for (const id of ["#pn-old", "#pn-new", "#pn-new2"]) $(id).value = "";
-    tell("#pn-msg", "4 to 8 digits. Signed in anywhere else? Those sign out. Forgotten it? The center can reset it.");
   }
 }
 
@@ -363,20 +401,16 @@ function renderEditor() {
   fillVariantSelect($("#ed-variant"), cat, draft);
   swatches($("#ed-camo"), cat, cat.livery.camos, "camo", draft.camo, (i) => { draft.camo = i; renderEditor(); viewer.paint(draft); });
   swatches($("#ed-unit"), cat, cat.livery.units, "unit", draft.unit, (i) => { draft.unit = i; renderEditor(); viewer.paint(draft); });
-  $("#ed-camo-n").textContent = draft.camo + " of " + cat.livery.camos;
-  $("#ed-unit-n").textContent = draft.unit + " of " + cat.livery.units;
+  $("#ed-camo-n").textContent = liveryName("camo", draft.camo);
+  $("#ed-unit-n").textContent = liveryName("unit", draft.unit);
   if (document.activeElement !== $("#ed-nick")) $("#ed-nick").value = draft.nickname || "";
   $("#ed-primary-btn").disabled = !m || pilot.primary === sel;
   $("#ed-clear").disabled = !m;
-  note("");
 }
-function note(t, ok) {
-  if (!t && edited()) return tell("#ed-msg", "Not saved yet: press SAVE to keep your changes.", "warn");
-  tell("#ed-msg", t || slotNote(pilot.mechs[sel], pilot.primary === sel, "'Mech"), t && !ok ? "bad" : "");
-}
+const note = (t, ok) => { if (t) say(t, ok ? "" : "bad"); };
 $("#ed-chassis").onchange = (e) => { draft.chassis = e.target.value; draft.variant = ""; renderEditor(); show(draft); };
-$("#ed-variant").onchange = (e) => { draft.variant = e.target.value; showTitle(draft); note(""); };
-$("#ed-nick").oninput = (e) => { draft.nickname = e.target.value; showTitle(draft); note(""); };
+$("#ed-variant").onchange = (e) => { draft.variant = e.target.value; showTitle(draft); };
+$("#ed-nick").oninput = (e) => { draft.nickname = e.target.value; showTitle(draft); };
 
 async function saveSlot(mech) {
   try {
@@ -431,7 +465,6 @@ function rankBadge(c) {
 }
 async function showPilot() {
   $("#pl-name").value = pilot.name;
-  tell("#pl-msg", "Your name in the pods, on the console and on the highscore list.");
   $("#pl-career").innerHTML = '<div class="note">Loading your stats...</div>';
   $("#hs-list").innerHTML = "";
   if (bay !== "firestorm") return showGameStats();
@@ -482,14 +515,14 @@ async function showGameStats() {
 
 $("#pl-save").onclick = async () => {
   const name = $("#pl-name").value.trim();
-  if (name === pilot.name) { tell("#pl-msg", "That is your name already."); return; }
+  if (name === pilot.name) { say("That is your name already."); return; }
   $("#pl-save").disabled = true;
   try {
     pilot = (await api("PUT", "name", { name })).pilot;
     renderPilot();
     await showPilot();
-    tell("#pl-msg", "Saved: you are " + pilot.name + " from now on.");
-  } catch (e) { tell("#pl-msg", e.message, "bad"); }
+    say("Saved: you are " + pilot.name + " from now on.");
+  } catch (e) { say(e.message, "bad"); }
   $("#pl-save").disabled = false;
 };
 $("#pl-name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#pl-save").click(); });
@@ -497,14 +530,14 @@ $("#pl-name").addEventListener("keydown", (e) => { if (e.key === "Enter") $("#pl
 // ---------------------------------------------------------------- the PIN
 $("#pn-save").onclick = async () => {
   const old = $("#pn-old").value.trim(), nw = $("#pn-new").value.trim();
-  if (!/^\d{4,8}$/.test(nw)) { tell("#pn-msg", "A PIN is 4 to 8 digits.", "bad"); return; }
-  if (nw !== $("#pn-new2").value.trim()) { tell("#pn-msg", "The two new PINs differ.", "bad"); return; }
+  if (!/^\d{4,8}$/.test(nw)) { say("A PIN is 4 to 8 digits.", "bad"); return; }
+  if (nw !== $("#pn-new2").value.trim()) { say("The two new PINs differ.", "bad"); return; }
   $("#pn-save").disabled = true;
   try {
     await api("PUT", "pin", { old, new: nw });
     for (const id of ["#pn-old", "#pn-new", "#pn-new2"]) $(id).value = "";
-    tell("#pn-msg", "PIN changed. Sign in with the new one from now on.");
-  } catch (e) { tell("#pn-msg", e.message, "bad"); }
+    say("PIN changed. Sign in with the new one from now on.");
+  } catch (e) { say(e.message, "bad"); }
   $("#pn-save").disabled = false;
 };
 
@@ -519,5 +552,6 @@ $("#pn-save").onclick = async () => {
   }
   $("#signin").hidden = false;
 })();
+offerInstall();
 
 addEventListener("scroll", () => $("#m-head").classList.toggle("stuck", scrollY > 40), { passive: true });

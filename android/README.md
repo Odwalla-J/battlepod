@@ -19,8 +19,9 @@ repository (`--key FILE.p12` for another). Android updates an app only with one
 signed by the same key: back it up, and never commit it. For a new version,
 raise `VERSION` and `CODE` in `build.py`.
 
-**On a phone:** copy the APK there and open it; Android asks once to allow
-installing from that source.
+**On a phone:** put the APK in `launcher/mechbay/` on the PC that serves the
+bay, whose page then offers it to Android phones (or copy it to the phone and
+open it). Android asks once to allow installing from that source.
 
 ## How it works
 

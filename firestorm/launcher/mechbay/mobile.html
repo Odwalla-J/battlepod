@@ -6,6 +6,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
 <title>Mech Bay</title>
+<!-- on a phone's home screen (an iPhone's Add to Home Screen): without the browser's bars -->
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Mech Bay">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" href="icon.png">
+<link rel="manifest" href="app.webmanifest">
 <link rel="stylesheet" href="mobile.css">
 <script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.min.js" } }</script>
 </head>
@@ -18,8 +26,6 @@
     <label class="f">PIN<input id="si-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
     <label class="f" id="si-pin2-row" hidden>PIN again<input id="si-pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"></label>
   </div>
-  <div class="cap">Bay information</div>
-  <div class="info" id="si-msg" role="status"></div>
   <div class="main"><button id="si-go" class="go" type="button">Sign in</button></div>
   <div class="keys" style="grid-template-columns:1fr"><button id="si-new" class="b" type="button"><span>New Pilot</span></button></div>
 </div>
@@ -38,6 +44,8 @@
     <div class="m-list"><div class="head">Pilot</div>
       <a class="m-item plain" href="#pilot" data-route="pilot"><span><b>Name and stats</b><small>Your name, career and the highscores</small></span></a>
       <a class="m-item plain" href="#pin" data-route="pin"><span><b>Change PIN</b><small>The PIN you sign in with</small></span></a></div>
+    <button class="b" id="m-full" type="button" hidden><span></span></button>
+    <button class="b" id="m-install" type="button" hidden><span>Install the App</span></button>
     <button class="b red" id="m-signout" type="button"><span>Sign Out</span></button>
   </nav>
 
@@ -75,8 +83,6 @@
           <div class="swatches" id="ed-unit"></div>
         </div>
       </div>
-      <div class="cap">Bay information</div>
-      <div class="info" id="ed-msg" role="status"></div>
       <div class="keys">
         <button id="ed-primary-btn" class="b" type="button"><span>Make Primary</span></button>
         <button id="ed-clear" class="b red" type="button"><span>Empty Slot</span></button>
@@ -100,8 +106,6 @@
         <div id="g-fields"></div>
         <label class="f">Nickname<input id="g-nick" maxlength="20" spellcheck="false" placeholder="None"></label>
       </div>
-      <div class="cap">Bay information</div>
-      <div class="info" id="g-msg" role="status"></div>
       <div class="keys">
         <button id="g-primary-btn" class="b" type="button"><span>Make Primary</span></button>
         <button id="g-clear" class="b red" type="button"><span>Empty Slot</span></button>
@@ -119,8 +123,6 @@
         <div class="head">Pilot name</div>
         <label class="f">Name<input id="pl-name" maxlength="15" spellcheck="false" autocapitalize="off"></label>
       </div>
-      <div class="cap">Bay information</div>
-      <div class="info" id="pl-msg" role="status"></div>
       <div class="main"><button id="pl-save" class="go" type="button">Save name</button></div>
     </section>
 
@@ -128,19 +130,18 @@
       <div class="panel">
         <div class="head">Change PIN</div>
         <label class="f">Current PIN<input id="pn-old" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
-        <label class="f">New PIN<input id="pn-new" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
+        <label class="f">New PIN<input id="pn-new" placeholder="4 to 8 digits" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
         <label class="f">New again<input id="pn-new2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
       </div>
-      <div class="cap">Bay information</div>
-      <div class="info" id="pn-msg" role="status"></div>
       <div class="main"><button id="pn-save" class="go" type="button">Change PIN</button></div>
     </section>
   </main>
 </div>
 
+<div class="say" id="say" role="status" hidden></div>
 <div class="shade" id="shade" hidden><div class="ask" role="alertdialog" aria-labelledby="ask-h" aria-describedby="ask-t">
   <h2 id="ask-h"></h2><div class="info" id="ask-t"></div>
-  <div class="keys"><button class="go" id="ask-yes" type="button"></button><button class="b" id="ask-no" type="button"><span>Cancel</span></button></div>
+  <div class="keys"><button class="go" id="ask-yes" type="button"></button><button class="b" id="ask-no" type="button"><span></span></button></div>
 </div></div>
 <script type="module" src="mobile.js"></script>
 </body>
