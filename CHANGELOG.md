@@ -503,6 +503,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Red Planet: the red doors are seen to open and shut.** The cockpit always
+  drew them shut, though the game's own doors were moving behind the picture:
+  their leaves hang on joints the pod sends with each frame, which only 'Mechs
+  were drawn with. Now any model with joints is, so the doors slide as the game
+  has them (ten seconds each way), and the racers carry their engine pods and
+  guns at their sides instead of all in the belly.
 - **TeslaTech pilots server: one at a time.** A second copy no longer binds
   port 8770 beside the first (Windows' SO_REUSEADDR, both answering at
   random); it says the port is taken and exits.

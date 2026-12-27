@@ -470,7 +470,30 @@ struct mesh_env {
 	int nvar;
 	float dist;
 	const uint8_t *(*find)(uint32_t id, uint32_t *bytes);	/* NULL: no sub-models */
+	/* The record's instance transforms, twelve floats each (a 3x3 by
+	 * columns, a translation), for the nodes `$040` composes with them;
+	 * NULL: every sub-model at its parent's origin. */
+	const float (*inst)[12];
+	int ninst;
 };
+
+/* `$040`: node nd is its parent, its offset, then instance k (NULL: none). */
+static void mesh_node_xf(float (*nr)[9], float (*nt)[3], uint32_t nd, uint32_t par,
+			 const float *off, const float *k)
+{
+	float r[9], t[3], o[3];
+	int a, b;
+
+	for (a = 0; a < 3; a++) o[a] = off[a] + (k ? k[9 + a] : 0.0f);
+	for (a = 0; a < 3; a++) {
+		const float *p = &nr[par][a * 3];
+		t[a] = nt[par][a] + p[0] * o[0] + p[1] * o[1] + p[2] * o[2];
+		for (b = 0; b < 3; b++)
+			r[a * 3 + b] = !k ? p[b] : p[0] * k[b * 3] + p[1] * k[b * 3 + 1] + p[2] * k[b * 3 + 2];
+	}
+	memcpy(nr[nd], r, sizeof r);
+	memcpy(nt[nd], t, sizeof t);
+}
 
 /* A predicate program, run. Postfix on a small stack: $020 v pushes the
  * thing's var v, $040 c a constant, $080 and $0A0 the distance; $0C0 pushes a
@@ -552,10 +575,20 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 	 * the track, and half of it gone. */
 	static struct mesh later[MESH_EVAL_DEPTH];
 	int nlater = 0;
+	/* Where each `$040` node stands, and the nodes `$060` has entered (`$080`
+	 * leaves one): a `$460` sub-model hangs on the innermost. Red Planet's
+	 * doors are this - the frame (59) hangs a leaf (56) on instance 1, which
+	 * hangs the other (55) on instance 2 - and a racer's guns. */
+	float nr[MESH_NODES][9], nt[MESH_NODES][3];
+	uint32_t in[16];
+	int nin = 0;
 	uint32_t *w = wbuf[depth], stack[32], at, n = bytes / 4, i;
 	int sp = 0, guard = 0;
 
 	memset(m, 0, sizeof(*m));
+	memset(nr, 0, sizeof nr);
+	memset(nt, 0, sizeof nt);
+	for (i = 0; i < MESH_NODES; i++) nr[i][0] = nr[i][4] = nr[i][8] = 1.0f;
 	if (n > 16384) n = 16384;
 	for (i = 0; i < n; i++)
 		w[i] = ((uint32_t)data[i * 4] << 24) | ((uint32_t)data[i * 4 + 1] << 16) |
@@ -710,9 +743,18 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 			uint32_t id = w[at + 2], sb;
 			const uint8_t *sd;
 			if (env->find && depth + 1 < MESH_EVAL_DEPTH && (sd = env->find(id, &sb)) != NULL) {
-				mesh_eval_depth(&sub[depth + 1], sd, sb, env, depth + 1);
+				/* (its first operand: how many instances on its own begin) */
+				struct mesh_env e = *env;
+				uint32_t nd = nin ? in[nin - 1] : 0, skip = w[at] < 16 ? w[at] : 0;
+				if (e.inst) {
+					if ((int)skip > e.ninst) skip = (uint32_t)e.ninst;
+					e.inst += skip;
+					e.ninst -= (int)skip;
+				}
+				mesh_eval_depth(&sub[depth + 1], sd, sb, &e, depth + 1);
 				if (!nlater++) memset(&later[depth], 0, sizeof later[depth]);
-				mesh_merge(&later[depth], &sub[depth + 1], NULL, origin);
+				mesh_merge(&later[depth], &sub[depth + 1], env->inst ? nr[nd] : NULL,
+					   env->inst ? nt[nd] : origin);
 			}
 			at += 3;
 			continue;
@@ -731,6 +773,13 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 			continue;
 		case 0x4A0:
 			continue;
+		case 0x060:
+			if (at < n && nin < 16) in[nin++] = w[at] < MESH_NODES ? w[at] : 0;
+			at += 1;
+			continue;
+		case 0x080:
+			if (nin) nin--;
+			continue;
 		case 0x040: {
 			uint32_t nd = w[at], par = w[at + 1];
 			if (at + 6 > n) { m->stopped = "short node"; goto done; }
@@ -742,6 +791,12 @@ static void mesh_eval_depth(struct mesh *m, const uint8_t *data, uint32_t bytes,
 				m->nx[nd] = m->nx[par] + dx;
 				m->ny[nd] = m->ny[par] + dy;
 				m->nz[nd] = m->nz[par] + dz;
+				if (env->inst) {
+					const float off[3] = { dx, dy, dz };
+					uint32_t k = w[at + 2];
+					mesh_node_xf(nr, nt, nd, par, off,
+						     k >= 1 && (int)k <= env->ninst ? env->inst[k - 1] : NULL);
+				}
 				if (!m->nset[nd]) m->nnode++;
 				m->nset[nd] = 1;
 			}

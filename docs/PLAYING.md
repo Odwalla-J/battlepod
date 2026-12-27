@@ -240,6 +240,10 @@ whoever is far behind; a wreck costs 500 and wrecking someone earns 500.
 Places follow score, then scoring zones passed, then distance.
 Every bump costs points too, more the faster it is met.
 
+**The red doors.** Big two-leaf doors stand across the way on every track. They
+slide open and shut without a pause, ten seconds each way, the same for every
+racer: shut, or nearly, they are a wall. Slow down and go through as they open.
+
 **The CPU racers** follow a planned route through the scoring
 zones, slow for bends, steps and doors, and keep to a speed they can stop in
 short of the next wall - a bump costs points, and enough of them wreck a racer.

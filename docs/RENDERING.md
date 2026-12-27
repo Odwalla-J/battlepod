@@ -866,6 +866,18 @@ bounding boxes reached from the other direction. With no pose to supply, every
 node composes to identity and 516's 1035 polygons pile up at the origin. That
 is not our tooling failing; it is what the data says on its own.
 
+**The other models with joints: Red Planet's doors and racers.** Any type 3
+record can carry transforms: word 33 counts its variables, the transforms
+follow them (from word 34 + that count: 94 on a Mech, 50 on a racer, 37 on a
+door). A door (59) is a frame that enters a node on instance 1 (`$060`; `$080`
+leaves it) and draws its first leaf (56) there, which draws the second (55) on
+instance 2; `$460`'s first operand is how many instances on the sub-model's own
+begin. Fully open the first leaf stands 40 m aside and the second 70 m back
+from it. `mesh_eval` takes the transforms (`mesh_env.inst`) and hangs the
+sub-models so; until it did, every door was drawn shut while the pod's own
+opened and shut, and a racer's engine pods and guns (156 to 158) sat in its
+belly.
+
 ### Whole maps, from the release's own scenario files
 
 `Console Files/Game Files/Scenarios` holds eleven of them - BadLands, Nazca,

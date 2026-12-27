@@ -582,7 +582,7 @@ static void mesh_all(void)
 				if (!data) { at += 16 + inline_len; continue; }
 				nm++;
 				for (k = 0; k < 4; k++) {
-					struct mesh_env env = { zero, 0, dists[k], res_bytes };
+					struct mesh_env env = { zero, 0, dists[k], res_bytes, NULL, 0 };
 					int pi;
 					mesh_eval(&g_mesh, data, len, &env);
 					if (k == 0)
@@ -1122,6 +1122,12 @@ static int frame_blend(struct pod_frame *out, const struct pod_frame *a, const s
 			out->obj[i].at[k] = a->obj[j].at[k] + (b->obj[i].at[k] - a->obj[j].at[k]) * t;
 		for (k = 0; k < 9; k++)
 			out->obj[i].rot[k] = a->obj[j].rot[k] + (b->obj[i].rot[k] - a->obj[j].rot[k]) * t;
+		if (b->other_title && a->obj[j].pose >= 0 && b->obj[i].pose >= 0) {	/* (a door's leaves) */
+			const float *pa = a->pose[a->obj[j].pose][0], *pb = b->pose[b->obj[i].pose][0];
+			float *po = out->pose[b->obj[i].pose][0];
+			for (k = 0; k < MECH_SLOTS * 12; k++)
+				po[k] = pa[k] + (pb[k] - pa[k]) * t;
+		}
 	}
 	return 1;
 }
@@ -2002,6 +2008,12 @@ static int frame_draw(struct raster *r, const struct pod_frame *fr, int *models,
 		env.nvar = (int)fr->obj[i].nvar;
 		env.dist = sqrtf(dx * dx + dz * dz + dy * dy);
 		env.find = res_bytes;
+		env.inst = NULL;
+		env.ninst = 0;
+		if (!(id >= 451 && id <= 456) && fr->obj[i].pose >= 0) {
+			env.inst = fr->pose[fr->obj[i].pose];
+			env.ninst = MECH_SLOTS;
+		}
 		if (id >= 451 && id <= 456 && fr->obj[i].pose >= 0) {
 			m = mech_posed(id, fr->obj[i].arms, fr->pose[fr->obj[i].pose], &env);
 			if (m && getenv("BATTLEPOD_MECHBOX")) {
@@ -4640,6 +4652,8 @@ static int pick_blocked(const float *eye, const float *d, float tmax)
 			env.nvar = (int)g_frame_cur.obj[i].nvar;
 			env.dist = sqrtf(rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]);
 			env.find = res_bytes;
+			env.inst = NULL;
+			env.ninst = 0;
 			mesh_eval(&pm, data, len, &env);
 		}
 		for (pi = 0; pi < pm.npoly; pi++) {
@@ -4899,7 +4913,7 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 			if (ll) {
 				uint32_t k;
 				fprintf(ll, "%d %u %u %u", g_frames_walked, g_clock_val, type, len);
-				for (k = 2; k < len && k < 42 && at + k < count + 1; k++)
+				for (k = 2; k < len && k < 200 && at + k < count + 1; k++)
 					fprintf(ll, " %X", dl_word(ti_byte_addr, at + k));
 				fputc('\n', ll);
 			}
@@ -5043,13 +5057,33 @@ static void rstub_dlist(uint32_t ti_byte_addr)
 				g_frame_cur.obj[f].stretch = type == 4 ? as_float(dl_word(ti_byte_addr, at + 23)) : 0.0f;
 				g_frame_cur.obj[f].arms = type == 3 ? mech_arms(ti_byte_addr, at, len) : 0;
 				g_frame_cur.obj[f].pose = -1;
-				if (type == 3 && len >= MECH_POSE + MECH_SLOTS * 12 && g_frame_cur.npose < FRAME_POSES) {
+				if (type == 3 && len >= MECH_POSE + MECH_SLOTS * 12 && g_frame_cur.npose < FRAME_POSES &&
+				    g_frame_cur.obj[f].model >= 451 && g_frame_cur.obj[f].model <= 456) {
 					int q = g_frame_cur.npose++, sl;
 					for (sl = 0; sl < MECH_SLOTS; sl++)
 						for (k = 0; k < 12; k++)
 							g_frame_cur.pose[q][sl][k] = as_float(
 								dl_word(ti_byte_addr, at + MECH_POSE + sl * 12 + k));
 					g_frame_cur.obj[f].pose = q;
+				} else if (type == 3 && len > MECH_VARS + 13 && g_frame_cur.npose < FRAME_POSES &&
+					   dl_word(ti_byte_addr, at + MECH_VARS) < MESH_VARMAX) {
+					/* Anything else with joints: word 33 counts its
+					 * variables, the transforms follow them. Red
+					 * Planet's doors have three (the leaves' slides are
+					 * the first two), its racers sixteen. */
+					uint32_t base = MECH_VARS + 1 + dl_word(ti_byte_addr, at + MECH_VARS);
+					int sl, have = len > base ? (int)((len - base) / 12) : 0;
+					if (have > 0) {
+						int q = g_frame_cur.npose++;
+						memset(g_frame_cur.pose[q], 0, sizeof g_frame_cur.pose[q]);
+						for (sl = 0; sl < MECH_SLOTS; sl++) {
+							float *p = g_frame_cur.pose[q][sl];
+							p[0] = p[4] = p[8] = 1.0f;
+							for (k = 0; sl < have && k < 12; k++)
+								p[k] = as_float(dl_word(ti_byte_addr, at + base + sl * 12 + k));
+						}
+						g_frame_cur.obj[f].pose = q;
+					}
 				}
 				if (g_mechdump_path && len > MECH_VARS + 46)
 					mech_dump(ti_byte_addr, at, len);
