@@ -505,8 +505,12 @@ All notable changes to this project are documented here. The format follows
   slanted wall up to a ledge too high to jump, leaps on off a ramp, keeps right
   where others come the other way, passes the slower, and backs off and
   tries again when stopped. Weapons and hunting work as before. Over all 16
-  tracks, three racers a track, a minute and a half each, no weapons: 35 m/s on average
-  (13.5 before), 1175 points (750), no wrecks (four in ten racers).
+  tracks, three racers a track, a minute and a half each, no weapons: 36 m/s on average
+  (13.5 before), 1183 points (750), no wrecks (four in ten racers).
+  Out and back they take different sides of a pillar where they can, and go
+  round a gap a wide racer sticks in. The brake is a button that toggles, and a
+  press can go astray; the hub now feels that in a third of a second (its check
+  for it hardly ever ran), so no racer speeds into a shut door braking.
   `HUB_RP_DRIVE=0` brings the old driver back. The lines are kept in
   `redplanet\lines` (`HUB_LINES_DIR`), as they take 2 to 40 s to work out;
   `rpdrive.py <Game Files> --lines FOLDER` works out every track's beforehand.

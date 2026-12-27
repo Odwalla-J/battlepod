@@ -109,7 +109,7 @@ class Track:
                       for f in rows if len(f) >= 4 and f[0] == "15"]
         self.doors = [(float(f[2]), float(f[3]), float(f[5])) for f in rows if len(f) >= 7 and f[0] == "14"]
         self.space, self.solid, decks, boxes = {}, {}, {}, []
-        self.steep = set()
+        self.steep, self.used, self.pinch = set(), set(), set()
         self.slope = {}                 # cells of a slanted wall
         self.exact = {}                 # {cell: the solids in or by it, as they are}
         placed = [(59, x, y, 0.0, h, 1.0) for x, y, h in self.doors]
@@ -209,8 +209,8 @@ class Track:
         # (a thing thinner than a cell takes the cells it touches)
         mx = max(wide, CELL / 2 - 0.01) if solid and x1 - x0 < CELL else wide
         my = max(wide, CELL / 2 - 0.01) if solid and y1 - y0 < CELL else wide
-        for cx in range(int(min(p[0] for p in pts) // CELL), int(max(p[0] for p in pts) // CELL) + 1):
-            for cy in range(int(min(p[1] for p in pts) // CELL), int(max(p[1] for p in pts) // CELL) + 1):
+        for cx in range(int(min(p[0] for p in pts) // CELL), int((max(p[0] for p in pts) - 0.01) // CELL) + 1):
+            for cy in range(int(min(p[1] for p in pts) // CELL), int((max(p[1] for p in pts) - 0.01) // CELL) + 1):
                 dx, dy = (cx + 0.5) * CELL - x, (cy + 0.5) * CELL - y
                 u, v = dx * ca + dy * sa, -dx * sa + dy * ca
                 if not (x0 - mx <= u <= x1 + mx and y0 - my <= v <= y1 + my):
@@ -438,7 +438,7 @@ class Track:
                     continue            # (no way to get up off the ground in, before it)
                 if rise > LIP and self.ceiling(c, z) < f + ROOM:
                     continue            # (up through the deck it is under)
-                step = far * (1.0 + (12.0 * near * near if near > 0 else 0.0) + (15.0 if n in self.squeeze else 0.0) + (40.0 if n in self.pit else 0.0))
+                step = far * (1.0 + (12.0 * near * near if near > 0 else 0.0) + (15.0 if n in self.squeeze else 0.0) + (60.0 if n in self.pinch else 0.0) + (1.0 if n in self.used else 0.0) + (40.0 if n in self.pit else 0.0))
                 if n in self.slope and rise < 12.0:
                     to = [(step + 6.0 * max(0.0, rise), f, False)]
                 elif up or sloping:     # (on to a ledge from above it, not at its edge)
@@ -734,7 +734,7 @@ class Course:
 
     def __init__(self, track, first=0, jump=LOW):
         self.track, self.first, self.strong, self.jump = track, first, None, jump
-        track.jump = jump
+        track.jump, track.used, track.pinch = jump, set(), set()
         x, y, z = track.drops[0][1:] if track.drops else (0.0, 0.0, 45.0)
         self.gates, self.legs = [], []       # (zone, x, y, floor); the line from each gate to the next
         n = len(track.zones)
@@ -749,8 +749,14 @@ class Course:
             if not pts or len(pts) < 40 and self.gates:
                 continue        # (no way there; or it is in this zone already)
             if self.gates:
-                line = Line(track, pts, z)
+                line = self.roomier(Line(track, pts, z), x, y, z, (zx, zy), r * 0.7)
                 self.legs.append(line)
+                # The next, back past the same pillar, by its other side if
+                # that is as short: no meeting head on where it is narrow.
+                for q, room in zip(line.p, line.room):
+                    if room < 10.0:
+                        c = track.cell(*q)
+                        track.used.update((c[0] + i, c[1] + j) for i in (-1, 0, 1) for j in (-1, 0, 1))
                 x, y, z = pts[-1][:2] + (line.floor[-1],)
             else:
                 x, y, z = pts[-1][:2] + (Line(track, pts, z).floor[-1],)
@@ -759,7 +765,7 @@ class Course:
             _, x0, y0, z0 = self.gates[0]
             pts = track.path(x, y, z, (x0, y0), 10.0)
             if pts:
-                self.legs.append(Line(track, pts, z))
+                self.legs.append(self.roomier(Line(track, pts, z), x, y, z, (x0, y0), 10.0))
         # A leg that sets off back the way the last one came: there slowly
         # enough to turn round in the room there is.
         for a, b in zip(self.legs, self.legs[1:] + self.legs[:1]):
@@ -768,6 +774,43 @@ class Course:
                             bearing(b.p[n][0] - b.p[0][0], b.p[n][1] - b.p[0][1])))
             if t > 50.0:
                 a.cusp = True
+
+    def roomier(self, line, x, y, z, goal, radius):
+        """That line, or one that keeps out of the gaps in it a wide racer
+        sticks in, if there is one no more than some seconds longer."""
+        def tight(l):
+            out = {}                    # {point: metres too narrow}
+            for i in range(3, len(l.p) - 3):
+                a, b = l.p[i - 3], l.p[i + 3]
+                d = math.dist(a, b)
+                if l.room[i] < 12.0 and not any(l.slope[i - 3:i + 4]) and d and not self.track.hits(*l.p[i], l.floor[i]):
+                    # (and as the pieces lie, square: a line bends through
+                    # between two corners where a racer, being long, does not)
+                    ux, uy = (b[0] - a[0]) / d, (b[1] - a[1]) / d
+                    square = (0.0, 1.0) if abs(uy) > abs(ux) else (1.0, 0.0)
+                    wide = min(sum(self.track.room_beside(*l.p[i], l.floor[i], *u)) for u in ((ux, uy), square))
+                    if 0.0 < wide < 9.0:        # (0: a step ahead of it, that it jumps)
+                        out[i] = 9.0 - wide
+            return out
+
+        def secs(l):
+            return sum(math.dist(a, b) / v for a, b, v in zip(l.p, l.p[1:], l.v(GRIP[0])))
+        best, narrow, most = line, tight(line), secs(line) + 2.0
+        look = narrow
+        for _ in range(3):
+            if not look:
+                break
+            for i in look:
+                c = self.track.cell(*line.p[i])
+                self.track.pinch.update((c[0] + dx, c[1] + dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1))
+            pts = self.track.path(x, y, z, goal, radius)
+            if not pts:
+                break
+            line = Line(self.track, pts, z)
+            look = tight(line)
+            if sum(look.values()) < sum(narrow.values()) - 1.0 and len(line.rides) <= len(best.rides) and secs(line) < most:
+                best, narrow = line, look
+        return best
 
     @classmethod
     def kept(cls, track, first, folder):
@@ -1237,7 +1280,7 @@ class Driver:
             q = leap or (0, min(self.over[1], len(l.p) - 1))
             # (a climb dies away by 7 m/s2 with the stick pushed: what it will come to)
             top = z + (vz * vz / 14.0 if vz > 0 else 0.8 * vz)
-            out["pull"] = int(max(-1.0, min(1.0, (l.floor[q[1]] + 4.0 - top) / 3.0)) * 0x80)
+            out["pull"] = int(max(-1.0, min(1.0, (l.floor[min(q[1], len(l.p) - 1)] + 4.0 - top) / 3.0)) * 0x80)
             if why == "duck" or limit < 40.0:
                 self.braking = False
                 out["reverse"], out["throttle"] = False, 0x340

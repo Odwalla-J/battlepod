@@ -863,16 +863,18 @@ class Hub:
         out = b""
         # Reverse is a toggle: a press puts it in, the next takes it out. A
         # press can go astray, so which it is in is also felt: full throttle
-        # for half a second and the push the wrong way.
+        # for a third of a second and the push the wrong way - as hard as the
+        # thrust is, no harder: that was a wall.
         h = math.radians(me.heading)
         fwd = me.vx * math.sin(h) - me.vy * math.cos(h)
         felt = getattr(pod, "felt", None)
         rev = getattr(pod, "in_reverse", False)
-        if not felt or abs(sent.get(0xA0, 0) - 0x340) > 0x40 or abs(sent.get(0xA4, 0)) > 50 or now - getattr(pod, "rev_at", 0) < 0.4:
+        full, pod.full = getattr(pod, "full", False), c["throttle"] > 0x300 and abs(c["stick"]) < 60 and not c["pedal"]
+        if not felt or not full or now - getattr(pod, "rev_at", 0) < 0.4:
             pod.felt = (now, fwd)
-        elif now - felt[0] > 0.5:
+        elif now - felt[0] > 0.35:
             push = (fwd - felt[1]) / (now - felt[0]) + rpdrive.DRAG * fwd
-            if abs(push) > 5.0 and (push < 0) != rev:
+            if 6.0 < abs(push) < 20.0 and (push < 0) != rev:
                 rev = pod.in_reverse = not rev
             pod.felt = (now, fwd)
         if rev != c["reverse"] and now - getattr(pod, "rev_at", 0) > 0.3:
