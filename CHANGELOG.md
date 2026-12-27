@@ -16,6 +16,11 @@ All notable changes to this project are documented here. The format follows
   match or exits asks first. **Shut down is gone** from the console, for the
   center and for a pod: the pods are switched off at the power and start by
   themselves when it returns; the restarts stay.
+- **Red Planet 4's track maps from the game's own radar.** `tools/rp4maps.py`
+  reads a track's pieces and their radar drawings out of the game's archive and
+  draws the whole track from above, in the radar's colors, with the score zones
+  and the drop zone marked: all ten tracks, Freezemoon's Freeway among them,
+  which had no picture. For the console's setup and match pages.
 - **Firestorm and Ultimate from the console: bots one by one, and more of the
   game's options.** Up to eight bots, each with a skill, a 'Mech and a team
   (before: a number of bots, all alike); weather, radar, heat, friendly fire,
