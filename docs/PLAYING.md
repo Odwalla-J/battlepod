@@ -333,15 +333,16 @@ each with its count, and the control mode (NOV, STD, VET, EXP) on MFD 3.
 
 ## The Mech Bay on an Android phone
 
-<img src="screenshots/android-app.jpg" alt="The Mech Bay's Android app: searching, and two bays found" width="560">
+<img src="screenshots/android-app.jpg" alt="The Mech Bay's Android app: searching, two bays found, and the sign-in" width="820">
 
 The **Mech Bay** app ([building it](../android/README.md)) finds the bay by
 itself. Join the center's Wi-Fi and open it: it asks every address on the
 network, a few seconds, and opens the Mech Bay it finds; the next time it goes
 straight there. If there are several - the console's, and a launcher's, marked
 *Firestorm only* - choose one. **SEARCH** looks again, **Address** takes one
-typed in, and the phone's back button leads from the bay to the search. The bay
-fills the screen: a swipe from the edge shows the phone's bars for a moment.
+typed in, and the phone's back button leads from the bay to the search. The app
+fills the screen: a swipe from the edge shows the phone's bars for a moment. The
+sign-in is laid out as the search, with the radar in the same place.
 
 Phones get it from the Mech Bay's own page, which offers it to an Android phone:
 put `MechBay.apk` in `launcher/mechbay/` on the PC that serves the bay. Android

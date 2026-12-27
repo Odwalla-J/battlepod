@@ -20,14 +20,14 @@
 <body class="mobile">
 <div id="signin" hidden>
   <div class="strip"><h1>Mech Bay</h1></div>
-  <div class="display"><div class="scope" aria-hidden="true"></div></div>
+  <!-- laid out as the Android app's search screen (MainActivity.searchScreen): the radar stays where it was -->
+  <div class="display"><div class="scope" aria-hidden="true"><svg viewBox="-100 -100 200 200"><circle r="25"/><circle r="50"/><circle r="75"/><circle r="100"/><path d="M-100 0H100M0-100V100M93.00 0.00L100.00 0.00M95.53 16.84L98.48 17.36M91.15 33.18L93.97 34.20M80.54 46.50L86.60 50.00M74.31 62.35L76.60 64.28M62.35 74.31L64.28 76.60M46.50 80.54L50.00 86.60M33.18 91.15L34.20 93.97M16.84 95.53L17.36 98.48M0.00 93.00L0.00 100.00M-16.84 95.53L-17.36 98.48M-33.18 91.15L-34.20 93.97M-46.50 80.54L-50.00 86.60M-62.35 74.31L-64.28 76.60M-74.31 62.35L-76.60 64.28M-80.54 46.50L-86.60 50.00M-91.15 33.18L-93.97 34.20M-95.53 16.84L-98.48 17.36M-93.00 0.00L-100.00 0.00M-95.53 -16.84L-98.48 -17.36M-91.15 -33.18L-93.97 -34.20M-80.54 -46.50L-86.60 -50.00M-74.31 -62.35L-76.60 -64.28M-62.35 -74.31L-64.28 -76.60M-46.50 -80.54L-50.00 -86.60M-33.18 -91.15L-34.20 -93.97M-16.84 -95.53L-17.36 -98.48M-0.00 -93.00L-0.00 -100.00M16.84 -95.53L17.36 -98.48M33.18 -91.15L34.20 -93.97M46.50 -80.54L50.00 -86.60M62.35 -74.31L64.28 -76.60M74.31 -62.35L76.60 -64.28M80.54 -46.50L86.60 -50.00M91.15 -33.18L93.97 -34.20M95.53 -16.84L98.48 -17.36"/></svg><i class="blip"></i></div></div>
   <div class="panel">
     <label class="f">Pilot name<input id="si-name" maxlength="15" autocomplete="username" spellcheck="false" autocapitalize="off"></label>
     <label class="f">PIN<input id="si-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
     <label class="f" id="si-pin2-row" hidden>PIN again<input id="si-pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"></label>
   </div>
-  <div class="main"><button id="si-go" class="go" type="button">Sign in</button></div>
-  <div class="keys" style="grid-template-columns:1fr"><button id="si-new" class="b" type="button"><span>New Pilot</span></button></div>
+  <div class="keys"><button id="si-new" class="b" type="button"><span>New Pilot</span></button><button id="si-go" class="go" type="button">Sign in</button></div>
 </div>
 
 <div id="app" hidden>

@@ -11,7 +11,8 @@ All notable changes to this project are documented here. The format follows
 - **The Mech Bay's Android app** ([android/](android/README.md)): it looks for
   the center's Mech Bay on the phone's Wi-Fi and opens it - no address to type,
   no QR code. A lone bay opens by itself, the last one used is tried first,
-  several are listed. The bay fills the whole screen, without the phone's bars.
+  several are listed. The search and the bay fill the whole screen, without the
+  phone's bars, and the search turns into the sign-in with the radar in its place.
   For Android 8 and later; built with a JDK alone.
 - **The TeslaTech console, in the style of the pod games' own.** Every operator
   page is new: worn green steel, black wells and a striped main button, after

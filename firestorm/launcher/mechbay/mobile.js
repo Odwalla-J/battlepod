@@ -27,10 +27,13 @@ function fit() {
   const z = matchMedia("(pointer: coarse)").matches && own < 1000 && innerWidth > own * 1.25 ? innerWidth / own : 1;
   root.style.zoom = z === 1 ? "" : z;
   const w = innerWidth / z, h = innerHeight / z;
+  // the app says how far down the camera reaches (its page is up beside it); a browser knows by itself
+  const top = /MechBay\/\S+ top=(\d+)/.exec(navigator.userAgent);
+  if (top) root.style.setProperty("--top", (h > w ? top[1] : 0) + "px");
   root.classList.toggle("wide", w >= 600);
   root.classList.toggle("slim", w < 340);
   root.classList.toggle("short", h < 700);
-  if (fit.w !== w || Math.abs(fit.h - h) > 120) {     // not each time the address bar slides away
+  if (fit.w !== w || Math.abs(fit.h - h) > 64) {     // not each time the address bar slides away
     fit.w = w; fit.h = h;
     root.style.setProperty("--vh", h / 100 + "px");
   }
@@ -105,7 +108,8 @@ function signinMode(c) {
   creating = c;
   $("#si-pin2-row").hidden = !c;
   $("#si-go").textContent = c ? "Create pilot" : "Sign in";
-  $("#si-new").firstElementChild.textContent = c ? "I Have a Pilot" : "New Pilot";
+  $("#si-new").firstElementChild.textContent = c ? "Back" : "New Pilot";
+  $("#signin").classList.toggle("new", c);
   $("#si-pin").placeholder = c ? "4 to 8 digits" : "";
 }
 async function signin() {

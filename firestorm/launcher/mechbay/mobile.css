@@ -3,7 +3,7 @@
    android/art.py, Michroma is the console's (SIL OFL). */
 @font-face { font-family: Michroma; src: url(Michroma.ttf); font-display: block; }
 :root { --orange: #ff7a10; --amber: #ffb040; --yellow: #ffef3a; --green: #38e04a; --edge: #3f8f5a; --deep: #0b1f1a; --well: #050e0b;
-  --pale: #e4e8dc; --dim: #93a096; --red: #ff4a30; --vh: 1vh; --m: Michroma, "Arial", sans-serif; --cut: 18px;
+  --pale: #e4e8dc; --dim: #93a096; --red: #ff4a30; --vh: 1vh; --top: env(safe-area-inset-top); --m: Michroma, "Arial", sans-serif; --cut: 18px;
   --display: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%); }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
@@ -15,8 +15,8 @@ b { font-weight: 700; }
 :focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
 
 /* ---- the steel */
-.strip { position: relative; height: calc(40px + env(safe-area-inset-top)); padding-top: env(safe-area-inset-top); background: #000; background-clip: content-box; }
-.strip::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: calc(14px + env(safe-area-inset-top)); background: repeating-linear-gradient(125deg, #b5a53a 0 13px, #15170f 13px 26px); }
+.strip { position: relative; height: calc(40px + var(--top)); padding-top: var(--top); background: #000; background-clip: content-box; }
+.strip::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: calc(14px + var(--top)); background: repeating-linear-gradient(125deg, #b5a53a 0 10.65px, #15170f 10.65px 21.3px); }
 .strip { background: none; }
 .strip h1 { position: absolute; left: 50%; bottom: 0; transform: translateX(-50%); margin: 0; height: 40px; min-width: 190px; padding: 0 26px; background: #000;
   color: var(--orange); font: 400 16px/40px var(--m); text-align: center; white-space: nowrap; }
@@ -31,8 +31,8 @@ button { font: 400 11px var(--m); color: #fff; cursor: pointer; border: 0; paddi
 .b.red { color: #ff9a7a; }
 .b:disabled { color: #8b968d; filter: saturate(.4) brightness(.75); cursor: default; }
 .go { width: 100%; height: 56px; border: 2.5px solid #e8e8e8; border-radius: 4px; outline: 1px solid #111; color: #fff; font-size: 16px; text-transform: uppercase;
-  text-shadow: 0 0 5px #000, 1px 1px 2px #000, 0 0 2px #000; background: repeating-linear-gradient(125deg, #b80a0a 0 17px, #0a0000 17px 34px); }
-.go:active { background: repeating-linear-gradient(125deg, #ff1010 0 17px, #0a0000 17px 34px); }
+  text-shadow: 0 0 5px #000, 1px 1px 2px #000, 0 0 2px #000; background: repeating-linear-gradient(125deg, #b80a0a 0 13.9px, #0a0000 13.9px 27.8px); }
+.go:active { background: repeating-linear-gradient(125deg, #ff1010 0 13.9px, #0a0000 13.9px 27.8px); }
 .go:disabled { filter: saturate(.35) brightness(.7); }
 
 /* ---- wells: a page's panel, a question's box, fields */
@@ -84,7 +84,7 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .lo-row { display: grid; grid-template-columns: 24px 1fr; margin: 3px 0; } .lo-row b { color: var(--amber); font-weight: 400; }
 
 /* ---- the pilot's line, the games, the slots */
-.m-head { position: sticky; top: 0; z-index: 30; display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: calc(9px + env(safe-area-inset-top)) 12px 9px; margin-top: calc(-1 * env(safe-area-inset-top)); }
+.m-head { position: sticky; top: 0; z-index: 30; display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: calc(9px + var(--top)) 12px 9px; margin-top: calc(-1 * var(--top)); }
 .m-head.stuck { background: #1d2a22; box-shadow: 0 1px #000, 0 2px #4c6352; }
 .m-pilot { display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 12px; background: #000; border: 1px solid #7b917f; color: #fff; font: 400 13px var(--m); white-space: nowrap; overflow: hidden; }
 .m-pilot::before { content: ""; flex: none; width: 13px; height: 13px; border-radius: 50%; border: 3px solid var(--green); }
@@ -151,12 +151,22 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .rk .pip { width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
 
 /* ---- signing in, under the radar */
-#signin .display { container-type: inline-size; height: calc(var(--vh) * 26); min-height: 130px; margin-top: 12px; }
-.scope { left: 50%; top: 50%; height: min(calc(100% - 26px), calc(100cqw - 26px)); aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; border: 1px solid #2c6b43;
-  background: linear-gradient(#2c6b43, #2c6b43) center / 1px 100% no-repeat, linear-gradient(#2c6b43, #2c6b43) center / 100% 1px no-repeat,
-    radial-gradient(circle closest-side, transparent 24.3%, #2c6b43 24.6% 25.4%, transparent 25.7% 49.3%, #2c6b43 49.6% 50.4%, transparent 50.7% 74.3%, #2c6b43 74.6% 75.4%, transparent 75.7%); }
-.scope::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(transparent 72%, rgba(56, 224, 74, .5)); animation: sweep 2.6s linear infinite; }
-.scope::after { content: ""; position: absolute; left: 50%; top: 50%; margin: -7px -5px; border: 5px solid transparent; border-bottom: 11px solid var(--green); border-top: 0; }
+/* The measures are the app's search screen's (android MainActivity.searchScreen), so that it turns into this one with
+   the radar in its place: 14 around, 256 below the display whatever is in it. Change both or neither. */
+#signin { --cut: 20px; }
+#signin .strip { height: calc(44px + var(--top)); } #signin .strip::before { height: calc(16px + var(--top)); }
+#signin .strip h1 { height: 44px; line-height: 49px; font-size: 17px; min-width: 0; padding: 0 34px; }
+#signin .display { container-type: inline-size; overflow: hidden; height: calc(var(--vh) * 100 - 314px - var(--top)); min-height: 130px; margin: 14px 14px 0; }
+#signin .display::before { background: var(--well); }
+#signin .panel { height: 156px; margin: 14px 14px 0; padding: 0 12px; display: flex; flex-direction: column; justify-content: space-evenly; }
+#signin .f { margin: 0; } #signin .f input { height: 48px; } #signin.new .f input { height: 40px; }
+#signin .keys { grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); align-items: center; margin: 14px; }
+#signin .b { height: 48px; padding: 0 10px; } #signin .go { height: 58px; font-size: 17px; } #signin.new .go { font-size: clamp(9px, 3.4vw, 14px); } #signin .b span, #signin .go { padding-top: 3px; } #signin .b span { display: block; }
+.scope { left: 50%; top: 50%; height: min(calc(100% - 28px), calc(100cqw - 28px)); aspect-ratio: 1; transform: translate(-50%, -50%); }
+.scope svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; fill: none; stroke: #2c6b43; } .scope svg * { vector-effect: non-scaling-stroke; }
+.scope::before { content: ""; position: absolute; inset: 0; border-radius: 50%; will-change: transform; background: conic-gradient(transparent 72%, rgba(56, 224, 74, .44)); animation: sweep 2.6s linear infinite; }
+.scope::after { content: ""; position: absolute; left: 50%; top: 50%; margin: -7px -5px; border: 5px solid transparent; border-bottom: 12px solid var(--green); border-top: 0; }
+.blip { position: absolute; left: 69.09%; top: 25.57%; width: 10px; height: 10px; margin: -5px; background: var(--orange); }
 @keyframes sweep { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { .scope::before { animation: none; } }
 
@@ -176,8 +186,8 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .slim .swatches { grid-template-columns: repeat(5, 1fr); } .slim .bays { gap: 4px; }
 .slim .b { padding: 0 18px; } .slim .m-overlay { grid-template-columns: 1fr; }
 .slim .mech-title { font-size: 15px; } .slim .go { font-size: 14px; } .slim .f input, .slim .f select { padding-left: 7px; }
-.short .strip { height: calc(28px + env(safe-area-inset-top)); } .short .strip::before { height: calc(9px + env(safe-area-inset-top)); }
-.short .strip h1 { height: 28px; line-height: 28px; font-size: 13px; }
+.short #app .strip { height: calc(28px + var(--top)); } .short #app .strip::before { height: calc(9px + var(--top)); }
+.short #app .strip h1 { height: 28px; line-height: 28px; font-size: 13px; }
 .short .m-games button { height: 44px; } .short .bays a { height: 50px; padding-top: 3px; } .short .bays a.on { padding-top: 2px; }
 /* a phone on its side, a folding phone open: the display on the left, stays; the rest on the right */
 .wide #app, .wide #signin { max-width: 1000px; margin: 0 auto; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
@@ -185,9 +195,9 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .wide #v-mech > *, .wide #v-garage > *, .wide #signin > * { grid-column: 2; }
 .wide #signin > .strip { grid-column: 1 / 3; }
 .wide #v-mech > .display, .wide #v-garage > .display, .wide #signin > .display { grid-column: 1; grid-row: 1 / span 12; position: sticky; top: 66px; margin-right: 0; }
-.wide #signin > .display { grid-row: 2 / span 12; top: 12px; } .wide #signin > .panel { margin-top: 12px; }
+.wide #signin > .display { grid-row: 2 / span 12; top: 12px; } .wide #signin > .panel { margin-top: 14px; }
 .wide .m-viewport { height: calc(var(--vh) * 100 - 78px); min-height: 230px; }
-.wide #signin .display { height: calc(var(--vh) * 100 - 56px); max-height: 420px; }
+.wide #signin .display { height: calc(var(--vh) * 100 - 72px - var(--top)); max-height: 420px; }
 .wide .m-games button { height: 36px; font-size: 9.5px; } .wide #v-pin, .wide #v-pilot { max-width: 620px; margin: 0 auto; }
 #g-fields .f { margin-bottom: 10px; }
 .m-games button.on { color: #1c0b00; text-shadow: none; }

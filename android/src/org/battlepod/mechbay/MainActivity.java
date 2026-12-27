@@ -19,6 +19,7 @@ import android.net.RouteInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -68,6 +69,8 @@ public class MainActivity extends Activity {
     private SharedPreferences kept;
     private Finder.Bay open;
     private boolean offline;
+    private boolean ready;          // the page has something to show
+    private int above;              // how far down the camera reaches, in pixels
     private ConnectivityManager.NetworkCallback wifi;
 
     @Override protected void onCreate(Bundle state) {
@@ -79,6 +82,7 @@ public class MainActivity extends Activity {
         search = searchScreen();
         root.addView(search);
         setContentView(root);
+        fill();
         look(true);
         wifi = new ConnectivityManager.NetworkCallback() {
             @Override public void onLinkPropertiesChanged(Network n, LinkProperties l) {
@@ -152,12 +156,27 @@ public class MainActivity extends Activity {
         title.setPadding(dp(34), 0, dp(34), 0);
         top.addView(title, new FrameLayout.LayoutParams(wrap, dp(44), Gravity.CENTER_HORIZONTAL));
         v.addView(top, fill, wrap);
+        // beside the camera, as the page: the strip reaches up there, the title stays below
+        f.setOnApplyWindowInsetsListener((x, i) -> {
+            above = Build.VERSION.SDK_INT >= 28 && i.getDisplayCutout() != null ? i.getDisplayCutout().getSafeInsetTop() : 0;
+            strip.getLayoutParams().height = dp(16) + above;
+            ((FrameLayout.LayoutParams) title.getLayoutParams()).topMargin = above;
+            top.requestLayout();
+            return i;
+        });
 
         FrameLayout display = new FrameLayout(this);
         display.setBackground(Steel.well(this, false));
         radar = new Steel.Radar(this);
         display.addView(radar, fill, fill);
         v.addView(display, row(fill, 0, 1, m, m, m, 0));
+
+        // All below the radar is as high with a bay found as without, and as the page's sign-in (mobile.css #signin):
+        // the radar is in one place from the search to the garage. The information takes what the bays leave.
+        LinearLayout below = new LinearLayout(this);
+        below.setOrientation(LinearLayout.VERTICAL);
+        below.setMinimumHeight(dp(256));
+        v.addView(below, fill, wrap);
 
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -167,15 +186,15 @@ public class MainActivity extends Activity {
             }
         };
         scroll.addView(list);
-        v.addView(scroll, row(fill, wrap, 0, m, dp(4), m, 0));
+        below.addView(scroll, row(fill, wrap, 0, m, dp(4), m, 0));
 
-        v.addView(text("Center information", 12, Steel.PALE, false), row(wrap, wrap, 0, m + dp(2), dp(10), m, dp(3)));
+        below.addView(text("Center information", 12, Steel.PALE, false), row(wrap, wrap, 0, m + dp(2), dp(10), m, dp(3)));
         info = text("", 14, Steel.GREEN, false);
         info.setBackground(Steel.well(this, true));
         info.setPadding(dp(12), dp(10), dp(12), dp(10));
-        info.setMinLines(3);
+        info.setMinLines(2);
         info.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
-        v.addView(info, row(fill, wrap, 0, m, 0, m, 0));
+        below.addView(info, row(fill, wrap, 1, m, 0, m, 0));
 
         LinearLayout keys = new LinearLayout(this);
         keys.setGravity(Gravity.CENTER_VERTICAL);
@@ -183,7 +202,7 @@ public class MainActivity extends Activity {
         keys.addView(address, row(0, dp(48), 1, 0, 0, dp(10), 0));
         go = button("SEARCH", 17, Steel.go(this), x -> look(false));
         keys.addView(go, row(0, dp(58), 1.35f, 0, 0, 0, 0));
-        v.addView(keys, row(fill, wrap, 0, m, m, m, m));
+        below.addView(keys, row(fill, wrap, 0, m, m, m, m));
         return f;
     }
 
@@ -337,27 +356,26 @@ public class MainActivity extends Activity {
     }
 
     // ------------------------------------------------------------ the bay itself
-    /** The whole screen for the bay: the phone's bars hidden (a swipe from the edge shows them a moment). */
-    @SuppressWarnings("deprecation") private void fill(boolean on) {
+    /** The whole screen: the phone's bars hidden (a swipe from the edge shows them a moment). */
+    @SuppressWarnings("deprecation") private void fill() {
         Window w = getWindow();
         if (Build.VERSION.SDK_INT >= 28) {      // up beside the camera too: the page keeps its own distance
             WindowManager.LayoutParams p = w.getAttributes();
-            p.layoutInDisplayCutoutMode = on ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT;
+            p.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             w.setAttributes(p);
         }
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsetsController c = w.getDecorView().getWindowInsetsController();
             if (c == null) return;
             c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            if (on) c.hide(WindowInsets.Type.systemBars()); else c.show(WindowInsets.Type.systemBars());
-        } else w.getDecorView().setSystemUiVisibility(!on ? 0 : View.SYSTEM_UI_FLAG_FULLSCREEN
+            c.hide(WindowInsets.Type.systemBars());
+        } else w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
 
     @Override public void onWindowFocusChanged(boolean has) {
         super.onWindowFocusChanged(has);
-        if (has) fill(web != null);             // a dialog or the keyboard may have brought the bars back
+        if (has) fill();             // a dialog or the keyboard may have brought the bars back
     }
 
     private void show(Finder.Bay b) {
@@ -374,22 +392,38 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
+        s.setUserAgentString(s.getUserAgentString() + " MechBay/1.2 top=" + Math.round(above / getResources().getDisplayMetrics().density));
         web.setWebViewClient(new Page());
         web.setWebChromeClient(new Asks());
         root.addView(web, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        search.setVisibility(View.GONE);
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        fill(true);
+        web.setAlpha(0);                        // the search stays in sight until the page has something to show
         web.loadUrl(b.url());
+        unveil(web, SystemClock.uptimeMillis() + 5000);
+    }
+
+    /** Shows the page as soon as its sign-in or garage is there - the radar of one takes the other's place. */
+    private void unveil(WebView v, long latest) {
+        if (v != web) return;
+        v.evaluateJavascript("!!document.querySelector('#signin:not([hidden]), #app:not([hidden])')", yes -> ready |= "true".equals(yes) && v == web);
+        if (!ready && SystemClock.uptimeMillis() < latest) {
+            v.postDelayed(() -> unveil(v, latest), 60);
+            return;
+        }
+        ready = false;
+        v.animate().alpha(1).setDuration(120).withEndAction(() -> {
+            if (v != web) return;
+            search.setVisibility(View.GONE);
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        });
     }
 
     private void closePage() {
+        ready = false;
         if (web == null) return;
         root.removeView(web);
         web.destroy();
         web = null;
         open = null;
-        fill(false);
         search.setVisibility(View.VISIBLE);
         setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
     }
