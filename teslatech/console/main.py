@@ -14,13 +14,14 @@ API (JSON):
     POST /api/select                {"game": id or null} - every in-service pod follows
     GET  /api/setup/<game>          the game's match setup: its settings and seats, and the last used
     GET  /api/pilots                the pilots who can be seated
-    POST /api/match/setup           {"settings", "seats": {"1": {"pilot", ...} or null, ...}} - to the pods
+    POST /api/match/setup           {"settings", "seats": {"1": {"pilot", ...} or null, ...},
+                                     "bots": [{"skill", "vehicle", "team"}, ...]} - to the pods (bots: a game
+                                     whose schema has "bots" - Firestorm, Ultimate)
     POST /api/match/launch          the set-up match starts on the seated pods
     POST /api/match/end             ends the running match early
     POST /api/match/again           back to the setup (the pods: stand by), for the next match
     GET  /api/pod/<key>/<what>      status | inputs | log - asked of the pod
     POST /api/pod/<key>/<command>   identify | test | service | config | app | power | reset
-    POST /api/centre/shutdown       every pod, then this PC
     POST /api/console/app           {"action": "restart" | "exit"} (exit: to Windows)
 
     python -m teslatech.console.main [--windowed] [--no-browser]
@@ -51,7 +52,6 @@ WEB = os.path.join(HERE, "web")
 
 DEFAULTS = {
     "console": {"kiosk": "1", "browser": "", "monitor": "1", "spectator_monitor": "2"},
-    "models": {"dir": "", "bt3": "atlas", "firestorm": "mad_cat", "ultimate": "daishi"},
     "printer": {"name": "", "width": "576", "cut": "1"},
     "server": {"url": "http://127.0.0.1:8770"},
     "volume": {"centre": "80"},                # podN: each pod's own level, 100 when unset
@@ -278,7 +278,7 @@ class Console:
 
     def snapshot(self):
         return {"version": conf.version(), "game": self.game, "games": GAMES, "pods": self.pod_list(),
-                "models": self.models(), "windowed": self.windowed, "seq": self.seq,
+                "windowed": self.windowed, "seq": self.seq,
                 "playable": sorted(games.ADAPTERS), "match": self.match_state(), "server": self.uploads.status(),
                 "updates": self.updater.state(), "volume": self.volumes(),
                 "stray": self.stray(), "camera": self.s.get("spectator", "camera", "0").strip() == "1",
@@ -351,7 +351,23 @@ class Console:
             d = {f["key"]: f["default"] for f in sc["seat"]}
             d.update(sd[(n - 1) % len(sd)])         # (a game's defaults go round again past its list)
             seats[str(n)] = {"defaults": d, "last": (last.get("seats") or {}).get(str(n))}
-        return {"game": gid, "schema": sc, "settings": settings, "seats": seats}
+        return {"game": gid, "schema": sc, "settings": settings, "seats": seats, "bots": last.get("bots") or []}
+
+    @staticmethod
+    def bots_of(sc, wanted):
+        """The bots asked for, checked against the game's: each its skill, 'Mech ("" for any) and team."""
+        bs, out = sc.get("bots"), []
+        if not bs:
+            return out
+        fields = {f["key"]: [str(o[0]) for o in f["options"]] for f in sc["seat"]}
+        for b in (wanted or [])[:bs["max"]]:
+            b = {"skill": str(b.get("skill") or bs["default_skill"]), "vehicle": str(b.get("vehicle") or ""),
+                 "team": str(b.get("team") or "0")}
+            if b["skill"] not in [str(o[0]) for o in bs["skills"]] or b["team"] not in fields.get("team", ["0"]) or \
+                    (b["vehicle"] and b["vehicle"] not in fields["vehicle"]):
+                raise ValueError("a bot: no such choice")
+            out.append(b)
+        return out
 
     def match_setup(self, body):
         gid = self.game
@@ -387,10 +403,12 @@ class Console:
         if not names:
             raise ValueError("seat at least one pilot")
         most = getattr(ad, "MAX_SEATS", None)
-        bots = int(settings.get("bots") or 0) if str(settings.get("bots") or "0").isdigit() else 0
-        if most and len(names) + bots > most:
+        bots = self.bots_of(sc, body.get("bots"))
+        if most and len(names) + len(bots) > most:
             raise ValueError("%s takes %d players at most, CPU pilots included" % ((game(gid) or {}).get("name", gid), most))
-        self.setups[gid] = {"settings": settings, "seats": seats}
+        self.setups[gid] = {"settings": dict(settings), "seats": seats, "bots": bots}
+        if sc.get("bots"):
+            settings["bots"] = bots             # (the match's; the other games' "bots" is a number, a setting)
         self.save_state()
         self.cancel_prepare()
         mapf = next((f for f in sc["settings"] if f["key"] == "map"), None)
@@ -658,20 +676,6 @@ class Console:
                     return ip
         raise ValueError("no pod %s" % key)
 
-    def centre_shutdown(self):
-        log.info("shutting the centre down")
-        for p in self.pod_list():
-            if p["online"]:
-                self.pool.submit(proto.call, p["address"], "/power", {"action": "shutdown"})
-        if os.environ.get("TESLATECH_NO_POWER"):
-            return {"message": "pods told; this PC left on (TESLATECH_NO_POWER)"}
-
-        def me():
-            time.sleep(20)              # the pods first
-            subprocess.Popen(["shutdown", "/s", "/t", "0"], creationflags=0x08000000)
-        threading.Thread(target=me, daemon=True).start()
-        return {"message": "the pods are shutting down; this PC follows in 20 seconds"}
-
     def console_app(self, action):
         code = {"restart": EXIT_RESTART, "exit": EXIT_TO_WINDOWS}.get(action)
         if code is None:
@@ -683,27 +687,6 @@ class Console:
             self.close_browser()
             os._exit(code)
         threading.Thread(target=go, daemon=True).start()
-
-    # ------------------------------------------------------------ the 3D models
-    def models_dir(self):
-        d = self.s.get("models", "dir")
-        if not d:
-            d = os.path.join(conf.ROOT, "game", "profiles", "mechbay", "models")
-            if not os.path.isdir(d):        # development: the release beside the repo
-                d = os.path.join(os.path.dirname(conf.ROOT), "FirestormPlay", "game", "profiles", "mechbay", "models")
-        return d
-
-    # The game's own model shown for it when [models] names none (tools/podgltf.py's, in models\<game>\).
-    DEFAULT_MODELS = {"bt3": "bt3/madcat-33", "redplanet": "redplanet/racer05", "rp4": "rp4/bu-flames"}
-
-    def models(self):
-        out = {}
-        d = self.models_dir()
-        for g in GAMES:
-            name = self.s.get("models", g["id"]) or self.DEFAULT_MODELS.get(g["id"], "")
-            if name and os.path.isfile(os.path.join(d, name + ".glb")):
-                out[g["id"]] = "/models/%s.glb" % name
-        return out
 
     # ------------------------------------------------------------ the kiosk window
     def edge(self):
@@ -872,8 +855,15 @@ class Console:
                         return self.reply(400, {"error": str(e)})
                 if p.startswith("/art/"):           # the games' pictures: <root>/<game>/art/...
                     parts = [x for x in p.split("/")[2:] if x not in ("", ".", "..")]
+                    if any("\\" in x or ":" in x for x in parts):        # (Windows' own ways out of the folder)
+                        return self.reply(404, {"error": "not found"})
                     if len(parts) >= 2 and parts[0] in games.ADAPTERS:
                         return self.file(os.path.join(conf.find_dir(parts[0], "art"), *parts[1:]))
+                    # Not ours to ship: the installed game's maps and livery, and the centre's title cards.
+                    own = {"mw4/maps": ("game", "profiles", "console", "maps"), "mw4/livery": ("game", "profiles", "mechbay", "livery"),
+                           "console/cards": ("console-art",)}.get("/".join(parts[:2]))
+                    if own and len(parts) == 3:
+                        return self.file(os.path.join(conf.find_dir(*own), parts[2]))
                     return self.reply(404, {"error": "not found"})
                 if p == "/api/printers":
                     from . import receipts
@@ -903,12 +893,6 @@ class Console:
                 if p == "/api/spectator/map":
                     r = con.match and con.match.get("runner")
                     return self.reply(200, r.map_data() if r and hasattr(r, "map_data") else {})
-                if p.startswith("/models/"):
-                    root = os.path.normpath(con.models_dir())
-                    full = os.path.normpath(os.path.join(root, *[x for x in p[8:].split("/") if x not in ("", ".", "..")]))
-                    if not full.startswith(root + os.sep):
-                        return self.reply(403, {"error": "no"})
-                    return self.file(full)
                 rel = "index.html" if p in ("/", "") else p.lstrip("/")
                 full = os.path.normpath(os.path.join(WEB, rel))
                 if not full.startswith(WEB):
@@ -959,7 +943,7 @@ class Console:
                     if p == "/api/centre/pods":            # how many pods the centre has
                         n = int(body.get("pods", 0))
                         if not 1 <= n <= proto.MAX_PODS:
-                            raise ValueError("a centre has 1 to %d pods" % proto.MAX_PODS)
+                            raise ValueError("a center has 1 to %d pods" % proto.MAX_PODS)
                         con.s.set("centre", "pods", n)
                         con.bump()
                         return self.reply(200, {"ok": True})
@@ -967,8 +951,6 @@ class Console:
                         con.s.set("spectator", "camera", "1" if body.get("on") else "0")
                         con.bump()
                         return self.reply(200, {"ok": True})
-                    if p == "/api/centre/shutdown":
-                        return self.reply(200, dict({"ok": True}, **con.centre_shutdown()))
                     if p == "/api/console/app":
                         con.console_app(body.get("action"))
                         return self.reply(200, {"ok": True})

@@ -49,7 +49,7 @@ class RedPlanet(HubGame):
     # (measured: --paint 1,5,9 came back as var 1 = 1, 5, 9 in the pods' display lists). The ROM's
     # names, in its order; 0 draws as red. The Dragon is the police's, blue whatever it is given.
     COLOURS = [("1", "Red"), ("2", "Green"), ("3", "Blue"), ("4", "Yellow"), ("5", "White"), ("6", "Pink"),
-               ("7", "Purple"), ("8", "Grey"), ("9", "Aqua")]
+               ("7", "Purple"), ("8", "Gray"), ("9", "Aqua")]
 
     @classmethod
     def hub_args(cls, settings, seats, bots):
@@ -118,7 +118,7 @@ def schema():
         ],
         "seat": [
             {"key": "vehicle", "label": "Racer", "type": "choice", "default": "1", "options": racers},
-            {"key": "color", "label": "Colour", "type": "choice", "default": "1", "options": RedPlanet.COLOURS},
+            {"key": "color", "label": "Color", "type": "choice", "default": "1", "options": RedPlanet.COLOURS},
         ],
         "seat_defaults": [{"vehicle": v, "color": c} for v, c in (("1", "1"), ("0", "3"), ("2", "2"), ("3", "4"))],
         "scoreboard": {"score": "Score", "scored": "Zones", "kills": "Wrecked"},

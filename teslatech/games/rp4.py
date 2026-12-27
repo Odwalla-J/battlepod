@@ -66,7 +66,7 @@ def schema():
         "seat": [
             {"key": "vehicle", "label": "Racer", "type": "choice", "default": "speck",
              "options": [(k, n, "/art/rp4/vehicles/%s.png" % p) for k, n, p in VEHICLES]},
-            {"key": "color", "label": "Colour", "type": "choice", "default": "Blue",
+            {"key": "color", "label": "Color", "type": "choice", "default": "Blue",
              "options": [(c, c) for c in COLOURS]},
             {"key": "badge", "label": "Badge", "type": "choice", "default": "Celtic", "options": BADGES},
         ],

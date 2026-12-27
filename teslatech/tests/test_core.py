@@ -167,6 +167,43 @@ class ConsoleSetup(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.match_setup({"seats": {}})
 
+    def test_bots(self):
+        """Firestorm's bots: each its skill, 'Mech and team, checked against the game's; other games have none."""
+        from teslatech.console.main import Console
+        sc = {"bots": {"max": 2, "default_skill": "3", "skills": [("3", "Regular"), ("6", "Veteran")]},
+              "seat": [{"key": "vehicle", "options": [("12", "Archer")]}, {"key": "team", "options": [("0", "Blue"), ("1", "Red")]}]}
+        self.assertEqual(Console.bots_of(sc, [{}, {"skill": "6", "vehicle": "12", "team": "1"}, {}]),
+                         [{"skill": "3", "vehicle": "", "team": "0"}, {"skill": "6", "vehicle": "12", "team": "1"}])      # two at most
+        for bad in ({"skill": "9"}, {"vehicle": "99"}, {"team": "7"}):
+            with self.assertRaises(ValueError):
+                Console.bots_of(sc, [bad])
+        self.assertEqual(Console.bots_of({"seat": sc["seat"]}, [{}]), [])
+
+    def test_mw4_launch(self):
+        """What a Firestorm setup tells the game's console: a line per pilot and bot, and the options."""
+        from teslatech.games import mw4
+        sent = []
+
+        class Con:
+            link = type("L", (), {"state": staticmethod(lambda: {"param": {str(mw4.RADAR): "2"}})})()
+            launch = staticmethod(sent.append)
+            state = staticmethod(lambda: {"job": {"step": "failed"}})
+        settings = {"mode": "15", "map": "m", "time_limit": "5", "heat": "1", "friendly_fire": "0", "limited_ammo": "0", "radar": "",
+                    "bots": [{"skill": "6", "vehicle": "12", "team": "1"}, {"skill": "3", "vehicle": "", "team": "0"}]}
+        m = mw4.MW4Match.__new__(mw4.MW4Match)
+        m.phase, m.error, m.edition, m.con, m.settings = "ready", None, "test", Con, settings
+        m.seats = [{"pod": 1, "pilot": "Ace", "vehicle": "40"}]
+        m.clear_assignments = m._follow = lambda: None
+        m._log = lambda *a: None
+        m.console_pods = lambda: {mw4.pod_name(1): {"i": 0}}
+        m.start()
+        self.assertEqual([(x["kind"], x["mech"]) for x in sent[0]["lines"]], [("pod", 40), ("bot", "12"), ("bot", "random")])
+        o = sent[0]["options"]
+        self.assertEqual((o["heat"], o["friendly_fire"], o["unlimited_ammo"], o["splash"], o["radar"]), (1, 0, 1, 0, 2))
+        m.phase, settings["radar"] = "ready", "0"
+        m.start()
+        self.assertEqual(sent[1]["options"]["radar"], 0)
+
     def test_sixteen_pods(self):
         """A centre of up to 16 pods: seats past the fourth, the defaults
         round again, and a game's own limit (MW4: 16 players, bots too)."""

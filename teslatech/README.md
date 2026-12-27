@@ -9,7 +9,7 @@ it. Design: [docs/TESLATECH-DESIGN.md](../docs/TESLATECH-DESIGN.md).
 |---|---|
 | `boot.py` | What Windows starts instead of the desktop: `boot.py pod` or `boot.py console`, restarted if it stops |
 | `pod/` | The pod program: splash screens on every screen, the plasma sign, health, commands from the console |
-| `console/` | The console: `main.py` (finds the pods, keeps the centre's state, relays commands, serves the kiosk on 127.0.0.1:8896) and `web/` (the kiosk: the five games over a three.js stage, the chosen game, the pods' health, settings) |
+| `console/` | The console: `main.py` (finds the pods, keeps the centre's state, relays commands, serves the kiosk on 127.0.0.1:8896) and `web/` (the kiosk: games, setup, match, results, pods and settings, laid out at 960x540 and scaled to the screen; `metal/` is its steel, drawn by `tools/plates.py`) |
 | `server/` | The pilots server: the Mech Bay (sign-in, PIN, the Firestorm garage) plus a garage per game, stats, the console's roster and results (port 8770; phones at `/mechbay/`). The console starts it on its own PC while `[server] url` is local |
 | `common/` | Shared by both: the games, the network protocol, settings, system checks |
 | `tools/ttctl.py` | Drives pods from a command line (the console's side of the protocol, for testing) |
@@ -46,10 +46,14 @@ so a test can't restart or shut down the PC.
 `--windowed` opens the kiosk as an ordinary Edge app window (its own profile in
 `data\edge`); without it Edge runs in kiosk mode, full screen, and is reopened if
 it is closed. A page address picks a screen for testing: `#pods`, `#settings`.
-In the kiosk, arrows and Enter choose a game, Esc goes back, and
 Ctrl+Alt+Shift+F12 shows the service settings (restart the console, exit to
-Windows). The 3D 'Mechs are the Mech Bay's models (`game\profiles\mechbay\models`,
-`[models]` in `data\console.ini`).
+Windows).
+
+The pictures that are not ours to ship are read from the installed copy, and the
+page does without any that is missing: the maps from `game\profiles\console\maps`,
+the skins and decals from `game\profiles\mechbay\livery`, and a title card per
+game from `console-art\<game id>.jpg` beside `teslatech\` (1044x520; without it,
+the game's name).
 
 ## Pod settings (`data\pod.ini`)
 

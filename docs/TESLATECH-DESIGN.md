@@ -102,8 +102,8 @@ be swapped by re-numbering it.
   keyboard (*proposed* Ctrl+Alt+Shift+F12) opens the service menu, whose
   "Exit to Windows" starts Explorer for that session. A pod has no keyboard in
   normal use; the console's service menu can tell a pod to exit to Windows too.
-- **Closing time**: "Shut down the centre" on the console shuts the pods down,
-  waits for them to go, then shuts itself down.
+- **Closing time**: the pods are switched off at the power, and start by
+  themselves when it comes back; the console has no shut down, only restarts.
 
 ### Why Windows and not Linux
 
@@ -153,7 +153,7 @@ artwork is placeholders until the splash screens are designed.
 - **Display test**: patterns on the main screen, the MFDs, the radar and the
   plasma sign.
 - **Calibration**: throttle, stick and pedal ranges, saved on the pod.
-- Restart TeslaTech, restart the game, reboot, shut down, exit to Windows.
+- Restart TeslaTech, restart the game, reboot, exit to Windows.
 
 ## 4. Console app
 
@@ -185,7 +185,7 @@ artwork is placeholders until the splash screens are designed.
 
 ### Technology
 
-- The interface is web technology (HTML, CSS, JavaScript, three.js for 3D),
+- The interface is web technology (HTML, CSS, JavaScript),
   so the launcher's and the Mech Bay's existing code and models carry over.
 - *Proposed*: it runs in a dedicated app window (Electron, or WebView2 from a
   small native host) rather than a browser: no browser frame, both monitors
@@ -286,7 +286,7 @@ console side by side; the pod's screens as windows):
 | Step | State |
 |---|---|
 | 1. Pod app | Done. Splash on every screen and the plasma sign, health, identify, display and input tests, pod number from the console, state kept across restarts. `install/setup-kiosk.ps1` (dry run unless `-Apply`). |
-| 2. Console shell | Done. Edge in kiosk mode over a three.js stage; the five games, the chosen game, the pods' health, settings; service panel behind Ctrl+Alt+Shift+F12. |
+| 2. Console shell | Done. Edge in kiosk mode, in the style of the pod games' own console; the five games, the chosen game, the pods' health, settings; service panel behind Ctrl+Alt+Shift+F12. |
 | 3. The loop, every game | Done for all five. Red Planet 4.0 by the Tesla Console's protocol; Red Planet and BattleTech 3.0 by battlepod's hub; Firestorm and Ultimate by the game's own console, hidden and driven through its natives. Results with each game's own numbers. |
 | 4. Match screen and results | Done: countdown, live scoreboard, End match; the spectator's screen on the second monitor (the arena from above for the hub games); receipts (ESC/POS raster to a Windows printer, previewed first). Not yet: the games' own cameras (they know their hosts by address: a camera needs a PC of its own). |
 | 5. Pilots | Done: the pilots server (the Mech Bay's roster file, so the launcher and the pods' shims keep working) with a garage per game, stats, the console's roster and results; the phone Mech Bay with a bar of the games; the console's copy for when the server is away, and the results queued for it. |

@@ -89,7 +89,7 @@ operator console.
       plasma sign in windows of their own.
     </td>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/console-games.jpg" alt="Choosing a game on the console">
+      <img src="docs/screenshots/console-home.jpg" alt="Choosing a game on the console">
       <h3>One centre, five games</h3>
       <sub>TeslaTech</sub><br><br>
       Every game runs on the same four pods and the same console. The operator
@@ -216,7 +216,7 @@ Protocols: [MFD_STREAMING_PROTOCOL.md](docs/MFD_STREAMING_PROTOCOL.md) ·
 ## The centre
 
 <p align="center">
-  <img src="docs/screenshots/console-home.jpg" alt="The TeslaTech console" width="100%">
+  <img src="docs/screenshots/console-setup.jpg" alt="The TeslaTech console: setting up a match" width="100%">
 </p>
 
 [`teslatech/`](teslatech/README.md) is what a real centre runs instead of a
@@ -225,14 +225,14 @@ desktop: **four pod PCs and a console PC** that boot straight into it
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/console-setup.jpg" alt="Setting up a match"></td>
+    <td width="33%"><img src="docs/screenshots/console-match.jpg" alt="A match running"></td>
     <td width="33%"><img src="docs/screenshots/console-spectator.jpg" alt="The spectator screen"></td>
     <td width="33%"><img src="docs/screenshots/console-pods.jpg" alt="The pods page"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Set up a match</b> - seat pilots from the roster; their primary 'Mech or racer fills in; send it to the pods and launch.</td>
+    <td valign="top"><b>The match</b> - seat pilots from the roster and bots beside them, load the pods, launch; then the players, the clock and the results.</td>
     <td valign="top"><b>The spectator screen</b> - on the console's second monitor: the lineup, live standings, a map and a pilot's own view.</td>
-    <td valign="top"><b>The pods</b> - each pod's health, display and input tests, volume, service, restart.</td>
+    <td valign="top"><b>The pods</b> - each pod's health, settings, display and input tests, volume, log, service, restart.</td>
   </tr>
 </table>
 

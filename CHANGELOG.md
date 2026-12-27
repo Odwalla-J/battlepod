@@ -8,6 +8,19 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The TeslaTech console, in the style of the pod games' own.** Every operator
+  page is new: worn green steel, black wells and a striped main button, after
+  the original BattleTech console, instead of the flat pages over a 3D stage.
+  Games, setup, match (players, clock, log), results (with each player's
+  receipt), pods and settings. Anything that restarts, saves to a pod, ends a
+  match or exits asks first. **Shut down is gone** from the console, for the
+  center and for a pod: the pods are switched off at the power and start by
+  themselves when it returns; the restarts stay.
+- **Firestorm and Ultimate from the console: bots one by one, and more of the
+  game's options.** Up to eight bots, each with a skill, a 'Mech and a team
+  (before: a number of bots, all alike); weather, radar, heat, friendly fire,
+  splash damage and limited ammo.
+
 - **The pods' Full: the release's look on their 1 GB card.** A pod's
   *Ultimate's graphics* has a new **Full**: the shim's own world, sun shadows
   from its meshes out to 1.5 km (a 2048 map near, the far map beyond), the

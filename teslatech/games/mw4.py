@@ -41,6 +41,9 @@ NO_WINDOW = 0x08000000
 FOLDERS = {"firestorm": "game", "ultimate": "game-combined"}
 TIMES = [3, 5, 8, 10, 15, 20, 30]
 PREP_LOCK = threading.Lock()        # one preparation at a time starts the game's console
+MAX_BOTS = 8                        # bots the setup seats, each with a skill and a 'Mech of its own
+RADAR = 56                          # the radar option's parameter (the launcher's console.py, OPTIONS)
+RADAR_OWN = {}                      # edition -> the console's own radar setting, before any match changed it
 
 
 def launcher_module(name):
@@ -70,35 +73,42 @@ def schema_for(edition):
     mp = con.maps(game)
     modes = [(str(rs), name, None, [], desc) for rs, name, desc, team in con.MODES
              if any(rs in m["modes"] for m in mp)]
-    maps = [(m["file"], m["name"], None, [str(r) for r in m["modes"]]) for m in mp]
+    maps = [(m["file"], m["name"], "/art/mw4/maps/%s.png" % m["file"], [str(r) for r in m["modes"]]) for m in mp]
     table = mech_table(edition)
     mechs = [(str(i), v or c) for i, (c, v) in enumerate(table)]
     stock = next((str(i) for i, (c, v) in enumerate(table) if c == "Mad Cat" and not v), "0")
     return {
         "settings": [
-            {"key": "mode", "label": "Game", "type": "choice", "default": "15" if any(m[0] == "15" for m in modes) else
+            {"key": "mode", "label": "Game type", "type": "choice", "default": "15" if any(m[0] == "15" for m in modes) else
              (modes[0][0] if modes else "15"), "options": [(m[0], m[1]) for m in modes],
-             "help": {m[0]: m[4] for m in modes}},
+             "help": {m[0]: m[4] for m in modes}, "teams": [str(m[0]) for m in con.MODES if m[3]]},
             {"key": "map", "label": "Map", "type": "choice", "default": maps[0][0] if maps else "",
              "options": maps, "filter_by": "mode"},
-            {"key": "time_limit", "label": "Length", "type": "choice", "default": "10",
+            {"key": "time_limit", "label": "Time limit", "type": "choice", "default": "10",
              "options": [(str(t), "%d minutes" % t) for t in TIMES]},
             {"key": "night", "label": "Time of day", "type": "choice", "default": "0",
              "options": [("0", "Day"), ("1", "Night")]},
             {"key": "visibility", "label": "Visibility", "type": "choice", "default": "0",
              "options": [("0", "As the map has it"), ("1", "Clear"), ("2", "Light fog"), ("3", "Heavy fog"),
                          ("4", "Pea soup")]},
-            {"key": "bots", "label": "Bots", "type": "choice", "default": "0",
-             "options": [(str(n), "None" if not n else str(n)) for n in range(0, 9)]},
-            {"key": "skill", "label": "Bots' skill", "type": "choice", "default": "3",
-             "options": [(str(k), n) for k, n in con.BOTS]},
+            {"key": "weather", "label": "Weather", "type": "choice", "default": "0",
+             "options": [("0", "Off"), ("1", "On")]},
+            {"key": "radar", "label": "Radar", "type": "choice", "default": "",
+             "options": [("", "The game's own"), ("0", "Novice"), ("1", "Normal"), ("2", "Team only"), ("3", "No radar")]},
+            # (as the game's own console starts: its options.ini)
+            {"key": "heat", "label": "Heat", "type": "toggle", "default": "1"},
+            {"key": "friendly_fire", "label": "Friendly fire", "type": "toggle", "default": "1"},
+            {"key": "splash", "label": "Splash damage", "type": "toggle", "default": "0"},
+            {"key": "limited_ammo", "label": "Limited ammo", "type": "toggle", "default": "1"},
         ],
+        # The bots: a line each, with these to choose.
+        "bots": {"max": MAX_BOTS, "default_skill": "3", "skills": [(str(k), n) for k, n in con.BOTS]},
         "seat": [
             {"key": "vehicle", "label": "'Mech", "type": "choice", "default": stock, "options": mechs},
-            {"key": "camo", "label": "Camo", "type": "choice", "default": "1",
-             "options": [(str(n), "Camo %d" % n) for n in range(1, 17)]},
-            {"key": "unit", "label": "Unit", "type": "choice", "default": "1",
-             "options": [(str(n), "Unit %d" % n) for n in range(1, 18)]},
+            {"key": "camo", "label": "Skin", "type": "choice", "default": "1",
+             "options": [(str(n), "Skin %d" % n) for n in range(1, 17)]},
+            {"key": "unit", "label": "Decal", "type": "choice", "default": "1",
+             "options": [(str(n), "Decal %d" % n) for n in range(1, 18)]},
             {"key": "team", "label": "Team", "type": "choice", "default": "0",
              "options": [(str(i), t) for i, t in enumerate(con.TEAMS[:8])]},
         ],
@@ -114,7 +124,7 @@ def describe_seat_for(edition, seat):
         c, v = table[int(seat.get("vehicle"))]
     except (ValueError, IndexError, TypeError):
         c, v = seat.get("vehicle"), ""
-    return {"vehicle": v or c, "colour": "Camo %s" % seat.get("camo", "1"), "badge": ""}
+    return {"vehicle": v or c, "colour": "Skin %s" % seat.get("camo", "1"), "badge": ""}
 
 
 # ------------------------------------------------------------ the console's MW4
@@ -357,6 +367,20 @@ class MW4Match:
                    pods[pod_name(s["pod"])].get("game_link") == 1 and
                    pods[pod_name(s["pod"])].get("game_state") == 1 for s in self.seats)
 
+    def flag(self, key):
+        return 1 if self.settings.get(key) == "1" else 0
+
+    def radar(self):
+        """The radar option to set: the one chosen, or the console's own again - it keeps an option from
+        match to match, so its own is read before the first match sets another."""
+        if self.edition not in RADAR_OWN:
+            try:
+                RADAR_OWN[self.edition] = int(self.con.link.state()["param"][str(RADAR)])
+            except Exception as e:
+                self._log("the radar option could not be read: %s" % e)
+        v = self.settings.get("radar") or ""
+        return int(v) if v else RADAR_OWN.get(self.edition)
+
     # ---- the match
     def pod_run(self, seat):
         return {}
@@ -391,9 +415,9 @@ class MW4Match:
         lines = [{"kind": "pod", "pod": idx[pod_name(s["pod"])], "pilot": s["pilot"], "mech": int(s["vehicle"]),
                   "camo": int(s.get("camo") or 1), "unit": int(s.get("unit") or 1), "team": int(s.get("team") or 0)}
                  for s in self.seats]
-        for k in range(int(self.settings.get("bots") or 0)):
-            lines.append({"kind": "bot", "skill": int(self.settings.get("skill") or 3), "mech": "random",
-                          "team": k % 2})
+        for k, b in enumerate(self.settings.get("bots") or []):
+            lines.append({"kind": "bot", "skill": int(b.get("skill") or 3), "mech": b.get("vehicle") or "random",
+                          "team": int(b.get("team") or 0)})
         cam = pods.get(CAMERA_NAME) if getattr(self, "camera", False) else None
         if cam and cam.get("launcher") == 1 and cam.get("game_link") == 1 and cam.get("game_state") == 1:
             lines.append({"kind": "camera", "pod": cam["i"]})
@@ -401,9 +425,14 @@ class MW4Match:
         elif cam:
             self._log("the spectator camera is not ready: the match goes on without it")
         opts = {"time_limit": int(self.settings.get("time_limit") or 10), "night": int(self.settings.get("night") or 0),
-                "visibility": int(self.settings.get("visibility") or 0),
+                "visibility": int(self.settings.get("visibility") or 0), "weather": int(self.settings.get("weather") or 0),
+                "heat": self.flag("heat"), "splash": self.flag("splash"),
+                "friendly_fire": 100 * self.flag("friendly_fire"), "unlimited_ammo": 1 - self.flag("limited_ammo"),
                 # (the pods write their match records - the scoreboard - only for a battle report)
                 "print": True}
+        radar = self.radar()
+        if radar is not None:
+            opts["radar"] = radar
         self.con.launch({"mode": int(self.settings.get("mode") or 15), "map": self.settings.get("map"),
                          "options": opts, "lines": lines})
         self.phase = "loading"

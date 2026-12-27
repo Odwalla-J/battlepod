@@ -314,37 +314,52 @@ each with its count, and the control mode (NOV, STD, VET, EXP) on MFD 3.
 
 ## The TeslaTech console
 
-![The console: Red Planet chosen, four pods awaiting setup](screenshots/console-home.jpg)
+![The console: choosing a game, four pods awaiting setup](screenshots/console-home.jpg)
 
-In a centre, the console PC and four pod PCs boot straight into TeslaTech. The
-operator works at the console - mouse, keyboard, or the arrows and Enter -
-and the pods follow it. Along the bottom, every pod's state; along the top,
-**GAMES**, **PODS** and **SETTINGS**.
+In a center, the console PC and four pod PCs boot straight into TeslaTech. The
+operator works at the console and the pods follow it. The screens look like the
+pod games' own operator console: steel plates, black wells, and at the bottom
+the **Center information** box, which says what the console is doing and what a
+button is for, beside the buttons for the other pages. The large striped button
+is always the page's next step.
 
-**1. Choose the game.** One game runs across every pod. **CHANGE GAME** opens
-the five, each over its own 3D stage. Choosing Firestorm or Ultimate starts the
-game on every pod in service, behind its splash, and the game's console with it
-- so choose the game first and then seat the pilots: the match is ready a few
-seconds after it is sent, the first one after power-on too.
-
-![Choosing a game](screenshots/console-games.jpg)
-
-**2. Set up the match.** **SET UP A MATCH**: the game's settings on the left
-(the track or map, the length, the CPU pilots, the damage ...) and a seat per
-pod. Type to find a pilot in the roster - their primary 'Mech or racer fills in
-by itself - or type a guest's name; every field can still be changed. An empty
-seat's pod stays on its splash screen.
+**1. Choose the game.** **Games** lists the five; one game runs across every
+pod. Choose it and press **SELECT**, then **SET UP**. Choosing Firestorm or
+Ultimate starts the game on every pod in service, behind its splash, and the
+game's console with it - so choose the game first and then seat the pilots: the
+match is ready a few seconds after it is sent, the first one after power-on
+too. **No Game** puts the pods back to idle.
 
 ![Setting up a match](screenshots/console-setup.jpg)
 
-**3. Send it, and launch.** **SEND TO THE PODS** hands each pod its pilot; the
-pods load the game and report in, and the console offers **LAUNCH** once all
-are ready. During the match the bottom row shows each pod's state, and **End
-the match** stops it early.
+**2. Set up the match.** A line per pod on the left. Type to find a pilot in
+the roster - their primary 'Mech or racer fills in by itself - or type a
+guest's name; every field can still be changed, and **R** picks a 'Mech or
+racer at random (**Pick Mechs** / **Pick Racers** does it for everyone). An
+empty seat's pod stays on its splash screen. In Firestorm and Ultimate the
+skins and decals are the game's own, a team game gives each pilot a team
+instead, and below the pods up to eight **bots** each have a skill and a 'Mech.
+On the right, **Mission** has the map or track, the length and the conditions,
+and **Options** the rest (heat, friendly fire, splash damage, limited ammo, or
+the hub games' CPU pilots and damage). **Default** puts the game's own settings
+back; **Recall** brings back the last match's.
+
+**3. Load it, and launch.** **LOAD** hands each pod its pilot; the pods load
+the game and report in, and the button becomes **LAUNCH** once all are ready.
+If a pod does not start, the box says which, and **TRY AGAIN** sends it again.
+
+![A match running](screenshots/console-match.jpg)
+
+During the match: the players, the time left and a log, and **END MATCH**,
+which asks first. The hub games and Red Planet 4 show their scores live;
+Firestorm's and Ultimate's come in when the match ends.
+
+![The results](screenshots/console-results.jpg)
 
 **4. Afterwards.** The results go to the pilots server (or wait for it, if it
-is offline), each pod's plasma sign keeps its pilot's place and score, a
-receipt prints on request, and the console is ready for the next setup.
+is offline) and each pod's plasma sign keeps its pilot's place and score.
+Choose a player to see their receipt, and **Print Receipt** prints it. **PLAY
+AGAIN** loads the same match; **Change Setup** goes back to it first.
 
 ![The spectator screen](screenshots/console-spectator.jpg)
 
@@ -354,13 +369,19 @@ and a pilot's own view while one runs.
 
 ![The pods page](screenshots/console-pods.jpg)
 
-**PODS** is each pod's health and its tools: identify it (its screens light
-up), test its displays and inputs, its volume, details and log, settings, take
-it out of service, restart the program or the PC, shut it down. A pod's
-settings include *Ultimate's graphics*: **Fast** (the default, for the pods' 1 GB
+**Pods** is each pod's health and its tools: identify it (its screens light
+up), its status and volume, settings, test pictures on its screens, a live view
+of its controls, its log, take it out of service, restart its program or its
+PC. Anything that restarts asks first. There is no shut down: the pods are
+switched off at the power, and start by themselves when it comes back. A pod's
+settings include *Ultimate's look*: **Fast** (the default, for the pods' 1 GB
 cards), **Sun shadows**, **Sun shadows and ambient occlusion**, **Full** (the
 release's look at the screen's size: about 30-40 fps on the pods' cards), or
-**Strong card** (the release's own, twice the size). **SETTINGS**
-holds the receipt printer, the pilots server's address and updates, which come
-on a USB stick and are pushed to the pods. Ctrl+Alt+Shift+F12 opens the
+**Strong card** (the release's own, twice the size).
+
+![The settings](screenshots/console-settings.jpg)
+
+**Settings** holds the number of pods, the spectator camera, the pilots
+server's state, the center's volume and each pod's, the receipt printer, and
+updates, which come on a USB stick and are pushed to the pods. Ctrl+Alt+Shift+F12 opens the
 service menu: restart the console, or exit to Windows.
