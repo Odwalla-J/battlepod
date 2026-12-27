@@ -31,3 +31,6 @@ teslatech/vendor/
 
 # The Android app put beside the Mech Bay's pages for phones to download (android/build.py makes it)
 firestorm/launcher/mechbay/MechBay.apk
+
+# Red Planet racing lines worked out in a dev run (tools/rpdrive.py)
+/lines/

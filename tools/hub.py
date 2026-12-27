@@ -280,10 +280,7 @@ class Hub:
                 track = rpdrive.Track(self.gf, self.args.scenario)
                 if getattr(self, "learn", None) and self.rp_skill()["hazards"]:
                     track.caution = self.learn.caution()
-                drop = track.drops[0]
-                first = min(range(len(track.zones)), key=lambda k: abs(rpdrive.turn_to(drop[0], rpdrive.bearing(
-                    track.zones[k][0] - drop[1], track.zones[k][1] - drop[2])))) if track.zones and track.drops else 0
-                course = rpdrive.Course.kept(track, first, os.environ.get("HUB_LINES_DIR") or os.path.join(HERE, "..", "lines"))
+                course = rpdrive.Course.kept(track, track.first_zone(), os.environ.get("HUB_LINES_DIR") or os.path.join(HERE, "..", "lines"))
                 if course.legs:
                     self.course = course
                 print("hub: the CPU racers' line: %d of %d zones, %d legs, %.1f s" % (
@@ -829,7 +826,7 @@ class Hub:
             return
         dr = getattr(pod, "driver", None)
         if not dr:
-            lane = ((pod.node * 5) % 4 - 1.5) * 5.0
+            lane = 1.0 + (pod.node * 5) % 4 * 3.0       # (right of the line: others come the other way)
             sk = self.rp_skill(pod)
             dr = pod.driver = rpdrive.Driver(self.course.fit(pod.vehicle), lane=lane, craft=pod.vehicle, pace=sk["pace"],
                                              corner=sk["corner"], noise=sk["wander"], seed=pod.node)
@@ -1009,7 +1006,14 @@ class Hub:
                 print("  steer %d A%X: at %.0f,%.0f h %.0f v %.1f" % (pod.node, ch & 0xF, me.x, me.y, me.heading, me.speed * 360), flush=True)
             return
         if self.course:
-            self.race(pod, me, now)
+            try:
+                self.race(pod, me, now)
+            except Exception as e:      # (one racer's trouble is not the others': it starts its line again)
+                import traceback
+                self.race_errors = getattr(self, "race_errors", 0) + 1
+                if self.race_errors <= 5:
+                    print("hub: CPU racer %d: %r\n%s" % (pod.node, e, traceback.format_exc()), flush=True)
+                pod.driver = None
             return
         if self.zones:
             # A race: through the scoring zones in turn.

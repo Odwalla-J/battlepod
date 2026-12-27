@@ -28,6 +28,8 @@ THE RACER, measured on an empty floor in the mode people drive in (button 30,
     it from 2 m to 12 in two seconds and to about 20 in four.
 
 usage: rpdrive.py <Game Files> <scenario> [--png FILE]   the track and the line
+       rpdrive.py <Game Files> --lines FOLDER            every track's lines worked
+         out and kept there (the hub's: redplanet\\lines), so no race waits for them
 """
 import heapq
 import math
@@ -106,8 +108,10 @@ class Track:
         self.zones = [(float(f[2]), float(f[3]), float(f[-1]) if float(f[-1]) > 0 else 300.0)
                       for f in rows if len(f) >= 4 and f[0] == "15"]
         self.doors = [(float(f[2]), float(f[3]), float(f[5])) for f in rows if len(f) >= 7 and f[0] == "14"]
-        self.space, self.solid, decks = {}, {}, {}
+        self.space, self.solid, decks, boxes = {}, {}, {}, []
+        self.steep = set()
         self.slope = {}                 # cells of a slanted wall
+        self.exact = {}                 # {cell: the solids in or by it, as they are}
         placed = [(59, x, y, 0.0, h, 1.0) for x, y, h in self.doors]
         for f in rows:
             if len(f) >= 8 and f[0] == "3":
@@ -119,14 +123,21 @@ class Track:
             if sid not in solids and sid not in spaces and len(drawn.get(sid) or b"") >= 64:
                 x0, x1, h0, h1, z0, z1 = [model.f32(v) for v in struct.unpack_from(">6I", drawn[sid], 36)]
                 self.put(self.solid, x, y, z, h, s or 1.0, (x0, x1, -z1, -z0, h0, h1, 12), True, 4.0)
+                self.keep(x, y, z, h, s or 1.0, (x0, x1, -z1, -z0, h0, h1, 12))
             elif sid in DECKS + RAMPS and sid not in solids and len(drawn.get(sid) or b"") >= 64:
                 x0, x1, h0, h1, z0, z1 = [model.f32(v) for v in struct.unpack_from(">6I", drawn[sid], 36)]
                 for to in (self.solid, decks) if x1 - x0 < 20.0 else (self.solid,):
                     self.put(to, x, y, z, h, s or 1.0, (x0, x1, -z1, -z0, h0, h1, 0 if sid in RAMPS else 12), True)
             for e in spaces.get(sid, ()):
+                a = math.radians(h)
+                pts = [(x + (u * math.cos(a) - v * math.sin(a)) * (s or 1.0), y + (u * math.sin(a) + v * math.cos(a)) * (s or 1.0))
+                       for u in e[:2] for v in e[2:4]]
+                boxes.append((min(p[0] for p in pts), max(p[0] for p in pts), min(p[1] for p in pts), max(p[1] for p in pts),
+                              z + e[4] * (s or 1.0), z + e[5] * (s or 1.0)))
                 self.put(self.space, x, y, z, h, s or 1.0, e, False)
             for e in solids.get(sid, ()):
                 self.put(self.solid, x, y, z, h, s or 1.0, e, True)
+                self.keep(x, y, z, h, s or 1.0, e)
                 wide = e[3] - e[2] if e[6] in (0, 2) else e[1] - e[0]
                 if e[6] in (0, 1, 2, 3) and (e[5] - e[4]) * CELL > LIP * wide:
                     self.put(self.slope, x, y, z, h, s or 1.0, e, True)
@@ -138,10 +149,55 @@ class Track:
                 self.put(self.solid, x, y, 0.0, 0.0, 1.0,
                          (x0, x1, -15.0 if flip else 0.0, 0.0 if flip else 15.0, 0.0, 60.0, 12), True)
         self.deck = decks               # (a way with nothing at its sides)
+        # Where two pieces do not quite meet, high up: out of every space, and
+        # a racer that crosses that slowly is wrecked. (One track has some.)
+        self.cracks = [(max(a[0], b[0]), min(a[1], b[1]), a[3], b[2]) for a in boxes for b in boxes
+                       if 0.3 < b[2] - a[3] < 3.0 and min(a[1], b[1]) - max(a[0], b[0]) > 20.0 and min(a[5], b[5]) - max(a[4], b[4]) > 4.0
+                       and max(a[4], b[4]) > 5.0
+                       and not any(c[2] <= a[3] and c[3] >= b[2] and c[0] < min(a[1], b[1]) and c[1] > max(a[0], b[0])
+                                   and c[4] < min(a[5], b[5]) - 1.0 and c[5] > max(a[4], b[4]) + 1.0 for c in boxes)]
         self._floor = {}
         self.clear = {}
         self.z = {}
         self.flood()
+
+    def keep(self, x, y, z, h, s, e):
+        """A solid, by the cells it is in or within one of: (x, y, cos, sin,
+        its box)."""
+        x0, x1, y0, y1, z0, z1 = [v * s for v in e[:6]]
+        a = math.radians(h)
+        ca, sa = math.cos(a), math.sin(a)
+        pts = [(x + u * ca - v * sa, y + u * sa + v * ca) for u in (x0, x1) for v in (y0, y1)]
+        it = x, y, ca, sa, x0, x1, y0, y1, z + z0, z + z1, e[6]
+        for cx in range(int(min(p[0] for p in pts) // CELL), int(max(p[0] for p in pts) // CELL) + 1):
+            for cy in range(int(min(p[1] for p in pts) // CELL), int(max(p[1] for p in pts) // CELL) + 1):
+                self.exact.setdefault((cx, cy), []).append(it)
+
+    def hits(self, px, py, z):
+        """Whether a racer riding on a floor at z would touch a solid there -
+        by the solids themselves, not their cells. (Ramps: by their boxes'
+        top halves.)"""
+        for x, y, ca, sa, x0, x1, y0, y1, lo, hi, kind in self.exact.get(self.cell(px, py), ()):
+            if lo < z + ROOM - 0.5 and hi > z + LIP and kind > 3:
+                dx, dy = px - x, py - y
+                if x0 <= dx * ca + dy * sa <= x1 and y0 <= -dx * sa + dy * ca <= y1:
+                    return True
+        return False
+
+    def room_beside(self, x, y, z, ux, uy, most=9.0):
+        """How far it is to the first solid on the left and on the right of a
+        place, going the way of the unit vector (ux, uy) - looked at a racer's
+        length ahead and behind, too."""
+        out = []
+        for nx, ny in ((uy, -ux), (-uy, ux)):
+            far = most
+            for along in (-12.0, -5.0, 0.0, 5.0, 12.0):
+                at = 0.0
+                while at < far and not self.hits(x + ux * along + nx * at, y + uy * along + ny * at, z):
+                    at += 0.5
+                far = min(far, at)
+            out.append(far)
+        return out
 
     @staticmethod
     def put(to, x, y, z, h, s, e, solid, wide=0.01):
@@ -268,25 +324,65 @@ class Track:
                 if n in self.z and d + far * CELL < self.clear.get(n, 1e9):
                     self.clear[n] = d + far * CELL
                     heapq.heappush(heap, (d + far * CELL, n))
+        # A narrow way past something low: over that, sooner.
+        def beside(c, dx, dy):          # (how much higher it is there: 99 = a wall)
+            return max(self.z.get((c[0] + dx * k, c[1] + dy * k), 1e3) - self.z[c] for k in (1, 2))
+        self.squeeze = {c for c, d in self.clear.items() if d <= CELL and any(
+            LIP < beside(c, dx, dy) <= 10.5 and beside(c, -dx, -dy) > LIP for dx, dy, _ in NEAR[:4])}
+
+    def first_zone(self):
+        """The scoring zone ahead of the first place racers are dropped at."""
+        if not self.zones or not self.drops:
+            return 0
+        h, x, y = self.drops[0][:3]
+        return min(range(len(self.zones)), key=lambda k: abs(turn_to(h, bearing(self.zones[k][0] - x, self.zones[k][1] - y))))
 
     def path(self, x, y, z, goal, radius):
         """search() keeping to the ground, which is quick; and round each step
         in that too high to jump, or if there is no such way, in the air."""
+        def long_enough(p, up):           # (the way to get up off the ground in, before a high step)
+            k = next((k for k, a in enumerate(pts) if a is p), None) if pts else None
+            if k is None:
+                return True
+            m = k
+            while m > 0 and abs(pts[m - 1][2] - p[2]) < 4.0 and self.ceiling(self.cell(*pts[m - 1][:2]), pts[m - 1][2]) > p[2] + 25.0:
+                m -= 1
+            run = sum(math.dist(a[:2], b[:2]) for a, b in zip(pts[m:k], pts[m + 1:k + 1]))
+            # (or no more than a gap, from one height across to the same)
+            return run > 75.0 or m == 0 or run < 45.0 and pts[m - 1][2] > up - LIP
+
         def bad(p, q):
             c, rise = self.cell(*q[:2]), q[2] - p[2]
             if c in self.slope:
                 return False
+            if rise > LOW and not long_enough(p, q[2]):
+                return True
             return rise > self.jump or (self.cell(*p[:2]) in self.slope and rise >= (-8.0 if self.shelf(c, q[2]) else 0.5))
+        def in_the_air():               # (and not by a jump there is no run-up for)
+            nonlocal pts
+            for _ in range(5):
+                pts = self.search(x, y, z, goal, radius, True)
+                short = [q for p, q in zip(pts, pts[1:]) if bad(p, q) and LOW < q[2] - p[2] <= self.jump] if pts else ()
+                if not short:
+                    break
+                for q in short:
+                    c = self.cell(*q[:2])
+                    self.steep.update((c[0] + i, c[1] + j) for i in range(-10, 11) for j in range(-10, 11))
+            return pts
+        self.steep = set()
         pts = self.search(x, y, z, goal, radius)
         if not pts:
-            return self.search(x, y, z, goal, radius, True)
+            return in_the_air()
         i = 1
         while pts and i < len(pts):
             if bad(pts[i - 1], pts[i]):
                 a, b = max(0, i - 130), min(len(pts) - 1, i + 16)
+                jump, self.jump = self.jump, LOW        # (by a wall, if there is one)
                 way = self.search(*pts[a], pts[b][:2], 12.0, True, 2500.0)
+                self.jump = jump
                 if not way or abs(way[-1][2] - pts[b][2]) >= LIP or any(bad(p, q) for p, q in zip(way, way[1:])):
-                    return self.search(x, y, z, goal, radius, True) or pts
+                    before = pts
+                    return in_the_air() or before
                 pts[a:b + 1] = way
                 i = a + len(way) - 1
             i += 1
@@ -308,7 +404,7 @@ class Track:
         # gravity, a racer that has ridden up a slanted wall keeps that height,
         # less some three metres a second - the way on to a ledge too high to
         # jump. Heights within 2.5 m of each other count as one.
-        s0 = (start, int(f / 2.5) if air else 0, False)
+        s0 = (start, int(f / (2.5 if air else 9.0)), False)
         cost, back, high, heap, shut = {s0: 0.0}, {s0: None}, {s0: f}, [(0.0, s0)], set()
         cells = goal if isinstance(goal, dict) else None        # ({cell: height} to get to any of)
         gx, gy = (0.0, 0.0) if cells else (goal[0] / CELL - 0.5, goal[1] / CELL - 0.5)
@@ -329,6 +425,7 @@ class Track:
                     s = back[s]
                 return out[::-1]
             sloping = c in self.slope
+            dear = 120.0 if self.jump <= LOW else 400.0     # (ten seconds; what it can jump is quicker)
             for dx, dy, far in NEAR:
                 n = (c[0] + dx, c[1] + dy)
                 f = self.floor(n, z)
@@ -337,22 +434,33 @@ class Track:
                     continue
                 near = 1.0 - self.clear.get(n, 0.0) / 25.0
                 rise = f - z
-                step = far * (1.0 + (12.0 * near * near if near > 0 else 0.0) + (40.0 if n in self.pit else 0.0))
+                if LOW < rise <= self.jump and n in self.steep and n not in self.slope and not up and not sloping:
+                    continue            # (no way to get up off the ground in, before it)
+                if rise > LIP and self.ceiling(c, z) < f + ROOM:
+                    continue            # (up through the deck it is under)
+                step = far * (1.0 + (12.0 * near * near if near > 0 else 0.0) + (15.0 if n in self.squeeze else 0.0) + (40.0 if n in self.pit else 0.0))
                 if n in self.slope and rise < 12.0:
                     to = [(step + 6.0 * max(0.0, rise), f, False)]
                 elif up or sloping:     # (on to a ledge from above it, not at its edge)
-                    to = [(step, f, False)] if rise < (-8.0 if sloping and self.shelf(n, f) else 0.5) else (
+                    # (dearer than a step of 10 m, which is jumped)
+                    to = [(step + (dear if sloping and rise < -LIP else 0.0), f, False)] if rise < (-8.0 if sloping and self.shelf(n, f) else 0.5) else (
                         [] if air or rise > 25.0 else [(step + 600.0 + 6.0 * rise * abs(rise), f, False)])
                 elif rise <= 5.0:
                     to = [(step + (0.0 if rise < 1.5 else rise * 5), f, False)]
                 else:
                     to = [(step + (1.0 if rise < self.jump else 6.0) * rise * rise, f, False)]
+                # Up on to a deck that has a way under it, too.
+                if not up and not sloping and n not in self.steep and any(LIP < hi - z <= self.jump for _, hi in self.solid.get(n, ())):
+                    g = self.floor(n, z + self.jump)
+                    if g is not None and g > max(f, z) + LIP and n not in self.slope and self.ceiling(c, z) >= g + ROOM and not (
+                            dx and dy):
+                        to.append((step + (g - z) ** 2, g, False))
                 if air and rise < -LIP:         # (off a slanted wall, or a ledge)
                     h = round(2.0 * z - 0.7 * far) / 2.0
                     if h > f + LIP and self.open(n, h):
-                        to.append((step + far * 0.6, h, True))
+                        to.append((step + (0.6 * far if self.jump <= LOW else 1.6 * far + (dear if sloping else 0.0)), h, True))
                 for nd, h, u in to:
-                    t = (n, int(h / 2.5), u) if air else (n, 0, u)
+                    t = n, int(h / (2.5 if air else 9.0)), u
                     if d + nd < cost.get(t, 1e18):
                         cost[t], back[t], high[t] = d + nd, s, h
                         heapq.heappush(heap, (d + nd + (0.0 if cells else 0.99 * math.hypot(n[0] - gx, n[1] - gy)), t))
@@ -423,6 +531,7 @@ class Line:
                 k = min(1.0, max(0.0, (90.0 - abs(q[1] - y)) / 60.0))
                 if k and abs(q[0] - x) < 60.0 and not wall[i]:
                     self.p[i] = (q[0] + (mid - q[0]) * k, q[1])
+        self.centre(wall)
         n = len(self.p)
         self.floor, self.roof, self.room = [], [], []
         f = track.floor(track.cell(*self.p[0]), z)
@@ -485,8 +594,10 @@ class Line:
             out.append(max(14.0, v))
         for i in self.climbs:
             up = self.floor[i] - self.floor[i - 1]
-            for j in range(max(0, i - 6), min(n, i + 2)):
-                out[j] = min(out[j], 50.0 if up < 6 else 40.0 if up < 12 else 30.0)
+            # (slow enough by where it must pull, not from there on: the brake
+            # is the thrust that lifts it, turned round)
+            for j in range(max(0, i - (6 if up < 12 else 14)), min(n, i + 2)):
+                out[j] = min(out[j], 50.0 if up < 6 else 40.0 if up < 12 else 29.0)
         # Down off a ledge and under something low: time enough to sink.
         for i in range(1, n):
             low = self.roof[i] - 4.5
@@ -567,6 +678,34 @@ class Line:
                 p[i] = ((q[i - 1][0] + 4 * q[i][0] + q[i + 1][0]) / 6, (q[i - 1][1] + 4 * q[i][1] + q[i + 1][1]) / 6)
         return p
 
+    def centre(self, wall):
+        """Between the solids as they are, not as their cells: in the middle
+        of a narrow way - some are 10 m, a racer 6 or 7 - and so before it and
+        after it that it goes in straight."""
+        tr, n, tight = self.track, len(self.p), set()
+        for _ in range(3):
+            for i in range(1, n - 1):
+                if wall[i]:
+                    continue
+                k = min(3, i, n - 1 - i)        # (the way it goes, not each wiggle)
+                (x, y), a, b = self.p[i], self.p[i - k], self.p[i + k]
+                d = math.dist(a, b) or 1.0
+                ux, uy = (b[0] - a[0]) / d, (b[1] - a[1]) / d
+                f = tr.floor(tr.cell(x, y), self.fly[min(i, len(self.fly) - 1)])
+                if f is None or tr.hits(x, y, f):
+                    continue
+                left, right = tr.room_beside(x, y, f, ux, uy)
+                keep = min(7.0, (left + right) / 2)
+                if left + right < 13.0:
+                    tight.add(i)
+                off = max(0.0, keep - left) - max(0.0, keep - right)        # (to the right)
+                if abs(off) > 0.2:
+                    self.p[i] = x - uy * off, y + ux * off
+            for i in range(1, n - 1):
+                if i not in tight and not any(wall[i - 1:i + 2]):
+                    a, q, b = self.p[i - 1:i + 2]
+                    self.p[i] = (a[0] + 2 * q[0] + b[0]) / 4, (a[1] + 2 * q[1] + b[1]) / 4
+
     def shove(self, at, z, keep=8.0):
         """How far to move to be keep metres from what is solid beside it."""
         tr = self.track
@@ -637,7 +776,7 @@ class Course:
         import hashlib
         import json
         with open(__file__, "rb") as f:
-            key = hashlib.sha1(f.read() + track.source + b"%d" % first).hexdigest()
+            key = hashlib.sha1(f.read().replace(b"\r\n", b"\n") + track.source + b"%d" % first).hexdigest()
         path = os.path.join(folder, re.sub("[^A-Za-z0-9 ]", "", track.name) + ".json")
         try:
             with open(path, encoding="utf-8") as f:
@@ -684,7 +823,8 @@ class Course:
         if RISE[craft % len(RISE)][-1] < HIGH + 5.0:
             return self
         if self.strong is None:
-            self.strong = Course(self.track, self.first, HIGH) if any(l.rides for l in self.legs) else self
+            # (not over cracks: those it leaps at speed)
+            self.strong = Course(self.track, self.first, HIGH) if any(l.rides for l in self.legs) and not self.track.cracks else self
         return self.strong
 
     def approach(self, x, y, z, leg=None):
@@ -719,9 +859,10 @@ class Driver:
         self.spin = 0
         self.why = ""
         self.stuck = 0
-        self.dodge = self.back_from = self.dive = 0.0
+        self.dodge = self.back_from = self.dive = self.below = self.pinned = 0.0
         self.ride = None                # (going up a slanted wall: the line, which of its rides, since when)
         self.over = None                # (up a slanted wall, and off it: the line, from where, to where)
+        self.leap = False               # (that not by the wall, but straight off a ramp)
         self.retry = None               # the place on its line it goes back to, to try a wall again
 
     def again(self):
@@ -761,8 +902,9 @@ class Driver:
         past its end, on to the next leg."""
         l = self.line
         if self.over and (self.over[0] is not l or self.i > self.over[2]):
-            self.over = None
-        lo, hi = max(0, self.i - 3, self.over[1] if self.over else 0), min(len(l.p), self.i + 16)
+            self.over, self.leap = None, False
+        lo = max(0, self.i - 3, self.over[1] if self.over else 0)
+        lo, hi = min(lo, len(l.p) - 1), min(len(l.p), max(self.i, lo) + 16)
         self.i = min(range(lo, hi), key=lambda i: math.dist(l.p[i], (x, y)))
         if self.i >= len(l.p) - 2 and self.then is not None:
             self.line, self.i, self.then = self.course.legs[self.leg], self.then, None
@@ -836,12 +978,13 @@ class Driver:
         if self.ride and (not ride or self.ride[0] is not l or self.ride[1] != ride or now - self.ride[2] > 25.0):
             self.ride = None
         if ride and not self.ride and not self.over and self.i <= ride[2] + 1 and self.retry is None:
-            self.ride = l, ride, now
+            self.ride, self.pinned = (l, ride, now), max(self.pinned, now)
         if self.ride:
             first, land, top = ride
             far = sum(math.dist(l.p[k], l.p[k + 1]) for k in range(top, land))
-            need = l.floor[land] + 4.0 + 0.10 * far + (3.0 if far > 20.0 else 0.0)
-            if z >= need and (not door or self.open_way(door, top, land)):
+            enough = l.floor[land] + 4.0 + 0.10 * far + (3.0 if far > 20.0 else 0.0)
+            enough = min(enough, min(l.roof[land:land + 6]) - 5.0 + 0.10 * far)     # (and in under what is over it)
+            if z + 0.7 * max(0.0, vz) >= enough and (not door or self.open_way(door, top, land)):
                 self.ride = None
                 self.over = l, next((k for k in range(top, land) if not l.slope[k]), land), land
                 self.i = max(self.i, self.over[1])
@@ -850,12 +993,64 @@ class Driver:
                 a, b = l.p[max(0, first - 2)], l.p[top]
                 d = math.dist(a, b) or 1.0
                 wall = b[0] + (b[0] - a[0]) * 25.0 / d, b[1] + (b[1] - a[1]) * 25.0 / d
+        # A ramp taken fast throws it up, and a pull there carries on: it can
+        # come at the ledge high enough to go straight on to it, past the
+        # wall - which it must not do slowly, either: on one track there is a
+        # crack of a metre before the ledge, out of every space.
+        leap = None
+        if not self.ride and not self.over and self.retry is None and v > 18.0:
+            for q in l.rides:
+                if 0 < q[0] - self.i <= 45:
+                    base = min(l.floor[max(0, self.i - 30):q[0]])
+                    back = next((k for k in range(q[0] - 1, max(0, q[0] - 45), -1) if l.floor[k] < l.floor[q[0] - 1] - 4.0), None)
+                    if back is not None and self.i >= back - 3 and l.floor[q[0] - 1] < base + 25.0:
+                        leap = q
+                    break
+        if leap:
+            last = l.floor[leap[1]] + 2.0
+            away = math.dist(l.p[leap[1]], (x, y))
+            if (z > last or z > last - 14.0 and z + max(0.0, vz) ** 2 / 14.0 > last + 1.0) and away < 170.0 and (
+                    not door or self.open_way(door, leap[0], leap[1])):
+                self.over, self.leap = (l, leap[1] + 1, leap[1] + 4), True
+                self.i, leap = leap[1] + 1, None
+        elif self.over and self.leap and z + max(0.0, vz) ** 2 / 14.0 < l.floor[self.over[2]] + 0.5:
+            # (it fell short, or struck something: by the wall, then)
+            self.i = next((q[0] - 1 for q in l.rides if q[1] + 1 == self.over[1]), self.i)
+            self.over, self.leap = None, False
+        # Beside its line but down off the deck or the ramp that is on, with a
+        # wall between: not on along it, but round to where it can get up.
+        f = self.course.track.floor(self.course.track.cell(x, y), z)
+        if (f is not None and self.retry is None and not self.ride and not self.over and l.floor[self.i] > f + LIP
+                and l.fly[self.i] is None and not l.slope[self.i] and l.floor[self.i] > z - 1.0
+                and not any(self.i - 4 < k < self.i + 5 for k in l.climbs) and (
+                    math.dist(l.p[self.i], (x, y)) > 8.0 or self.course.track.ceiling(self.course.track.cell(x, y), f) < l.floor[self.i])):
+            self.below = self.below or now
+        else:
+            self.below = 0.0
+        if self.below and now - self.below > 1.2:
+            self.below = now + 3.0      # (not again at once, if there is no way)
+            k = self.i
+            while k > 0 and (l.floor[k - 1] > f + LIP or l.slope[k - 1]):
+                k -= 1
+            if l.roof[self.i] - l.floor[self.i] > ROOM and self.course.track.ceiling(self.course.track.cell(x, y), f) < l.floor[self.i]:
+                # Under the ledge it was to be on: out, and at that again
+                # from well before it.
+                k = next((q[0] - 5 for q in l.rides if abs(q[1] - k) < 4), k - 17)
+                k = next((j for j in range(max(0, k), self.i) if self.course.track.sees(x, y, f, *l.p[j]) and l.floor[j] < f + LIP), None)
+            else:
+                k = None
+            if k is not None and self.i - k > 5:
+                self.retry, self.retry_until, self.below = k, now + 14.0, now + 14.0
+                l = self.line
+            else:
+                self.join(x, y, z, self.leg)
+                l = self.line
         q = l.p[self.i]
         a, b = l.p[max(0, self.i - 1)], l.p[min(len(l.p) - 1, self.i + 1)]
         d = math.dist(a, b) or 1.0
         right = ((x - q[0]) * -(b[1] - a[1]) + (y - q[1]) * (b[0] - a[0])) / d      # (metres right of the line)
         off = abs(right - max(-l.room[self.i] + 8.0, min(l.room[self.i] - 8.0, self.lane))) if l.room[self.i] > 8 else abs(right)
-        if self.retry is None and math.dist(q, (x, y)) > 45.0 and now - getattr(self, "joined", 0) > 2.0:
+        if self.retry is None and not (self.over and self.leap) and math.dist(q, (x, y)) > 45.0 and now - getattr(self, "joined", 0) > 2.0:
             self.joined = now
             self.join(x, y, z, self.leg)
             l = self.line
@@ -893,6 +1088,8 @@ class Driver:
         # how fast here: the slowest the line says from here to where it will
         # be when the brakes have bitten
         limit, why, centre = min(l.v(self.grip * self.corner)[self.i:self.i + 2 + int(0.45 * v / Line.STEP)] or [40.0]), "line", False
+        if self.over and self.leap:
+            limit = max(limit, 45.0)
         limit = min(limit, 95.0 * self.pace) * self.ease
 
         if door:
@@ -942,14 +1139,22 @@ class Driver:
         # or goes down to the ground and up off that: never a dive and half a
         # climb.
         over_floor = z - l.floor[self.i]
-        hold, step, under = False, 0.0, roof
+        hold, step, ledge, under = False, 0.0, 0.0, roof
         t = far = 0.0
         up = [h for h in l.fly[self.i:self.i + 3] if h is not None]
+        ledges = set(l.climbs)
+        if up and not self.ride and not self.over and z < up[0] - 4.0:
+            # Too low by now for the glide it is on: down, and up off the
+            # ground on to where that ends.
+            k = next((k for k in range(self.i, len(l.p)) if l.fly[k] is None and not l.slope[k]), None)
+            if k is not None and l.floor[k] > l.floor[self.i] + LIP and self.rise[-1] + 1.0 > l.floor[k] - l.floor[self.i]:
+                ledges.add(k)
+                up = []
         if l.slope[self.i] or l.slope[min(len(l.p) - 1, self.i + 1)]:
             up.append(max(l.floor[self.i:self.i + 3]))
         if up:
             high, hold = max(up) + 3.0, True
-        ledges, peak = set(l.climbs), 0.0
+        peak = 0.0
         for j in range(self.i, min(len(l.p) - 1, self.i + 60)):
             far += math.dist(l.p[j], l.p[j + 1])
             t = far / max(26.0, v)
@@ -968,11 +1173,11 @@ class Driver:
                         high, hold = max(high, f + 3.5), True
                 else:
                     need = 0.3 + self.climb(f + 3.0 - min(z, l.floor[self.i] + 2.5))
-                    step = max(step, f + 3.0 - z)
+                    step, ledge = max(step, f + 3.0 - z), max(ledge, f - l.floor[self.i])
                     if t < need + 0.9 + (over_floor / 6.0 if over_floor > 8.0 else 0.0):
                         high, hop = max(high, f + 4.0), True
                     if d / max(1.0, v) < need and d / need < limit:
-                        limit, why = max(25.0, d / need), "climb"
+                        limit, why = max(20.0, d / need), "climb"
             over = z + 3.0 - top
             if over > 0 and z < top + 40.0:
                 need = 0.4 + max(0.0, over + max(0.0, vz)) / 5.0
@@ -1028,6 +1233,14 @@ class Driver:
             out["pull"] = int(max(-1.0, min(1.0, (rise - vz) / 3.0)) * 0x80) if abs(rise - vz) > 0.7 else 0
         elif e < -1.0 or e > 0.8:
             out["pull"] = int(max(-1.0, min(1.0, e / 4.0)) * 0x80)
+        if leap or self.over and self.leap and self.over[0] is l:   # (up off the ramp, and level over the ledge)
+            q = leap or (0, min(self.over[1], len(l.p) - 1))
+            # (a climb dies away by 7 m/s2 with the stick pushed: what it will come to)
+            top = z + (vz * vz / 14.0 if vz > 0 else 0.8 * vz)
+            out["pull"] = int(max(-1.0, min(1.0, (l.floor[q[1]] + 4.0 - top) / 3.0)) * 0x80)
+            if why == "duck" or limit < 40.0:
+                self.braking = False
+                out["reverse"], out["throttle"] = False, 0x340
         if out["pull"] > 0 and why == "line":
             why = "hop"
         # It is the thrust that lifts it, nose up: none, or reverse, and it
@@ -1043,7 +1256,7 @@ class Driver:
         # Too low in mid-air for the step ahead, where a pull hardly lifts:
         # down to the ground, slowly, and up off that - if it can jump so
         # high (a light one cannot: it needs the wall it came by).
-        if hop and over_floor > 7.0 and step > 3.0 and vz < 1.0 and self.rise[-1] > step + over_floor and why != "round":
+        if hop and over_floor > 7.0 and step > 3.0 and vz < 1.0 and self.rise[-1] + 1.0 > ledge and why != "round":
             self.dive = now + 3.0
         if over_floor < 4.0:
             self.dive = 0.0
@@ -1058,18 +1271,36 @@ class Driver:
             self.slow_since = 0.0
         if wall:
             self.slow_since = 0.0
-            out["pull"] = 0x80 if z > l.floor[max(0, first - 2)] + 4.0 and z < need + 3.0 and v < 12.0 else 0
+            if v > 2.0 or vz > 0.7 or z >= enough or not out["throttle"]:
+                self.pinned = now
+            elif now - self.pinned > 1.8:
+                # Against the plain wall beside the slanted one: back, and at
+                # it again from the line before it.
+                self.pinned, self.back_from = now + 2.0, now
+                self.stuck += 1
+                self.back_until = now + 1.6 + 0.6 * min(3, self.stuck)
+                self.ride, self.i = None, max(0, first - 4)
+                if self.stuck > 2:
+                    self.retry, self.retry_until, self.stuck = max(0, first - 7), now + 12.0, 0
+            out["pull"] = 0x80 if z > l.floor[max(0, first - 2)] + 4.0 and z + max(0.0, vz) < enough + 2.0 and v < 12.0 else 0
             if out["throttle"] and abs(err) < 60.0:
                 out["reverse"], self.braking = False, False
-                out["throttle"] = 0x340 if z < need + 3.0 else 0
+                out["throttle"] = 0x340 if z + 1.2 * max(0.0, vz) < enough + 2.0 else 0
             why = "wall"
         if v > 15.0:
             self.stuck = 0
         if self.slow_since and now - self.slow_since > 1.5:
             self.stuck += 1
+            low = next((q for q in l.rides if q[0] - 2 <= self.i <= q[1]), None)
+            if low and z < l.floor[low[1]] + 1.0 and not wall:      # (it did not get over: up the wall again)
+                self.over = self.ride = None
+                self.retry, self.retry_until, self.stuck = max(0, low[0] - 7), now + 15.0, 0
             rode = [j for j in range(max(0, self.i - 45), self.i + 1) if l.fly[j] is not None or l.slope[j]]
             if step > self.rise[-1] - 3.0 and self.stuck > 1 and rode:
                 self.retry, self.retry_until = max(0, rode[0] - 6), now + 15.0
+            elif ledge > 12.0 and self.rise[-1] + 1.0 > ledge and self.retry is None:
+                # (a jump that wants all the way it has to get up in: from there)
+                self.retry, self.retry_until = max(0, self.i - 15), now + 14.0
             self.back_from = now
             self.back_until, self.slow_since = now + (3.0 + max(5.0, step) / 4.0 if step else 1.0) + 1.0 * min(4, self.stuck), 0.0
         if now < self.back_until and v < 2.0 and now - self.back_from > 1.2:
@@ -1082,10 +1313,26 @@ class Driver:
         return out
 
 
+def keep_lines(home, name, folder):
+    import time
+    t = time.time()
+    track = Track(home, name)
+    course = Course.kept(track, track.first_zone(), folder)
+    return "%s: %d of %d zones, %.0f s" % (name, len(course.gates), len(track.zones), time.time() - t)
+
+
 def main(argv):
     if len(argv) < 3:
         sys.exit(__doc__)
     import time
+    if "--lines" in argv:
+        from concurrent.futures import ProcessPoolExecutor
+        folder = argv[argv.index("--lines") + 1]
+        where = os.path.join(argv[1], "Scenarios")
+        with ProcessPoolExecutor(max(1, (os.cpu_count() or 2) // 2)) as pool:
+            for done in [pool.submit(keep_lines, argv[1], n, folder) for n in sorted(os.listdir(where)) if "." not in n]:
+                print(done.result(), flush=True)
+        return
     t = time.time()
     track = Track(argv[1], argv[2])
     t1 = time.time()

@@ -58,10 +58,14 @@ class RedPlanet(HubGame):
         # are (Chigger-Roach light, Vole-Gator medium, Ripper-Roadblock heavy;
         # the ROM's loadouts carry weapons from 7 to 18) - so they fight back;
         # else the first few, unarmed.
-        cpu = [str(i % n) for i in (0, 2, 3, 4, 5, 6, 7, 1)]
+        # On a track with a ledge 20 m up to jump, which light racers cannot
+        # (tools/rpdrive.py): the middle and the heavy ones - and only the
+        # heavy where there is no good way round it.
+        tall = {"SpiceRack": 11, "NobleTurn": 11, "KiwisKarma": 15, "RacersRun": 15}.get(settings.get("map"), 0)
+        cpu = [str(i % n) for i in ((5, 6, 5, 6, 5, 6, 5, 6) if tall == 15 else (5, 2, 6, 3, 4, 5, 6, 2) if tall else (0, 2, 3, 4, 5, 6, 7, 1))]
         for lo in (7, 11, 15):
             if seats and str(seats[0]["vehicle"]).isdigit() and lo <= int(seats[0]["vehicle"]) < lo + 4 and lo + 3 < n:
-                cpu = [str(lo + (i % 4)) for i in range(8)]
+                cpu = [str((max(lo, tall) if max(lo, tall) + 3 < n else lo) + (i % 4)) for i in range(8)]
         vehicles = [s["vehicle"] for s in seats] + cpu[:bots]
         paint = [str(s.get("color") or "1") for s in seats]
         paint += [str(c) for c in (2, 3, 4, 9, 6, 7, 5, 8)][:bots]                   # the CPU racers', each its own

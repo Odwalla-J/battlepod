@@ -252,7 +252,9 @@ them: rivet guns on a racer lined up ahead, drills charged and let go when a
 racer is under the crosshair, the charge gun on one close behind. Wrecking a
 racer earns 500 and costs it 500. Pick an armed racer and the CPU racers get
 armed ones of the same weight - Chigger to Roach, Vole to Gator, Ripper to
-Roadblock - so they fight back.
+Roadblock - so they fight back. Spice Rack, Noble Turn, Kiwi's Karma and Racers
+Run have ledges only the medium or the heavy racers can jump: there the CPU
+racers get those, whatever you drive.
 
 | Weapon | Racers | |
 |---|---|---|
@@ -267,7 +269,8 @@ way round from the track's own walls, floors, ramps and decks, and rounds it off
 into a line with a speed for every bend, for each racer's grip. They hug the
 ground, where a racer is fastest, brake before a bend, time the doors to come
 through with them open, jump a step or duck under a lintel, and ride up a slanted
-wall to a ledge too high to jump. They pass a slower racer on its free side, and
+wall to a ledge too high to jump. They keep to the right where the track runs both
+ways, pass a slower racer on its free side, and
 one that is wrecked comes back on the line near the place. The first race on a
 track takes up to a minute longer to start while the line is worked out; it is kept
 (`redplanet\lines`) for the next.

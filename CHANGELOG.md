@@ -502,12 +502,18 @@ All notable changes to this project are documented here. The format follows
   with a speed for every point from the craft's own grip (all 22 measured). The
   driver holds that line close to the ground, brakes with the reverse, times the
   doors, jumps steps with the run-up they need, dives under lintels, rides a
-  slanted wall up to a ledge too high to jump, passes others, and backs off and
+  slanted wall up to a ledge too high to jump, leaps on off a ramp, keeps right
+  where others come the other way, passes the slower, and backs off and
   tries again when stopped. Weapons and hunting work as before. Over all 16
   tracks, three racers a track, a minute and a half each, no weapons: 35 m/s on average
-  (13.5 before), 1195 points (750), one wreck in ten racers (four in ten).
+  (13.5 before), 1175 points (750), no wrecks (four in ten racers).
   `HUB_RP_DRIVE=0` brings the old driver back. The lines are kept in
-  `redplanet\lines` (`HUB_LINES_DIR`), as they take 2 to 40 s to work out.
+  `redplanet\lines` (`HUB_LINES_DIR`), as they take 2 to 40 s to work out;
+  `rpdrive.py <Game Files> --lines FOLDER` works out every track's beforehand.
+- **CPU racers that can get round the track.** Spice Rack, Noble Turn, Kiwi's
+  Karma and Racers Run have ledges 20 m up that no light racer can jump. The
+  racers the center gives the CPU there are medium and heavy ones - on the last
+  two only heavy.
 - **Red Planet's skill levels set anew** for it: each its share of top speed and
   of the craft's grip, and how far it wanders off the line. What the track has
   taught slows them where racers keep getting hurt; learned files from the old
