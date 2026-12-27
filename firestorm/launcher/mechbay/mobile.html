@@ -4,143 +4,144 @@
 <meta charset="utf-8">
 <base href="/mechbay/">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b0e11">
+<meta name="theme-color" content="#000000">
 <title>Mech Bay</title>
-<link rel="stylesheet" href="mechbay.css">
 <link rel="stylesheet" href="mobile.css">
 <script type="importmap">{ "imports": { "three": "./vendor/three/build/three.module.min.js" } }</script>
 </head>
 <body class="mobile">
-<div id="signin" class="screen" hidden>
-  <div class="card signin-card">
-    <div class="brand">MECH&nbsp;BAY</div>
-    <div class="sub">Firestorm pilot hangar</div>
-    <label>Pilot name<input id="si-name" maxlength="15" autocomplete="username" spellcheck="false" autocapitalize="off"></label>
-    <label>PIN<input id="si-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
-    <label id="si-pin2-row" hidden>PIN again<input id="si-pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"></label>
-    <div class="msg" id="si-msg"></div>
-    <div class="row">
-      <button id="si-go" class="primary">Sign in</button>
-      <button id="si-new" class="ghost">New pilot</button>
-    </div>
-    <div class="hint" id="si-hint">First time here with a pilot made on the launcher? Sign in with the PIN you want to use.</div>
+<div id="signin" hidden>
+  <div class="strip"><h1>Mech Bay</h1></div>
+  <div class="display"><div class="scope" aria-hidden="true"></div></div>
+  <div class="panel">
+    <label class="f">Pilot name<input id="si-name" maxlength="15" autocomplete="username" spellcheck="false" autocapitalize="off"></label>
+    <label class="f">PIN<input id="si-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
+    <label class="f" id="si-pin2-row" hidden>PIN again<input id="si-pin2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8"></label>
   </div>
+  <div class="cap">Bay information</div>
+  <div class="info" id="si-msg" role="status"></div>
+  <div class="main"><button id="si-go" class="go" type="button">Sign in</button></div>
+  <div class="keys" style="grid-template-columns:1fr"><button id="si-new" class="b" type="button"><span>New Pilot</span></button></div>
 </div>
 
 <div id="app" hidden>
-  <header class="m-head">
-    <div class="brand small">MECH&nbsp;BAY</div>
+  <div class="strip"><h1>Mech Bay</h1></div>
+  <header class="m-head" id="m-head">
     <div class="m-pilot" id="m-pilot"></div>
-    <button class="burger" id="burger" aria-label="Menu" aria-controls="menu" aria-expanded="false"><span></span><span></span><span></span></button>
+    <button class="b" id="burger" type="button" aria-controls="menu" aria-expanded="false"><span>Menu</span></button>
   </header>
-  <!-- the garages a TeslaTech server keeps: one per game (hidden on the launcher's own bay) -->
-  <div class="m-games" id="games-bar" hidden></div>
 
   <div class="m-scrim" id="scrim" hidden></div>
   <nav class="m-menu" id="menu" aria-label="Menu">
-    <div class="m-menu-sec">'Mechs</div>
-    <div id="menu-slots"></div>
-    <div class="m-menu-sec">Pilot</div>
-    <a class="m-item" href="#pilot" data-route="pilot"><span class="m-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/></svg></span><span><b>Name &amp; stats</b><small>Your name, career and the highscores</small></span></a>
-    <a class="m-item" href="#pin" data-route="pin"><span class="m-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3M14 9l2 2"/></svg></span><span><b>Change PIN</b><small>The PIN you sign in with</small></span></a>
-    <button class="m-item m-signout" id="m-signout" type="button"><span class="m-ico"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h10"/></svg></span><span><b>Sign out</b></span></button>
+    <div class="strip"><h1>Menu</h1></div>
+    <div class="m-list"><div class="head"><span id="menu-game">'Mechs</span></div><div id="menu-slots"></div></div>
+    <div class="m-list"><div class="head">Pilot</div>
+      <a class="m-item plain" href="#pilot" data-route="pilot"><span><b>Name and stats</b><small>Your name, career and the highscores</small></span></a>
+      <a class="m-item plain" href="#pin" data-route="pin"><span><b>Change PIN</b><small>The PIN you sign in with</small></span></a></div>
+    <button class="b red" id="m-signout" type="button"><span>Sign Out</span></button>
   </nav>
 
-  <main class="m-main">
-    <section id="v-mech" class="m-view" hidden>
-      <div class="m-viewport">
+  <main>
+    <!-- the garages a TeslaTech server keeps: one per game (hidden on the launcher's own bay) -->
+    <div class="m-games" id="games-bar" hidden></div>
+    <div class="bays" id="bays" role="navigation" aria-label="Slots"></div>
+
+    <section id="v-mech" hidden>
+      <div class="display m-viewport">
         <canvas id="view"></canvas>
-        <div class="plate">
-          <div class="mech-title" id="mech-title">&mdash;</div>
-          <div class="mech-sub" id="mech-sub"></div><div class="eq-tags" id="mech-eq"></div>
-        </div>
-        <button class="ov-toggle" id="ov-toggle" type="button" aria-pressed="false" aria-controls="overlay">Stats</button>
-        <div class="m-overlay" id="overlay" hidden>
-          <div class="ov-col"><div class="ov-sec">Stats</div><div id="ov-stats"></div></div>
-          <div class="ov-col"><div class="ov-sec">Loadout</div><div id="ov-loadout"></div></div>
-        </div>
+        <div class="plate"><div class="mech-title" id="mech-title"></div><div class="mech-sub" id="mech-sub"></div><div class="eq-tags" id="mech-eq"></div></div>
+        <button class="b" id="ov-toggle" type="button" aria-pressed="false" aria-controls="overlay"><span>Stats</span></button>
         <div class="badge" id="model-note" hidden></div>
-        <div class="drag-hint" id="drag-hint">drag to turn</div>
-      </div>
-      <div class="card m-editor">
-        <div class="ed-head"><span id="ed-title">Slot 1</span><span class="primary-tag" id="ed-primary" hidden>PRIMARY</span></div>
-        <div class="m-tabs" role="tablist">
-          <button role="tab" type="button" id="tab-btn-mech" data-tab="mech" aria-selected="true">'Mech</button>
-          <button role="tab" type="button" id="tab-btn-paint" data-tab="paint" aria-selected="false">Camo &amp; decal</button>
+        <div class="drag-hint" id="drag-hint">Drag to turn</div>
+        <div class="m-overlay" id="overlay" hidden>
+          <div><div class="ov-sec">Stats</div><div id="ov-stats"></div></div>
+          <div><div class="ov-sec">Loadout</div><div id="ov-loadout"></div></div>
         </div>
+      </div>
+      <div class="tabs" role="tablist">
+        <button role="tab" type="button" id="tab-btn-mech" data-tab="mech" aria-selected="true">'Mech</button>
+        <button role="tab" type="button" id="tab-btn-paint" data-tab="paint" aria-selected="false">Skin &amp; Decal</button>
+      </div>
+      <div class="panel">
         <div class="m-pane" id="tab-mech" role="tabpanel" aria-labelledby="tab-btn-mech">
-          <label>'Mech<select id="ed-chassis"></select></label>
-          <label>Variant<select id="ed-variant"></select></label>
-          <label>Nickname (optional)<input id="ed-nick" maxlength="20" spellcheck="false"></label>
+          <label class="f">'Mech<span class="sel"><select id="ed-chassis"></select></span></label>
+          <label class="f">Variant<span class="sel"><select id="ed-variant"></select></span></label>
+          <label class="f">Nickname<input id="ed-nick" maxlength="20" spellcheck="false" placeholder="None"></label>
         </div>
         <div class="m-pane" id="tab-paint" role="tabpanel" aria-labelledby="tab-btn-paint" hidden>
-          <div class="lbl">Camo <span class="pick" id="ed-camo-n"></span></div>
+          <div class="lbl">Skin <span class="pick" id="ed-camo-n"></span></div>
           <div class="swatches" id="ed-camo"></div>
           <div class="lbl">Decal <span class="pick" id="ed-unit-n"></span></div>
-          <div class="swatches units" id="ed-unit"></div>
-        </div>
-        <div class="msg" id="ed-msg"></div>
-        <div class="row m-actions">
-          <button id="ed-save" class="primary" type="button">Save to slot</button>
-          <button id="ed-primary-btn" class="ghost" type="button">Make primary</button>
-          <button id="ed-clear" class="ghost danger" type="button">Empty</button>
+          <div class="swatches" id="ed-unit"></div>
         </div>
       </div>
+      <div class="cap">Bay information</div>
+      <div class="info" id="ed-msg" role="status"></div>
+      <div class="keys">
+        <button id="ed-primary-btn" class="b" type="button"><span>Make Primary</span></button>
+        <button id="ed-clear" class="b red" type="button"><span>Empty Slot</span></button>
+      </div>
+      <div class="main"><button id="ed-save" class="go" type="button">Save</button></div>
     </section>
 
     <!-- a garage of another game than Firestorm's: its rides, their settings -->
-    <section id="v-garage" class="m-view" hidden>
-      <div class="g-show">
-        <img id="g-img" alt="" hidden>
+    <section id="v-garage" hidden>
+      <div class="display m-viewport">
+        <img class="pic" id="g-img" alt="" hidden>
         <canvas id="g-view" hidden></canvas>
-        <div class="g-plate"><div class="mech-title" id="g-title">&mdash;</div><div class="mech-sub" id="g-sub"></div></div>
-        <button class="ov-toggle" id="g-ov-toggle" type="button" aria-pressed="false" aria-controls="g-overlay" hidden>Stats</button>
+        <div class="plate"><div class="mech-title" id="g-title"></div><div class="mech-sub" id="g-sub"></div></div>
+        <button class="b" id="g-ov-toggle" type="button" aria-pressed="false" aria-controls="g-overlay" hidden><span>Stats</span></button>
         <div class="m-overlay g-overlay" id="g-overlay" hidden>
-          <div class="ov-col"><div class="ov-sec">Stats</div><div id="g-ov-stats"></div></div>
-          <div class="ov-col"><div class="ov-sec">Loadout</div><div id="g-ov-loadout"></div></div>
+          <div><div class="ov-sec">Stats</div><div id="g-ov-stats"></div></div>
+          <div><div class="ov-sec">Loadout</div><div id="g-ov-loadout"></div></div>
         </div>
       </div>
-      <div class="card m-editor">
-        <div class="ed-head"><span id="g-slot">Slot 1</span><span class="primary-tag" id="g-primary" hidden>PRIMARY</span></div>
+      <div class="panel">
         <div id="g-fields"></div>
-        <label>Nickname (optional)<input id="g-nick" maxlength="20" spellcheck="false"></label>
-        <div class="msg" id="g-msg"></div>
-        <div class="row m-actions">
-          <button id="g-save" class="primary" type="button">Save to slot</button>
-          <button id="g-primary-btn" class="ghost" type="button">Make primary</button>
-          <button id="g-clear" class="ghost danger" type="button">Empty</button>
-        </div>
+        <label class="f">Nickname<input id="g-nick" maxlength="20" spellcheck="false" placeholder="None"></label>
       </div>
+      <div class="cap">Bay information</div>
+      <div class="info" id="g-msg" role="status"></div>
+      <div class="keys">
+        <button id="g-primary-btn" class="b" type="button"><span>Make Primary</span></button>
+        <button id="g-clear" class="b red" type="button"><span>Empty Slot</span></button>
+      </div>
+      <div class="main"><button id="g-save" class="go" type="button">Save</button></div>
     </section>
 
-    <section id="v-pilot" class="m-view" hidden>
-      <div class="card">
-        <div class="ed-head"><span>Pilot name</span></div>
-        <label>Name<input id="pl-name" maxlength="15" spellcheck="false" autocapitalize="off"></label>
-        <div class="hint">Your name in the pods, on the console and on the highscore list.</div>
-        <div class="msg" id="pl-msg"></div>
-        <div class="row"><button id="pl-save" class="primary" type="button">Save name</button></div>
-      </div>
-      <div class="card" id="pl-career"></div>
-      <div class="card">
-        <div class="ed-head"><span>Highscores</span><span class="hint" id="hs-count"></span></div>
+    <section id="v-pilot" hidden>
+      <div class="panel" id="pl-career"></div>
+      <div class="panel">
+        <div class="head"><span>Highscores</span><span class="n" id="hs-count"></span></div>
         <div id="hs-list" class="hs-list"></div>
       </div>
+      <div class="panel">
+        <div class="head">Pilot name</div>
+        <label class="f">Name<input id="pl-name" maxlength="15" spellcheck="false" autocapitalize="off"></label>
+      </div>
+      <div class="cap">Bay information</div>
+      <div class="info" id="pl-msg" role="status"></div>
+      <div class="main"><button id="pl-save" class="go" type="button">Save name</button></div>
     </section>
 
-    <section id="v-pin" class="m-view" hidden>
-      <div class="card">
-        <div class="ed-head"><span>Change PIN</span></div>
-        <label>Current PIN<input id="pn-old" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
-        <label>New PIN (4 to 8 digits)<input id="pn-new" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
-        <label>New PIN again<input id="pn-new2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
-        <div class="msg" id="pn-msg"></div>
-        <div class="row"><button id="pn-save" class="primary" type="button">Change PIN</button></div>
-        <div class="hint">Signed in anywhere else? Those sign out. Forgotten your PIN? The console can reset it from the launcher's Pilots page.</div>
+    <section id="v-pin" hidden>
+      <div class="panel">
+        <div class="head">Change PIN</div>
+        <label class="f">Current PIN<input id="pn-old" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
+        <label class="f">New PIN<input id="pn-new" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
+        <label class="f">New again<input id="pn-new2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
       </div>
+      <div class="cap">Bay information</div>
+      <div class="info" id="pn-msg" role="status"></div>
+      <div class="main"><button id="pn-save" class="go" type="button">Change PIN</button></div>
     </section>
   </main>
 </div>
+
+<div class="shade" id="shade" hidden><div class="ask" role="alertdialog" aria-labelledby="ask-h" aria-describedby="ask-t">
+  <h2 id="ask-h"></h2><div class="info" id="ask-t"></div>
+  <div class="keys"><button class="go" id="ask-yes" type="button"></button><button class="b" id="ask-no" type="button"><span>Cancel</span></button></div>
+</div></div>
 <script type="module" src="mobile.js"></script>
 </body>
 </html>

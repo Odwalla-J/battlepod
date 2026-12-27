@@ -198,6 +198,13 @@ changing a game file: `ddraw.dll` stands in for the pod's graphics cards and
     every game (switched at the top of the page, on a computer or a phone)
     and a phone page served on the centre's own network.</td>
   </tr>
+  <tr>
+    <td colspan="2"><img src="docs/screenshots/mechbay-phone.jpg" alt="The Mech Bay on a phone"></td>
+  </tr>
+  <tr>
+    <td colspan="2"><b>On a phone</b> - the Mech Bay in the console's worn green
+    steel: sign in, pick a slot, turn the 'Mech, choose its skin and decal.</td>
+  </tr>
 </table>
 
 ### 🔌 Cockpit hardware

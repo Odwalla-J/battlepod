@@ -20,6 +20,13 @@ All notable changes to this project are documented here. The format follows
   match or exits asks first. **Shut down is gone** from the console, for the
   center and for a pod: the pods are switched off at the power and start by
   themselves when it returns; the restarts stay.
+- **The Mech Bay on a phone, in the console's look.** Worn green steel, black
+  wells, the 'Mech in a green-edged display turned by hand, and a sign-in under
+  the radar. The five slots are always in sight above the display, the primary's
+  corner marked; an information box says what a slot is and what is not saved;
+  emptying a slot, or leaving one with changes, asks in the page's own style.
+  The launcher's bay and the TeslaTech server's now show the same page (before:
+  two looks).
 - **Red Planet 4's track maps from the game's own radar.** `tools/rp4maps.py`
   reads a track's pieces and their radar drawings out of the game's archive and
   draws the whole track from above, in the radar's colors, with the score zones

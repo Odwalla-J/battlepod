@@ -66,6 +66,16 @@ colours chosen, with its stats and loadout; **Make primary** marks the one the
 console seats the pilot in. The bay opens on the game last chosen in that
 browser.
 
+<img src="screenshots/mechbay-phone.jpg" alt="The Mech Bay on a phone: signing in, a slot's 'Mech, its skin and decal, and the menu" width="820">
+
+On a phone the bay is one screen at a time, in the console's look. The games are
+at the top and the five slots under them: tap a slot to open it, and the one
+with the yellow corner is the primary. Drag the 'Mech to turn it; **Stats** lays
+its stats and loadout over it. **Save** keeps a slot's changes - the **Bay
+information** box says when there are some - and **Make Primary** and **Empty
+Slot** are beside it. **Menu** has the slots with their skins and decals, the
+pilot's name, career and highscores, **Change PIN** and **Sign Out**.
+
 ## BattleTech 3.0
 
 ![The launcher's BattleTech 3.0 page](screenshots/launcher-bt3.jpg)

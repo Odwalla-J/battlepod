@@ -47,7 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(HERE, "mechbay")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".png": "image/png", ".jpg": "image/jpeg", ".glb": "model/gltf-binary", ".svg": "image/svg+xml",
-         ".json": "application/json"}
+         ".json": "application/json", ".ttf": "font/ttf"}
 
 
 # The game's pictures the bay's pages show (the 'Mechs' portraits, the console's livery): the only game

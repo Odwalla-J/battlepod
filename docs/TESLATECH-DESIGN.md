@@ -294,8 +294,11 @@ console side by side; the pod's screens as windows):
 
 Decisions taken on the way:
 
-- **The look** (owner, 2026-12-15): 1990s software - Windows 95 chrome and
-  the MechWarrior games' menus of the time (`console/web/retro.css`).
+- **The look** (owner, 2026-12-26): worn green steel and black wells, after the
+  original BattleTech console and the MechWarrior 4 menus - the operator's
+  console (`console/web/console.css`) and the Mech Bay on a phone
+  (`firestorm/launcher/mechbay/mobile.css`) alike. It replaced the Windows 95
+  look of 2026-12-15, which the spectator's screen still has.
 - **The pilots server** stores pilots in the Mech Bay's roster file
   (`game\profiles\profiles.json`) for now, adding `garages` and `stats`;
   it runs on the console PC (the console starts it) until the centre has

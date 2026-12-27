@@ -6,6 +6,7 @@
 Each test runs in a throwaway data folder (TESLATECH_DATA)."""
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -234,6 +235,25 @@ class ConsoleSetup(unittest.TestCase):
         ad = games.adapter("firestorm")
         if ad is not None:
             self.assertEqual(getattr(ad, "MAX_SEATS", None), 16)
+
+
+class PhoneBay(unittest.TestCase):
+    """The Mech Bay's phone page: its script names nothing the page has not got."""
+
+    def test_page_and_script_agree(self):
+        d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "firestorm", "launcher", "mechbay")
+        if not os.path.isdir(d):
+            self.skipTest("no launcher beside this copy")
+        page, script, style = (open(os.path.join(d, "mobile." + x), encoding="utf-8").read() for x in ("html", "js", "css"))
+        ids = set(re.findall(r'\bid="([^"]+)"', page))
+        used = set(re.findall(r'(?:\$|tell)\("#([\w-]*\w)"', script))
+        self.assertGreater(len(used), 40)
+        self.assertEqual(sorted(used - ids), [])
+        classes = set(" ".join(re.findall(r'\bclass="([^"]+)"', page)).split())
+        for c in re.findall(r'querySelectorAll\("\.([\w-]+)', script):
+            self.assertIn(c, classes)
+        for f in re.findall(r"url\(([^)]+)\)", style):
+            self.assertTrue(os.path.isfile(os.path.join(d, f)), f)
 
 
 def tearDownModule():

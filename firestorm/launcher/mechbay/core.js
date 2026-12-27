@@ -141,8 +141,8 @@ export function loadout(spec) {
 }
 
 // ---------------------------------------------------------------- the 3D view
-// createViewer(canvas, note) - note(text) shows a line about the model (null: none).
-export function createViewer(canvas, note) {
+// createViewer(canvas, note, look) - look {pad, ring, opacity}: the plate's colors; note(text) shows a line about the model (null: none).
+export function createViewer(canvas, note, look = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -152,9 +152,9 @@ export function createViewer(canvas, note) {
   scene.add(new THREE.HemisphereLight(0xc8d6e5, 0x2a2016, 1.1));
   const key = new THREE.DirectionalLight(0xfff1dc, 2.2); key.position.set(6, 12, 9); scene.add(key);
   const rim = new THREE.DirectionalLight(0x8fb4ff, 1.4); rim.position.set(-8, 6, -10); scene.add(rim);
-  const pad = new THREE.Mesh(new THREE.CircleGeometry(7, 64), new THREE.MeshStandardMaterial({ color: 0x1b2128, roughness: .9, metalness: .2 }));
+  const pad = new THREE.Mesh(new THREE.CircleGeometry(7, 64), new THREE.MeshStandardMaterial({ color: look.pad ?? 0x1b2128, roughness: .9, metalness: .2 }));
   pad.rotation.x = -Math.PI / 2; scene.add(pad);
-  const ring = new THREE.Mesh(new THREE.RingGeometry(6.6, 7, 96), new THREE.MeshBasicMaterial({ color: 0xf2a33a, transparent: true, opacity: .35 }));
+  const ring = new THREE.Mesh(new THREE.RingGeometry(6.6, 7, 96), new THREE.MeshBasicMaterial({ color: look.ring ?? 0xf2a33a, transparent: true, opacity: look.opacity ?? .35 }));
   ring.rotation.x = -Math.PI / 2; ring.position.y = .01; scene.add(ring);
   const turn = new THREE.Group(); scene.add(turn);
   // The pod games' models are flat colours, darker than the Firestorm skins: more light for them (showGlb).
