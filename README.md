@@ -236,7 +236,8 @@ desktop: **four pod PCs and a console PC** that boot straight into it
   </tr>
 </table>
 
-A **pilots server** handles sign-in from phones, a garage per game, stats and
+A **pilots server** handles sign-in from phones - in the browser, or with the
+[Android app](android/README.md) that finds it by itself - a garage per game, stats and
 results - and keeps working offline. Receipts print on a thermal printer,
 updates come on a USB stick, and a set-up kit installs each pod and the console
 on Windows 10 - from a USB stick or over SSH - so it boots straight into
@@ -269,6 +270,7 @@ carries its own.
 | `firestorm/` | the Firestorm shim (`src/`), its tools, the launcher (`launcher/`), the cockpit firmware (`firmware/`) |
 | `rp4/` | Red Planet 4's `dinput8.dll` |
 | `teslatech/` | the centre's kiosk: `pod/`, `console/`, `server/`, `games/`, `install/` |
+| `android/` | the Mech Bay's Android app: finds the bay on the Wi-Fi and opens it |
 | `docs/` | the record - see below |
 
 </details>

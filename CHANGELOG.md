@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **The Mech Bay's Android app** ([android/](android/README.md)): it looks for
+  the center's Mech Bay on the phone's Wi-Fi and opens it - no address to type,
+  no QR code. A lone bay opens by itself, the last one used is tried first,
+  several are listed. For Android 8 and later; built with a JDK alone.
 - **The TeslaTech console, in the style of the pod games' own.** Every operator
   page is new: worn green steel, black wells and a striped main button, after
   the original BattleTech console, instead of the flat pages over a 3D stage.

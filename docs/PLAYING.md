@@ -312,6 +312,17 @@ screens - the five MFDs, the radar and the plasma sign - open as windows.
 The MFDs are the racer's systems: LIFT CUT, SIDE SLIP, HORN, BOOST and CHUTE,
 each with its count, and the control mode (NOV, STD, VET, EXP) on MFD 3.
 
+## The Mech Bay on an Android phone
+
+<img src="screenshots/android-app.jpg" alt="The Mech Bay's Android app: searching, and two bays found" width="560">
+
+The **Mech Bay** app ([building it](../android/README.md)) finds the bay by
+itself. Join the center's Wi-Fi and open it: it asks every address on the
+network, a few seconds, and opens the Mech Bay it finds; the next time it goes
+straight there. If there are several - the console's, and a launcher's, marked
+*Firestorm only* - choose one. **SEARCH** looks again, **Address** takes one
+typed in, and the phone's back button leads from the bay to the search.
+
 ## The TeslaTech console
 
 ![The console: choosing a game, four pods awaiting setup](screenshots/console-home.jpg)
