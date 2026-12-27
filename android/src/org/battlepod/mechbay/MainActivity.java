@@ -171,7 +171,7 @@ public class MainActivity extends Activity {
         display.addView(radar, fill, fill);
         v.addView(display, row(fill, 0, 1, m, m, m, 0));
 
-        // All below the radar is as high with a bay found as without, and as the page's sign-in (mobile.css #signin):
+        // All below the radar is as high with a bay found as without, and as the page's sign-in (mechbay.css #signin):
         // the radar is in one place from the search to the garage. The information takes what the bays leave.
         LinearLayout below = new LinearLayout(this);
         below.setOrientation(LinearLayout.VERTICAL);

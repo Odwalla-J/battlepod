@@ -244,7 +244,7 @@ class PhoneBay(unittest.TestCase):
         d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "firestorm", "launcher", "mechbay")
         if not os.path.isdir(d):
             self.skipTest("no launcher beside this copy")
-        page, script, style = (open(os.path.join(d, "mobile." + x), encoding="utf-8").read() for x in ("html", "js", "css"))
+        page, script, style = (open(os.path.join(d, x), encoding="utf-8").read() for x in ("index.html", "mechbay.js", "mechbay.css"))
         ids = set(re.findall(r'\bid="([^"]+)"', page))
         used = set(re.findall(r'(?:\$|tell)\("#([\w-]*\w)"', script))
         self.assertGreater(len(used), 40)

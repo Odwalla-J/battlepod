@@ -42,14 +42,14 @@ deaths, wins, best match - with each pilot's rank and recent matches.
 
 ## The Mech Bay
 
-![The Mech Bay: a pilot's garage of five, the primary 'Mech in 3D](screenshots/mechbay.jpg)
+![The Mech Bay on a computer: the games, the 'Mech in 3D with its stats, the five slots, and the slot's settings](screenshots/mechbay.jpg)
 
 Every pilot has a garage of five 'Mechs, signed into with their name and a PIN,
 from the launcher or from a phone (the launcher serves the Mech Bay to the
 centre's own network, or to the PC's hotspot). Each slot is a chassis, a
 variant, a camo scheme, a unit emblem and an optional nickname; the 3D model is
 painted as it will be in the game, and shows the loadout and how the 'Mech
-compares. The starred slot is the **primary**: when a pilot is seated, the
+compares. The slot with the yellow corner is the **primary**: when a pilot is seated, the
 games and the console fill in that 'Mech by themselves. Red Planet's racers and
 BattleTech 3.0's 'Mechs have garages of their own.
 
@@ -59,12 +59,19 @@ Every game's garage is on the TeslaTech pilots server, at
 the links and QR codes on the launcher's **Mech Bay server** tab point there
 (and its **Fix firewall** opens both ports). After signing in, the buttons
 along the top - **Firestorm & Ultimate**, **3.0**, **Red Planet**, **Red
-Planet 4.0** - switch between them, on a computer (in the header) and on a phone alike. In
+Planet 4.0** - switch between them, on a computer and on a phone alike. In
 another game's garage each slot is that game's own settings (a BattleTech 3.0
 'Mech is a chassis, then its variant, then paint and trim), shown in 3D in the
 colours chosen, with its stats and loadout; **Make primary** marks the one the
 console seats the pilot in. The bay opens on the game last chosen in that
 browser.
+
+On a computer everything is in sight at once: the 'Mech with its stats and
+loadout, the five slots under it, and the slot's settings, skins and decals on
+the right, where **Save** keeps the changes. **Pilot & Stats**, at the top, has
+the pilot's name, career and highscores in the game chosen; **Change PIN** and
+**Sign Out** are beside it. It is the phone's page in a wide window: a narrow
+one (under 1100 pixels) has the phone's layout and its menu.
 
 <img src="screenshots/mechbay-phone.jpg" alt="The Mech Bay on a phone: signing in, a slot's 'Mech, its skin and decal, and the menu" width="820">
 

@@ -195,8 +195,8 @@ changing a game file: `ddraw.dll` stands in for the pod's graphics cards and
     (<a href="firestorm/docs/CAREERS.md">CAREERS.md</a>).</td>
     <td valign="top"><b>The Mech Bay</b> - each pilot's garage of five, painted
     3D models, a primary 'Mech the games fill in by themselves, a garage for
-    every game (switched at the top of the page, on a computer or a phone)
-    and a phone page served on the centre's own network.</td>
+    every game, each pilot's career and the highscores: one page for
+    computers and phones, served on the center's own network.</td>
   </tr>
   <tr>
     <td colspan="2"><img src="docs/screenshots/mechbay-phone.jpg" alt="The Mech Bay on a phone"></td>

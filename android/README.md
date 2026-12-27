@@ -29,7 +29,7 @@ open it). Android asks once to allow installing from that source.
 |---|---|
 | `Finder.java` | The search: asks every address of the network for `/mechbay/`, 64 at a time, and looks for the page's title; a large network only near the phone and its router. A PC with both bays is listed once, with the pilots server's |
 | `MainActivity.java` | The search screen, and the page in a WebView. The page goes by the Wi-Fi even when that has no internet and the phone would rather use mobile data. Links off the bay open in the browser |
-| `mobile.css` (`#signin`) | In the launcher's Mech Bay: the page's sign-in, to the same measures as `MainActivity`'s search screen, so that one turns into the other. Change both or neither; the app tells the page how far down the camera reaches, at the end of its user agent |
+| `mechbay.css` (`#signin`) | In the launcher's Mech Bay: the page's sign-in, to the same measures as `MainActivity`'s search screen, so that one turns into the other. Change both or neither; the app tells the page how far down the camera reaches, at the end of its user agent |
 | `Steel.java` | The console's look, drawn |
 | `art.py` | Draws the metal and the icon |
 | `Sign.java` | Signs the APK and verifies it, for `build.py` |

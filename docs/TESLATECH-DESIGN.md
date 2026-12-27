@@ -296,8 +296,9 @@ Decisions taken on the way:
 
 - **The look** (owner, 2026-12-26): worn green steel and black wells, after the
   original BattleTech console and the MechWarrior 4 menus - the operator's
-  console (`console/web/console.css`) and the Mech Bay on a phone
-  (`firestorm/launcher/mechbay/mobile.css`) alike. It replaced the Windows 95
+  console (`console/web/console.css`) and the Mech Bay, one page for
+  phones and computers
+  (`firestorm/launcher/mechbay/mechbay.css`) alike. It replaced the Windows 95
   look of 2026-12-15, which the spectator's screen still has.
 - **The pilots server** stores pilots in the Mech Bay's roster file
   (`game\profiles\profiles.json`) for now, adding `garages` and `stats`;
@@ -317,5 +318,4 @@ Decisions taken on the way:
 
 Still open: the splash screens' artwork; the games' own spectator cameras
 (a second PC to try them); a thermal printer to try the receipts on; the
-Mech Bay server's own hosting; the phone Mech Bay in the 1990s look, if
-wanted.
+Mech Bay server's own hosting.

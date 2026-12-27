@@ -28,6 +28,13 @@ All notable changes to this project are documented here. The format follows
   corner marked; emptying a slot, or leaving one with changes, asks in the page's
   own style. In a phone's browser the first tap goes to the whole screen, and the
   page offers the Android app once (or an iPhone's home screen).
+- **The Mech Bay on a computer, in the same look and with all the phone's has.**
+  One page now serves both, laid out for a wide window: the 'Mech with its stats
+  and loadout, the five slots, and the slot's settings, skins and decals in sight
+  at once, for every game. New on a computer: the pilot's page (name, career,
+  highscores, each game's stats) and changing the PIN. On both: another game's
+  garage also asks before unsaved changes are left, and choosing a game on the
+  pilot's page shows its stats there.
 - **Names for the camos and the units** in the Mech Bay, instead of numbers: the
   game's own for the camos (six by their picture, which its name no longer fits),
   the BattleTech factions' for the units.

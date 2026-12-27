@@ -1,4 +1,4 @@
-// The Mech Bay's shared parts, for the desktop page (mechbay.js) and the phone's (mobile.js): the session and
+// The Mech Bay's shared parts, for its page (mechbay.js): the session and
 // the API (mechbay.py), names, the catalog's order, and the 'Mech in 3D painted as the game paints it.
 import * as THREE from "three";
 import { GLTFLoader } from "./vendor/three/examples/jsm/loaders/GLTFLoader.js";
@@ -152,7 +152,8 @@ export function loadout(spec) {
 }
 
 // ---------------------------------------------------------------- the 3D view
-// createViewer(canvas, note, look) - look {pad, ring, opacity}: the plate's colors; note(text) shows a line about the model (null: none).
+// createViewer(canvas, note, look) - look {pad, ring, opacity, side}: the plate's colors, and
+// side(): how much of the canvas's right something covers (pixels: the model keeps to the rest); note(text) shows a line about the model (null: none).
 export function createViewer(canvas, note, look = {}) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -182,10 +183,14 @@ export function createViewer(canvas, note, look = {}) {
   function frame(f = fit) {
     fit = f;
     const v = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));          // half the view, up and down
-    const hz = v * camera.aspect;                                           // and across
+    const w = canvas.parentElement.clientWidth, side = look.side ? look.side() : 0;
+    const hz = v * camera.aspect * (w > side ? (w - side) / w : 1);         // and across
     const dist = Math.max((f.h * 0.56) / v, (f.r * 1.08) / hz) + f.r;      // all of it in view, either way
     camera.position.set(0, f.h * 0.62, dist);
     camera.lookAt(0, f.h * 0.46, 0);
+    const h = canvas.parentElement.clientHeight;
+    if (side && w > side) camera.setViewOffset(w, h, side / 2, 0, w, h); else camera.clearViewOffset();
+    pad.scale.setScalar(Math.min(1, f.r * 1.3 / 7)); ring.scale.copy(pad.scale);      // a small racer's plate is small too
   }
   function resize() {
     const r = canvas.parentElement.getBoundingClientRect();

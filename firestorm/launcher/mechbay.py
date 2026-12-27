@@ -29,7 +29,7 @@ API (JSON; a session's token in the X-MechBay-Token header):
   GET  /mechbay/api/app                           -> {apk}             (is MechBay.apk here to download)
   GET  /mechbay/api/catalog                       -> chassis, variants, specs, livery pictures, models
 
-The pages: index.html (desktop) and mobile.html (phones: index.html sends narrow screens there).
+The page: index.html, for phones and computers alike (mobile.html, the phones' until December 2026, leads there).
 """
 import hashlib
 import json
