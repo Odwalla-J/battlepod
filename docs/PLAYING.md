@@ -66,14 +66,13 @@ colours chosen, with its stats and loadout; **Make primary** marks the one the
 console seats the pilot in. The bay opens on the game last chosen in that
 browser.
 
-On a computer everything is in sight at once: the 'Mech with its stats and
-loadout, the five slots under it, and the slot's settings, skins and decals on
-the right, where **Save** keeps the changes. **Pilot & Stats**, at the top, has
-the pilot's name, career and highscores in the game chosen; **Change PIN** and
-**Sign Out** are beside it. It is the phone's page in a wide window: a narrow
-one (under 1100 pixels) has the phone's layout and its menu. The games' title
-cards are the console's own pictures, `console-art/<game>.jpg` beside the
-`teslatech` folder; a game without one shows its name.
+On a computer it is laid out as the operator's console, everything in sight at
+once: the games down the left, the 'Mech in the middle with its stats and
+loadout, and the slot's settings, skins and decals on the right. Under them are
+the five slots, the pages - **Garage**, **Pilot & Stats** (the pilot's name,
+career and highscores in the game chosen), **Change PIN**, **Sign Out** - and
+**Save**, which keeps the changes. A bigger window shows it all larger; a narrow
+one (under 1100 pixels) has the phone's layout and its menu.
 
 <img src="screenshots/mechbay-phone.jpg" alt="The Mech Bay on a phone: signing in, a slot's 'Mech, its skin and decal, and the menu" width="820">
 

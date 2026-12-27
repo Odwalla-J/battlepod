@@ -11,7 +11,7 @@ let pilot = null, cat = null, sel = 0, draft = null, tab = "mech", route = "";
 // is five rides with that game's settings. bay: the garage shown; garage: its slots, primary.
 let games = null, bay = "firestorm", garage = null, gdraft = null;
 // the 3D displays' plate: dark, its edge green
-const STEEL = { pad: 0x14221a, ring: 0x38e04a, opacity: .4, side: () => (document.documentElement.classList.contains("desk") ? 280 : 0) };
+const STEEL = { pad: 0x14221a, ring: 0x38e04a, opacity: .4, side: () => 0 };
 // a viewer's own conveniences (may be refused: a private window)
 const pref = {
   get(k, d) { try { const v = localStorage.getItem("mechbay-m-" + k); return v == null ? d : v; } catch (e) { return d; } },
@@ -24,14 +24,20 @@ const pref = {
 function fit() {
   const root = document.documentElement;
   const own = innerWidth > innerHeight === screen.width > screen.height ? screen.width : screen.height;     // (iOS: never turned)
-  const z = matchMedia("(pointer: coarse)").matches && own < 1000 && innerWidth > own * 1.25 ? innerWidth / own : 1;
+  const coarse = matchMedia("(pointer: coarse)").matches && own < 1000 && innerWidth > own * 1.25 ? innerWidth / own : 1;
+  // a computer's window: one plate, larger or smaller with it, as the console's screen
+  const desk = innerWidth / coarse >= 1100 && innerHeight / coarse >= 560;
+  const z = desk ? coarse * Math.max(.78, Math.min(innerWidth / coarse / 1280, innerHeight / coarse / 760)) : coarse;
   root.style.zoom = z === 1 ? "" : z;
   const w = innerWidth / z, h = innerHeight / z;
   // the app says how far down the camera reaches (its page is up beside it); a browser knows by itself
   const top = /MechBay\/\S+ top=(\d+)/.exec(navigator.userAgent);
   if (top) root.style.setProperty("--top", (h > w ? top[1] : 0) + "px");
-  const desk = w >= 1100 && h >= 560;
+  const turned = root.classList.contains("desk") !== desk;
   root.classList.toggle("desk", desk);
+  // another game's stats: under its settings in a wide window, else over the display
+  if (desk) $("#g-panel").after($("#g-overlay")); else $("#g-ov-toggle").after($("#g-overlay"));
+  if (turned && pilot) go();
   root.classList.toggle("wide", w >= 600 && !desk);
   root.classList.toggle("slim", w < 340);
   root.classList.toggle("short", h < 700 && !desk);
@@ -159,16 +165,7 @@ function renderPilot() {
 // ---------------------------------------------------------------- the games' garages
 const SHORT = { firestorm: "Firestorm & Ultimate", bt3: "BattleTech 3.0", redplanet: "Red Planet", rp4: "Red Planet 4.0" };
 const gameOf = (id) => (games || []).find((g) => g.id === id);
-// The games' title cards (cards/<id>.jpg, a TeslaTech server's: the center's own pictures): without one, its name.
-const cardHtml = (id, name, served = games && games.length) => `<b>${esc(name)}</b>${served ? `<img src="cards/${id}.jpg" alt="">` : ""}`;
-addEventListener("error", (e) => { if (e.target.matches && e.target.matches(".card img")) e.target.remove(); }, true);
-function renderCards() {
-  const g = gameOf(bay), html = cardHtml(bay, g ? SHORT[bay] || g.name : "Firestorm & Ultimate");
-  for (const c of document.querySelectorAll(".card")) if (!c.closest("#signin")) c.innerHTML = html;
-  $("#app").classList.toggle("racers", bay === "redplanet" || bay === "rp4");
-}
 function renderGames() {
-  renderCards();
   const bar = $("#games-bar");
   bar.hidden = !games || games.length < 2;
   if (bar.hidden) return;
@@ -382,17 +379,24 @@ function go() {
   went = route;
   $("#games-bar").hidden = !games || games.length < 2;
   $("#bays").hidden = route === "pilot";       // (with the PIN: in a wide window only, mechbay.css)
-  if (route.startsWith("slot=") && bay !== "firestorm" && garage) {
+  const slot = route.startsWith("slot="), desk = document.documentElement.classList.contains("desk");
+  if (slot) sel = +route.slice(5) - 1;
+  $("#app").classList.toggle("pin", route === "pin"); $("#app").classList.toggle("solo", $("#games-bar").hidden);
+  $("#d-title").textContent = route === "pilot" ? ": Pilot & Stats" : route === "pin" ? ": Change PIN" : ": " + (SHORT[bay] || "Garage");
+  for (const h of document.querySelectorAll(".d-slot")) h.textContent = "Slot " + (sel + 1);
+  // (a wide window keeps the slot's display beside the PIN)
+  if ((slot || (desk && route === "pin")) && bay !== "firestorm" && garage) {
     $("#v-garage").hidden = false;
-    pickRide(+route.slice(5) - 1);
-  } else if (route.startsWith("slot=")) {
+    pickRide(sel);
+  } else if (slot || (desk && route === "pin")) {
     $("#v-mech").hidden = false;
-    pickSlot(+route.slice(5) - 1);
+    pickSlot(sel);
     viewer.resize();
-  } else if (route === "pilot") {
+  }
+  if (route === "pilot") {
     $("#v-pilot").hidden = false;
     showPilot();
-  } else {
+  } else if (route === "pin") {
     $("#v-pin").hidden = false;
     for (const id of ["#pn-old", "#pn-new", "#pn-new2"]) $(id).value = "";
   }
@@ -459,7 +463,8 @@ $("#ed-primary-btn").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- the 3D view and its overlay
-const viewer = createViewer($("#view"), (t) => { $("#model-note").hidden = !t; if (t) $("#model-note").textContent = t; }, STEEL);
+const viewer = createViewer($("#view"), (t) => { $("#model-note").hidden = !t; if (t) $("#model-note").textContent = t; },
+  { ...STEEL, side: () => (document.documentElement.classList.contains("desk") ? 270 : 0) });
 function show(m) { showTitle(m); viewer.show(m, cat); }
 function showTitle(m) {
   $("#mech-title").textContent = mechName(m) || m.chassis;
@@ -491,6 +496,9 @@ function rankBadge(c) {
   const pips = c.rank >= 5 ? Math.min(c.rank - 4, 5) : 0;
   return `<span class="rk ${RANK_CLASS(c.rank)}" title="${esc(c.title)}">${esc(c.short)}${'<i class="pip"></i>'.repeat(pips)}</span>`;
 }
+// the highscores' columns in a wide window (a phone has the name and the points)
+const COLS = (...c) => ["Place", "Pilot", ...c].map((x) => `<span>${x}</span>`).join("");
+const cells = (...c) => c.map((x) => `<span class="hs-c">${x}</span>`).join("");
 async function showPilot() {
   $("#pl-name").value = pilot.name;
   $("#pl-career").innerHTML = '<div class="note">Loading your stats...</div>';
@@ -512,7 +520,7 @@ async function showPilot() {
       ${cell(c.matches ? c.kd.toFixed(2) : "-", "kills / death")}${cell(c.best == null ? "-" : num(c.best), "best match")}
       ${cell(num(c.score), "total score")}${cell(num(c.avg), "average")}</div>`;
   }
-  $("#hs-col").textContent = "XP";
+  $("#hs-cols").innerHTML = COLS("Rank", "Matches", "Kills", "Score", "XP");
   $("#hs-count").textContent = d.pilots ? d.pilots + (d.pilots === 1 ? " pilot" : " pilots") : "";
   const rows = d.board || [];
   let html = "", last = 0;
@@ -520,6 +528,7 @@ async function showPilot() {
     if (r.place > last + 1) html += '<div class="hs-gap">&middot;&middot;&middot;</div>';
     html += `<div class="hs-row${r.me ? " me" : ""}"><span class="hs-pos">${r.place}</span>
       <span class="hs-who"><b>${esc(r.name)}</b><small>${rankBadge(r)} ${esc(r.title || "")}</small></span>
+      ${cells(rankBadge(r) + " " + esc(r.title || ""), num(r.matches), num(r.kills), num(r.score))}
       <span class="hs-xp"><b>${num(r.xp)}</b><small>XP</small></span></div>`;
     last = r.place;
   }
@@ -531,15 +540,15 @@ async function showGameStats() {
   let d;
   try { d = await api("GET", "stats?game=" + bay); } catch (e) { $("#pl-career").innerHTML = `<div class="note">${esc(e.message)}</div>`; return; }
   const c = d.me || {}, cell = (v, k) => `<div><b>${v}</b><span>${k}</span></div>`;
-  $("#pl-career").innerHTML = `<div class="head"><span>${esc(g.name)}</span></div>` + (c.matches
-    ? `<div class="cr-grid">${cell(num(c.matches), "matches")}${cell(num(c.wins), "wins")}${cell(num(c.podiums), "top three")}
-       ${cell(c.best == null ? "-" : num(c.best), "best score")}${cell(num(c.score), "total score")}${cell(num(Math.round(c.score / c.matches)), "average")}
-       ${cell(num(c.kills), g.id === "bt3" ? "kills" : "wrecked")}${cell(num(c.deaths), g.id === "bt3" ? "deaths" : "wrecks")}</div>`
-    : `<div class="note">No ${esc(g.name)} matches yet.</div>`);
+  $("#pl-career").innerHTML = `<div class="head"><span>${esc(g.name)}</span></div>
+    <div class="cr-grid">${cell(num(c.matches), "matches")}${cell(num(c.wins), "wins")}${cell(num(c.podiums), "top three")}
+      ${cell(c.best == null ? "-" : num(c.best), "best score")}${cell(num(c.score), "total score")}${cell(c.matches ? num(Math.round(c.score / c.matches)) : "-", "average")}
+      ${cell(num(c.kills), g.id === "bt3" ? "kills" : "wrecked")}${cell(num(c.deaths), g.id === "bt3" ? "deaths" : "wrecks")}</div>`;
   $("#hs-count").textContent = d.pilots ? d.pilots + (d.pilots === 1 ? " pilot" : " pilots") : "";
-  $("#hs-col").textContent = "Wins";
+  $("#hs-cols").innerHTML = COLS("", "", "", "Matches", "Wins");
   $("#hs-list").innerHTML = (d.board || []).map((r) => `<div class="hs-row${r.me ? " me" : ""}"><span class="hs-pos">${r.place}</span>
     <span class="hs-who"><b>${esc(r.name)}</b><small>${num(r.matches)} matches</small></span>
+    ${cells("", "", "", num(r.matches))}
     <span class="hs-xp"><b>${num(r.wins)}</b><small>wins</small></span></div>`).join("") || '<div class="note">No matches flown yet.</div>';
 }
 
@@ -583,10 +592,4 @@ $("#pn-save").onclick = async () => {
   $("#signin").hidden = false;
 })();
 offerInstall();
-(async () => {
-  let all = [];
-  try { const r = await fetch("api/games"); if (r.ok) all = (await r.json()).games || []; } catch (e) { return; }      // (the launcher's bay: one game)
-  $("#si-games").innerHTML = all.map((g) => `<div class="card">${cardHtml(g.id, SHORT[g.id] || g.name, true)}</div>`).join("");
-})();
-
 addEventListener("scroll", () => $("#m-head").classList.toggle("stuck", scrollY > 40), { passive: true });

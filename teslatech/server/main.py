@@ -30,7 +30,6 @@ import json
 import logging
 import logging.handlers
 import os
-import re
 import sys
 import threading
 import time
@@ -330,13 +329,6 @@ class Server:
                         if parts and parts[0] in OWN_GARAGES and os.path.isfile(f):
                             with open(f, "rb") as fh:
                                 return self.send(200, fh.read(), "image/png")
-                        return self.send(404, {"error": "not found"})
-                    if u.path.startswith("/mechbay/cards/") and method == "GET":     # the center's title cards, as the console's
-                        name = u.path[len("/mechbay/cards/"):]
-                        f = os.path.join(conf.find_dir("console-art"), name)
-                        if re.fullmatch(r"\w+\.jpg", name) and os.path.isfile(f):
-                            with open(f, "rb") as fh:
-                                return self.send(200, fh.read(), "image/jpeg")
                         return self.send(404, {"error": "not found"})
                     # the Mech Bay itself
                     if u.path in ("", "/"):

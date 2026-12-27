@@ -34,9 +34,10 @@ All notable changes to this project are documented here. The format follows
   at once, for every game. New on a computer: the pilot's page (name, career,
   highscores, each game's stats) and changing the PIN. On both: another game's
   garage also asks before unsaved changes are left, and choosing a game on the
-  pilot's page shows its stats there. With the console's fittings: the games'
-  title cards (the center's own, from `console-art/`; their names without them),
-  'Mech and racer outlines, pipes and bolts, and highscores ruled as its results.
+  pilot's page shows its stats there. It is laid out as
+  the operator's console: the games' big buttons down the side, the display and
+  the settings set in the steel, and a deck under them with the slots, the pages
+  and the striped button; a bigger window shows it all larger.
 - **Names for the camos and the units** in the Mech Bay, instead of numbers: the
   game's own for the camos (six by their picture, which its name no longer fits),
   the BattleTech factions' for the units.

@@ -190,7 +190,7 @@ export function createViewer(canvas, note, look = {}) {
     camera.lookAt(0, f.h * 0.46, 0);
     const h = canvas.parentElement.clientHeight;
     if (side && w > side) camera.setViewOffset(w, h, side / 2, 0, w, h); else camera.clearViewOffset();
-    pad.scale.setScalar(Math.min(1, f.r * 1.3 / 7)); ring.scale.copy(pad.scale);      // a small racer's plate is small too
+    pad.scale.setScalar(Math.min(1, f.r * 1.12 / 7)); ring.scale.copy(pad.scale);      // a small racer's plate is small too
   }
   function resize() {
     const r = canvas.parentElement.getBoundingClientRect();
