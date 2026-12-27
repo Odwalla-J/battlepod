@@ -262,21 +262,28 @@ Roadblock - so they fight back.
 
 Every racer also carries two chutes (three on the Lepton), a brake for after a boost.
 
-**The CPU racers learn each track.** Every race - theirs and yours - is
-watched in 10 m patches: how fast racers went through without a hit, where
-they got hurt or wrecked, where a boost went through clean. It is kept from
-race to race (`redplanet\learn\<track>.json`), and the more a track is raced
-the faster and surer the CPU racers on it get. **CPU skill** caps how much of
-it they may use:
+**The CPU racers drive a racing line.** For each track the center works out a
+way round from the track's own walls, floors, ramps and decks, and rounds it off
+into a line with a speed for every bend, for each racer's grip. They hug the
+ground, where a racer is fastest, brake before a bend, time the doors to come
+through with them open, jump a step or duck under a lintel, and ride up a slanted
+wall to a ledge too high to jump. They pass a slower racer on its free side, and
+one that is wrecked comes back on the line near the place. The first race on a
+track takes up to a minute longer to start while the line is worked out; it is kept
+(`redplanet\lines`) for the next.
+
+**They learn, too.** Every race - theirs and yours - is watched in 10 m patches,
+and kept (`redplanet\learn\<track>.json`): where racers keep getting hurt, the
+CPU racers from Regular up go slower. **CPU skill** sets how hard they drive:
 
 | CPU skill | |
 |---|---|
-| Rookie | sloppy - into bends and at walls too fast, its steering wandering - and never fires; eases off when ahead of three quarters of the best person's score |
-| Regular | drives up to 85% of what the track has proven safe, steers clear of where racers keep getting hurt, fires its weapons; a little imprecise |
-| Veteran | 95%; boosts where the track has proven a straight clean at boost speed three times; goes for people first |
-| Extreme | everything it has learned; with a weapon it hunts a person near and ahead and fires on a looser line |
+| Rookie | a slow, wandering drive - about a quarter of top speed, bends taken gently - and never fires; eases off when ahead of three quarters of the best person's score |
+| Regular | under half of top speed, a little off the line; fires its weapons; eases off when just behind the best person |
+| Veteran | three quarters of top speed and most of its grip; goes for people first |
+| Extreme | flat out, all the grip it has; with a weapon it hunts a person near and ahead and fires on a looser line |
 
-Delete a track's file to make it forget.
+Delete a track's file in `learn` to make it forget.
 
 | | | |
 |---|---|---|

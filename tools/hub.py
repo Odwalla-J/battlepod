@@ -127,13 +127,15 @@ RP_WEAPONS = {7: [(6, "rivet")], 8: [(6, "charge")], 9: [(6, "drill")], 10: [(6,
 # share, a cap - ahead of that share of the best person's score it eases off
 # (it cannot fall back by slowing alone); hunt, an armed racer steering for a
 # person near and ahead; spray, how loose a line it fires on.
-RP_SKILLS = {1: {"name": "rookie", "frac": 0.0, "base": 0.9, "boost": 0, "weapons": 0, "hazards": False,
+# On a line of its own (rpdrive.py): pace, the share of top speed it uses;
+# corner, of its grip; noise, metres it wanders off the line.
+RP_SKILLS = {1: {"pace": 0.27, "corner": 0.3, "wander": 5.0, "name": "rookie", "frac": 0.0, "base": 0.9, "boost": 0, "weapons": 0, "hazards": False,
                  "wallbrake": False, "bendbrake": False, "noise": 12.0, "share": 0.75},
-             2: {"name": "regular", "frac": 0.85, "base": 1.0, "boost": 0, "weapons": 1, "hazards": True,
+             2: {"pace": 0.42, "corner": 0.5, "wander": 2.0, "name": "regular", "frac": 0.85, "base": 1.0, "boost": 0, "weapons": 1, "hazards": True,
                  "noise": 3.0, "share": 0.95},
-             3: {"name": "veteran", "frac": 0.95, "base": 1.0, "boost": 3, "weapons": 2, "hazards": True,
+             3: {"pace": 0.75, "corner": 0.8, "wander": 0.5, "name": "veteran", "frac": 0.95, "base": 1.0, "boost": 3, "weapons": 2, "hazards": True,
                  "noise": 1.0},
-             4: {"name": "extreme", "frac": 1.0, "base": 1.0, "boost": 1, "weapons": 2, "hazards": True,
+             4: {"pace": 1.0, "corner": 1.0, "wander": 0.0, "name": "extreme", "frac": 1.0, "base": 1.0, "boost": 1, "weapons": 2, "hazards": True,
                  "hunt": True, "spray": 2.0}}
 
 
@@ -269,6 +271,25 @@ class Hub:
                         self.doors.append((float(f[2]), float(f[3]), float(f[5])))
                     except ValueError:
                         pass
+        # The way round it (rpdrive.py): the real walls, a line past them.
+        self.course = None
+        if os.environ.get("HUB_OBJTYPE") == "12" and os.environ.get("HUB_RP_DRIVE", "1") != "0":
+            try:
+                import rpdrive
+                t = time.time()
+                track = rpdrive.Track(self.gf, self.args.scenario)
+                if getattr(self, "learn", None) and self.rp_skill()["hazards"]:
+                    track.caution = self.learn.caution()
+                drop = track.drops[0]
+                first = min(range(len(track.zones)), key=lambda k: abs(rpdrive.turn_to(drop[0], rpdrive.bearing(
+                    track.zones[k][0] - drop[1], track.zones[k][1] - drop[2])))) if track.zones and track.drops else 0
+                course = rpdrive.Course.kept(track, first, os.environ.get("HUB_LINES_DIR") or os.path.join(HERE, "..", "lines"))
+                if course.legs:
+                    self.course = course
+                print("hub: the CPU racers' line: %d of %d zones, %d legs, %.1f s" % (
+                    len(course.gates), len(track.zones), len(course.legs), time.time() - t), flush=True)
+            except Exception as e:      # (they drive by the route map, as before)
+                print("hub: no racing line: %s" % e, flush=True)
         if self.nav:
             # Every zone's routes now, while the pods boot - a second or two
             # each, which mid-race would stall the relay.
@@ -665,6 +686,7 @@ class Hub:
             x, y, z, vx, vy = struct.unpack_from(">fffff", packet, 0x10)
             m = self.mechs.setdefault(thing, Mech(thing))
             m.speed = math.hypot(vx, vy) / 360.0
+            m.vx, m.vy, m.vz = vx, vy, struct.unpack_from(">f", packet, 0x24)[0]
             m.z = z
             if os.environ.get("HUB_ZLOG"):
                 print("  z %d %.1f %.1f %.1f" % (thing, x, y, z), flush=True)
@@ -764,6 +786,191 @@ class Hub:
 
     # -- CPU pilots ------------------------------------------------------
 
+    def door_pace(self, now):
+        """For rpdrive's Driver: how fast to come at a door that opens and
+        shuts, so as to be there with it open - full speed if it will be,
+        slower to come as it opens, or stopped short."""
+        def pace(a, b, metres, v, there=None):
+            # (there: it will be so many seconds, and slow as it goes through)
+            for d in self.doors:
+                if (a[1] - d[1]) * (b[1] - d[1]) > 0 or abs(a[0] - d[0]) > 70.0:
+                    continue
+                st = self.door_state.get(self.door_ids.get((round(d[0]), round(d[1]))))
+                # its leaves are 15 m thick, on one side or the other
+                metres -= 19.0
+                if not st or metres < -19.0:
+                    return None
+                at0, way, seen = st
+                def wide(t):        # (a tenth a second, back at either end)
+                    u = (at0 + way * 0.1 * (t + now - seen)) % 2.0
+                    return 2.0 - u if u > 1.0 else u
+                if there is not None:
+                    return None if min(wide(there), wide(there + 1.5), wide(there + 3.0)) > 0.45 else 0.0
+                gain = max(3.0, 12.0 - 0.17 * v)
+                through = (math.sqrt(v * v + 76.0 * gain) - v) / gain
+                if metres < 0.0:    # (at its leaves: on, or wait there if it only came to a stop)
+                    return None if v > 15.0 or min(wide(0.3), wide(through)) > 0.5 else 0.0
+                # the first moment it could be there with the door open
+                # enough, and still so as it goes through
+                t = soonest = (math.sqrt(v * v + 2.0 * gain * metres) - v) / gain
+                while min(wide(t), wide(t + through), wide(t * 1.15 + through)) < 0.5 and t < soonest + 20.0:
+                    t += 0.25
+                if t - soonest < 0.3:
+                    return None
+                # (slower than that needs, so as to come at it faster)
+                return 0.75 * max(0.0, metres - 6.0) / t
+            return None
+        return pace
+
+    def race(self, pod, me, now):
+        """A CPU racer's hands (rpdrive.py): the controls it wants, sent."""
+        import rpdrive
+        if now - me.seen > 1.0 or not hasattr(me, "vx"):
+            return
+        dr = getattr(pod, "driver", None)
+        if not dr:
+            lane = ((pod.node * 5) % 4 - 1.5) * 5.0
+            sk = self.rp_skill(pod)
+            dr = pod.driver = rpdrive.Driver(self.course.fit(pod.vehicle), lane=lane, craft=pod.vehicle, pace=sk["pace"],
+                                             corner=sk["corner"], noise=sk["wander"], seed=pod.node)
+        others = [(m.x, m.y, getattr(m, "vx", 0.0), getattr(m, "vy", 0.0)) for t, m in self.mechs.items()
+                  if t != pod.node and 0 < t < 64 and now - m.seen < 1.0]
+        # Put back after a wreck: a new line from there, and the mode again
+        # (a racer built anew is in its basic one).
+        last = getattr(pod, "was_at", None)
+        if last and math.hypot(me.x - last[0], me.y - last[1]) > 60.0:
+            pod.driver = dr = dr.again()
+            pod.mode_at = now + 0.5
+            pod.in_reverse, pod.sent, pod.felt, pod.wheld = False, None, None, {}
+        pod.was_at = (me.x, me.y)
+        if getattr(pod, "mode_at", 0) and now > pod.mode_at:
+            pod.mode_at = 0
+            self.send(pod, b"R", rio([0xB1, 0x30]) + rio([0xB0, 0x30]))
+        # Ahead of its share of the best person's score it eases off; and a
+        # hunter with a weapon goes for a person near and ahead.
+        sk = self.rp_skill(pod)
+        best = self.best_person() if sk.get("share") else None
+        dr.ease = 0.75 if best is not None and getattr(me, "score", 0) > sk["share"] * max(best, 1000) else 1.0
+        dr.prey = None
+        if sk.get("hunt") and RP_WEAPONS.get(pod.vehicle) and os.environ.get("HUB_RP_WEAPONS", "1") != "0":
+            near = [(math.hypot(m.x - me.x, m.y - me.y), m.x, m.y) for q in self.pods if q.human
+                    for m in [self.mechs.get(q.node)] if m and now - m.seen < 1.0]
+            dr.prey = min(near)[1:] if near and min(near)[0] < 150.0 else None
+        c = dr.tick(now, me.x, me.y, me.z, me.vx, me.vy, me.vz, me.heading, self.door_pace(now), others)
+        # Only what changed, and all of it again twice a second: a pod's
+        # serial line is 9600 baud, and a flood of levers comes late.
+        sent = getattr(pod, "sent", None)
+        if sent is None or now - pod.sent_at > 0.5:
+            sent, pod.sent_at = {}, now
+        pod.sent = sent
+        out = b""
+        # Reverse is a toggle: a press puts it in, the next takes it out. A
+        # press can go astray, so which it is in is also felt: full throttle
+        # for half a second and the push the wrong way.
+        h = math.radians(me.heading)
+        fwd = me.vx * math.sin(h) - me.vy * math.cos(h)
+        felt = getattr(pod, "felt", None)
+        rev = getattr(pod, "in_reverse", False)
+        if not felt or abs(sent.get(0xA0, 0) - 0x340) > 0x40 or abs(sent.get(0xA4, 0)) > 50 or now - getattr(pod, "rev_at", 0) < 0.4:
+            pod.felt = (now, fwd)
+        elif now - felt[0] > 0.5:
+            push = (fwd - felt[1]) / (now - felt[0]) + rpdrive.DRAG * fwd
+            if abs(push) > 5.0 and (push < 0) != rev:
+                rev = pod.in_reverse = not rev
+            pod.felt = (now, fwd)
+        if rev != c["reverse"] and now - getattr(pod, "rev_at", 0) > 0.3:
+            pod.in_reverse, pod.rev_at = c["reverse"], now
+            out += rio([0xB1, 0xA8]) + rio([0xB0, 0xA8])
+        for k, val in ((0xA0, c["throttle"]), (0xA4, c["stick"]), (0xA3, c["pull"]),
+                       (0xA1, max(0, -c["pedal"])), (0xA2, max(0, c["pedal"]))):
+            was = sent.get(k)
+            if was is None or abs(val - was) > 6 or (val == 0) != (was == 0):
+                sent[k] = val
+                out += rio([0xC0, k, (val >> 8) & 0xFF, val & 0xFF])
+        out += self.weapons(pod, me, now)
+        if out:
+            self.send(pod, b"R", out)
+        if os.environ.get("HUB_STEERLOG"):
+            print("  s%d %.2f %.0f %.0f z %.1f h %.0f v %.1f/%.0f err %.0f off %.0f leg %d.%d thr %X st %d pull %d ped %d %s%s" % (
+                pod.node, now - self.t0, me.x, me.y, me.z, me.heading, math.hypot(me.vx, me.vy), getattr(dr, "limit", 0),
+                getattr(dr, "err", 0), getattr(dr, "off", 0), dr.leg, dr.i, c["throttle"], c["stick"], c["pull"], c["pedal"],
+                "R " if c["reverse"] else "", dr.why), flush=True)
+            for d in self.doors:
+                if math.hypot(me.x - d[0], me.y - d[1]) < 60.0:
+                    st = self.door_state.get(self.door_ids.get((round(d[0]), round(d[1]))))
+                    print("    door %.0f from %d: %s" % (me.y - d[1], pod.node, st and "%.2f %+d %.2f s ago" % (st[0], st[1], now - st[2])), flush=True)
+
+    def weapons(self, pod, me, now):
+        """Weapons. A racer's items sit in slots (racer +0x52 + 0x20 each:
+        +0xA2 the kind, +0xAA how many left, masks of the trigger groups
+        that fire it): CHUTE, DROP, REARVU, SLIP, BOOST, and on most
+        vehicles a weapon - rivet guns (held: they fire every tenth of
+        a second); a charge gun - a charge left where the racer is, for
+        3 s, that bursts on a racer within 10 m (100 damage): for one
+        close behind; drills - a beam at the racer under the crosshair
+        within 400 m, its damage by the square of how long the button
+        was held, all of it at 4 s (0x021586B6) (table 0x0217A33C; the vehicles'
+        loadouts at 0x0217ACB0, 400 bytes each). Button slot*4+1 uses
+        a slot whatever the trigger groups say (0x02154336). Since the
+        pick queries are answered a shot finds the racer under the
+        crosshair, so a CPU racer fires on a racer lined up ahead of it
+        in reach. A wreck is 500 to the one who caused it and -500 to
+        the wreck. (HUB_RP_WEAPONS=0: never.)"""
+        out = b""
+        wl = (RP_WEAPONS.get(pod.vehicle) if os.environ.get("HUB_RP_WEAPONS", "1") != "0"
+              and self.rp_skill(pod)["weapons"] else None)
+        if wl:
+            lined = behind = None
+            people = {q.node for q in self.pods if q.human}
+            order = sorted(self.mechs.items(), key=lambda kv: (self.rp_skill(pod)["weapons"] >= 2 and kv[0] not in people))
+            for t2, m2 in order:
+                if t2 == pod.node or now - m2.seen > 1.0 or not 0 < t2 < 64:
+                    continue
+                ddx, ddy = m2.x - me.x, m2.y - me.y
+                dd = math.hypot(ddx, ddy)
+                if dd < 8.0 or dd > float(os.environ.get("HUB_RP_RANGE", "250")):
+                    continue
+                bear = math.degrees(math.atan2(ddx, -ddy)) % 360.0
+                off = abs((bear - me.heading + 540.0) % 360.0 - 180.0)
+                wide = self.rp_skill(pod).get("spray", 1.0)      # (extreme: fires on a looser line - its bursts land more)
+                if off < max(1.5, math.degrees(math.atan2(2.5, dd))) * wide and abs(getattr(m2, "z", 0) - getattr(me, "z", 0)) < 6.0:
+                    lined = t2
+                if dd < 35.0 and off > 150.0:
+                    behind = t2
+            # the pod's own word for what is under its crosshair (racer
+            # +0x3B8 in its 'T' report)
+            xh = getattr(pod, "xhair", 0)
+            sighted = (time.time() - getattr(pod, "xhair_at", 0) < 0.5 and 0 < xh < 64 and xh != pod.node)
+            if sighted:
+                lined = lined or xh
+            held = getattr(pod, "wheld", {})
+            pod.wheld = held
+            for slot, kind in wl:
+                code = slot * 4 + 1
+                if kind == "rivet":
+                    if lined and not held.get(slot):
+                        out += rio([0xB1, code]); held[slot] = now
+                        self.wshots[pod.node] = self.wshots.get(pod.node, 0) + 1
+                    elif not lined and held.get(slot):
+                        out += rio([0xB0, code]); held[slot] = 0
+                elif kind == "charge":
+                    if held.get(slot) and now - held[slot] > 0.3:
+                        out += rio([0xB0, code]); held[slot] = 0
+                    elif behind and not held.get(slot) and now - getattr(pod, "wlast", 0) > 3.0:
+                        out += rio([0xB1, code]); held[slot] = now; pod.wlast = now
+                        self.wshots[pod.node] = self.wshots.get(pod.node, 0) + 1
+                elif kind == "drill":
+                    # charged while a racer is in reach, let go when it is
+                    # under the crosshair at full charge (or past it)
+                    if held.get(slot) and ((sighted and now - held[slot] > 3.9) or now - held[slot] > 6.0):
+                        out += rio([0xB0, code]); held[slot] = 0
+                        self.wshots[pod.node] = self.wshots.get(pod.node, 0) + 1
+                    elif not held.get(slot) and any(
+                            0 < t3 < 64 and t3 != pod.node and now - m3.seen < 1.0
+                            and math.hypot(m3.x - me.x, m3.y - me.y) < 380.0 for t3, m3 in self.mechs.items()):
+                        out += rio([0xB1, code]); held[slot] = now
+        return out
+
     def pilot(self, pod, now):
         me = self.mechs.get(pod.node)
         if not me or pod.down or now - pod.started < self.args.settle:
@@ -772,7 +979,7 @@ class Hub:
         # 31). Pressed a couple of times in case the first went in while the
         # Mech was still dropping and ignoring its controls.
         if pod.moded < 3 and now - pod.started > self.args.settle + 4 * pod.moded and not os.environ.get("HUB_NOMODE"):
-            for b in (0x33, 0x31):
+            for b in (0x30,) if self.course else (0x33, 0x31):
                 self.send(pod, b"R", rio([0xB1, b]) + rio([0xB0, b]))
             pod.moded += 1
         if self.zones and getattr(pod, "swept", 0) < 7:
@@ -800,6 +1007,9 @@ class Hub:
             self.send(pod, b"R", out)
             if int(now * 10) % 20 == 0:
                 print("  steer %d A%X: at %.0f,%.0f h %.0f v %.1f" % (pod.node, ch & 0xF, me.x, me.y, me.heading, me.speed * 360), flush=True)
+            return
+        if self.course:
+            self.race(pod, me, now)
             return
         if self.zones:
             # A race: through the scoring zones in turn.
@@ -1015,73 +1225,7 @@ class Hub:
                 throttle = 0x340
             out = (rio([0xC0, 0xA0, throttle >> 8, throttle & 0xFF]) +
                    rio([0xC0, 0xA1, 0, a1]) + rio([0xC0, 0xA2, 0, a2]))
-            # Weapons. A racer's items sit in slots (racer +0x52 + 0x20 each:
-            # +0xA2 the kind, +0xAA how many left, masks of the trigger groups
-            # that fire it): CHUTE, DROP, REARVU, SLIP, BOOST, and on most
-            # vehicles a weapon - rivet guns (held: they fire every tenth of
-            # a second); a charge gun - a charge left where the racer is, for
-            # 3 s, that bursts on a racer within 10 m (100 damage): for one
-            # close behind; drills - a beam at the racer under the crosshair
-            # within 400 m, its damage by the square of how long the button
-            # was held, all of it at 4 s (0x021586B6) (table 0x0217A33C; the vehicles'
-            # loadouts at 0x0217ACB0, 400 bytes each). Button slot*4+1 uses
-            # a slot whatever the trigger groups say (0x02154336). Since the
-            # pick queries are answered a shot finds the racer under the
-            # crosshair, so a CPU racer fires on a racer lined up ahead of it
-            # in reach. A wreck is 500 to the one who caused it and -500 to
-            # the wreck. (HUB_RP_WEAPONS=0: never.)
-            wl = (RP_WEAPONS.get(pod.vehicle) if os.environ.get("HUB_RP_WEAPONS", "1") != "0"
-                  and self.rp_skill(pod)["weapons"] else None)
-            if wl:
-                lined = behind = None
-                people = {q.node for q in self.pods if q.human}
-                order = sorted(self.mechs.items(), key=lambda kv: (self.rp_skill(pod)["weapons"] >= 2 and kv[0] not in people))
-                for t2, m2 in order:
-                    if t2 == pod.node or now - m2.seen > 1.0 or not 0 < t2 < 64:
-                        continue
-                    ddx, ddy = m2.x - me.x, m2.y - me.y
-                    dd = math.hypot(ddx, ddy)
-                    if dd < 8.0 or dd > float(os.environ.get("HUB_RP_RANGE", "250")):
-                        continue
-                    bear = math.degrees(math.atan2(ddx, -ddy)) % 360.0
-                    off = abs((bear - me.heading + 540.0) % 360.0 - 180.0)
-                    wide = self.rp_skill(pod).get("spray", 1.0)      # (extreme: fires on a looser line - its bursts land more)
-                    if off < max(1.5, math.degrees(math.atan2(2.5, dd))) * wide and abs(getattr(m2, "z", 0) - getattr(me, "z", 0)) < 6.0:
-                        lined = t2
-                    if dd < 35.0 and off > 150.0:
-                        behind = t2
-                # the pod's own word for what is under its crosshair (racer
-                # +0x3B8 in its 'T' report)
-                xh = getattr(pod, "xhair", 0)
-                sighted = (time.time() - getattr(pod, "xhair_at", 0) < 0.5 and 0 < xh < 64 and xh != pod.node)
-                if sighted:
-                    lined = lined or xh
-                held = getattr(pod, "wheld", {})
-                pod.wheld = held
-                for slot, kind in wl:
-                    code = slot * 4 + 1
-                    if kind == "rivet":
-                        if lined and not held.get(slot):
-                            out += rio([0xB1, code]); held[slot] = now
-                            self.wshots[pod.node] = self.wshots.get(pod.node, 0) + 1
-                        elif not lined and held.get(slot):
-                            out += rio([0xB0, code]); held[slot] = 0
-                    elif kind == "charge":
-                        if held.get(slot) and now - held[slot] > 0.3:
-                            out += rio([0xB0, code]); held[slot] = 0
-                        elif behind and not held.get(slot) and now - getattr(pod, "wlast", 0) > 3.0:
-                            out += rio([0xB1, code]); held[slot] = now; pod.wlast = now
-                            self.wshots[pod.node] = self.wshots.get(pod.node, 0) + 1
-                    elif kind == "drill":
-                        # charged while a racer is in reach, let go when it is
-                        # under the crosshair at full charge (or past it)
-                        if held.get(slot) and ((sighted and now - held[slot] > 3.9) or now - held[slot] > 6.0):
-                            out += rio([0xB0, code]); held[slot] = 0
-                            self.wshots[pod.node] = self.wshots.get(pod.node, 0) + 1
-                        elif not held.get(slot) and any(
-                                0 < t3 < 64 and t3 != pod.node and now - m3.seen < 1.0
-                                and math.hypot(m3.x - me.x, m3.y - me.y) < 380.0 for t3, m3 in self.mechs.items()):
-                            out += rio([0xB1, code]); held[slot] = now
+            out += self.weapons(pod, me, now)
             # Boost, with the chute to stop it (HUB_RP_BOOST=1). A boost cannot
             # be braked by the throttle - some 4 s climbing to ~120 m/s - but
             # the CHUTE (slot 0 on every vehicle, on no trigger; 2 a race,
@@ -1730,7 +1874,7 @@ class Hub:
         # (People's racers: "all" for the CPU's too - which then wreck at
         # the same place again and again.)
         # (Red Planet's default: people's; "0" none.)
-        mode = os.environ.get("HUB_RESTART_FOLLOW", "1" if os.environ.get("HUB_OBJTYPE") == "12" else "")
+        mode = os.environ.get("HUB_RESTART_FOLLOW", ("all" if self.course else "1") if os.environ.get("HUB_OBJTYPE") == "12" else "")
         if mode == "0":
             mode = ""
         if not mode or not pod.addr or not getattr(pod, "drop", None) or (not pod.human and mode != "all"):
@@ -1738,6 +1882,17 @@ class Hub:
         if now - getattr(pod, "restart_at", 0) < 4.0:
             return
         pod.restart_at = now
+        dr = getattr(pod, "driver", None)
+        if dr and dr.line:
+            # (a CPU racer: on its line, some way back, on open ground)
+            l = dr.line
+            for i in range(min(dr.i, len(l.p) - 3) - 4, max(0, dr.i - 30), -1):
+                if min(l.room[i - 1:i + 3]) >= 12.0 and max(l.floor[i:i + 8]) - l.floor[i] < 3.0 and l.fly[i] is None:
+                    import rpdrive
+                    h = rpdrive.bearing(l.p[i + 2][0] - l.p[i][0], l.p[i + 2][1] - l.p[i][1])
+                    self.send(pod, b"P", self.welcome_for(pod, (h, l.p[i][0], l.p[i][1], l.floor[i] + 5.4)))
+                    break
+            return
         spot = self.back_on_track(pod)
         if spot:
             x, y, h = spot
@@ -1926,7 +2081,7 @@ class Hub:
                 self.race_end(now)
                 if bt and self.args.seconds > 0 and now - self.t0 >= self.args.seconds:
                     self.match_end(now)
-                if now - last_pilot >= 0.1:
+                if now - last_pilot >= (0.05 if self.course else 0.1):
                     self.learn_tick(now)
                     for pod in self.pods:
                         # (HUB_DRIVE_ALL: the CPU drives the cockpits too - for

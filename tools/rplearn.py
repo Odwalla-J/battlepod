@@ -22,7 +22,7 @@ pass proves nothing - and a run of cells is a proven straight when every one
 of them has clean boost passes and no bad one. The hub's skill levels decide
 how much of this a CPU racer may use (hub.py RP_SKILLS).
 
-One JSON file a track: {"v": 1, "races": n, "cells": {"cx,cy": [passes,
+One JSON file a track: {"v": 2, "races": n, "cells": {"cx,cy": [passes,
 [best speeds], hits, wrecks, boost clean, boost bad]}}. Written whole after
 each race (a temporary file, then renamed), so a race killed half way leaves
 the last good one.
@@ -58,7 +58,7 @@ class TrackLearn:
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
-            if d.get("v") == 1:
+            if d.get("v") == 2:         # (1: how the racers drove before rpdrive.py - no guide to now)
                 self.races = int(d.get("races", 0))
                 for k, c in d.get("cells", {}).items():
                     cx, cy = (int(a) for a in k.split(","))
@@ -126,6 +126,18 @@ class TrackLearn:
             return 0
         return c[2] if c[2] * 4 > c[0] else 0
 
+    def caution(self):
+        """{cell: share of full speed} where racers on the line of rpdrive.py
+        keep getting hurt: some twice or more, and at least one in six."""
+        out = {}
+        for k, c in self.cells.items():
+            if c[2] >= 2 and c[2] * 6 > c[0]:
+                for dx in (-1, 0, 1):
+                    for dy in (-1, 0, 1):
+                        n = (k[0] + dx, k[1] + dy)
+                        out[n] = min(out.get(n, 1.0), 1.0 - 0.3 * min(1.0, 2.0 * c[2] / (c[0] + c[2])))
+        return out
+
     def boost_proven(self, keys, min_ok):
         for k in keys:
             c = self.cells.get(k)
@@ -137,7 +149,7 @@ class TrackLearn:
         if not self.dirty:
             return
         self.races += 1
-        d = {"v": 1, "races": self.races,
+        d = {"v": 2, "races": self.races,
              "cells": {"%d,%d" % k: c for k, c in self.cells.items()}}
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         tmp = self.path + ".new"
