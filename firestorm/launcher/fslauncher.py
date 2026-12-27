@@ -3680,6 +3680,7 @@ def make_bay_handler(app):
 
 
 class Server(ThreadingHTTPServer):
+    request_queue_size = 64     # as teslatech/server/main.py's
     # On Windows SO_REUSEADDR lets a second program bind a port already in
     # use, both then answering at random: a second launcher must fail instead.
     allow_reuse_address = False

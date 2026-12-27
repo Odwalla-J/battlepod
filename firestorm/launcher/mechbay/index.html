@@ -22,6 +22,7 @@
   <div class="strip"><h1>Mech Bay</h1></div>
   <!-- laid out as the Android app's search screen (MainActivity.searchScreen): the radar stays where it was -->
   <div class="display"><div class="scope" aria-hidden="true"><svg viewBox="-100 -100 200 200"><circle r="25"/><circle r="50"/><circle r="75"/><circle r="100"/><path d="M-100 0H100M0-100V100M93.00 0.00L100.00 0.00M95.53 16.84L98.48 17.36M91.15 33.18L93.97 34.20M80.54 46.50L86.60 50.00M74.31 62.35L76.60 64.28M62.35 74.31L64.28 76.60M46.50 80.54L50.00 86.60M33.18 91.15L34.20 93.97M16.84 95.53L17.36 98.48M0.00 93.00L0.00 100.00M-16.84 95.53L-17.36 98.48M-33.18 91.15L-34.20 93.97M-46.50 80.54L-50.00 86.60M-62.35 74.31L-64.28 76.60M-74.31 62.35L-76.60 64.28M-80.54 46.50L-86.60 50.00M-91.15 33.18L-93.97 34.20M-95.53 16.84L-98.48 17.36M-93.00 0.00L-100.00 0.00M-95.53 -16.84L-98.48 -17.36M-91.15 -33.18L-93.97 -34.20M-80.54 -46.50L-86.60 -50.00M-74.31 -62.35L-76.60 -64.28M-62.35 -74.31L-64.28 -76.60M-46.50 -80.54L-50.00 -86.60M-33.18 -91.15L-34.20 -93.97M-16.84 -95.53L-17.36 -98.48M-0.00 -93.00L-0.00 -100.00M16.84 -95.53L17.36 -98.48M33.18 -91.15L34.20 -93.97M46.50 -80.54L50.00 -86.60M62.35 -74.31L64.28 -76.60M74.31 -62.35L76.60 -64.28M80.54 -46.50L86.60 -50.00M91.15 -33.18L93.97 -34.20M95.53 -16.84L98.48 -17.36"/></svg><i class="blip"></i></div></div>
+  <div class="si-games" id="si-games" aria-hidden="true"></div>
   <div class="panel">
     <label class="f">Pilot name<input id="si-name" maxlength="15" autocomplete="username" spellcheck="false" autocapitalize="off"></label>
     <label class="f">PIN<input id="si-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
@@ -74,6 +75,7 @@
         </div>
       </div>
       <div class="side">
+      <div class="card" aria-hidden="true"></div>
       <div class="tabs" role="tablist">
         <button role="tab" type="button" id="tab-btn-mech" data-tab="mech" aria-selected="true">'Mech</button>
         <button role="tab" type="button" id="tab-btn-paint" data-tab="paint" aria-selected="false">Skin &amp; Decal</button>
@@ -112,7 +114,8 @@
         </div>
       </div>
       <div class="side">
-      <div class="panel">
+      <div class="card" aria-hidden="true"></div>
+      <div class="panel mark">
         <div id="g-fields"></div>
         <label class="f">Nickname<input id="g-nick" maxlength="20" spellcheck="false" placeholder="None"></label>
       </div>
@@ -128,6 +131,7 @@
       <div class="panel" id="pl-career"></div>
       <div class="panel">
         <div class="head"><span>Highscores</span><span class="n" id="hs-count"></span></div>
+        <div class="hs-cols"><span>Place</span><span>Pilot</span><span id="hs-col">XP</span></div>
         <div id="hs-list" class="hs-list"></div>
       </div>
       <div class="panel">
@@ -135,16 +139,20 @@
         <label class="f">Name<input id="pl-name" maxlength="15" spellcheck="false" autocapitalize="off"></label>
       </div>
       <div class="main"><button id="pl-save" class="go" type="button">Save name</button></div>
+      <div class="room"><div class="card" aria-hidden="true"></div></div>
     </section>
 
     <section id="v-pin" hidden>
-      <div class="panel">
+      <div class="side">
+      <div class="panel mark">
         <div class="head">Change PIN</div>
         <label class="f">Current PIN<input id="pn-old" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="current-password"></label>
         <label class="f">New PIN<input id="pn-new" placeholder="4 to 8 digits" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
         <label class="f">New again<input id="pn-new2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="new-password"></label>
       </div>
       <div class="main"><button id="pn-save" class="go" type="button">Change PIN</button></div>
+      </div>
+      <div class="card big" aria-hidden="true"></div>
     </section>
   </main>
 </div>

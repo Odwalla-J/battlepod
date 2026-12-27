@@ -159,11 +159,20 @@ function renderPilot() {
 // ---------------------------------------------------------------- the games' garages
 const SHORT = { firestorm: "Firestorm & Ultimate", bt3: "BattleTech 3.0", redplanet: "Red Planet", rp4: "Red Planet 4.0" };
 const gameOf = (id) => (games || []).find((g) => g.id === id);
+// The games' title cards (cards/<id>.jpg, a TeslaTech server's: the center's own pictures): without one, its name.
+const cardHtml = (id, name, served = games && games.length) => `<b>${esc(name)}</b>${served ? `<img src="cards/${id}.jpg" alt="">` : ""}`;
+addEventListener("error", (e) => { if (e.target.matches && e.target.matches(".card img")) e.target.remove(); }, true);
+function renderCards() {
+  const g = gameOf(bay), html = cardHtml(bay, g ? SHORT[bay] || g.name : "Firestorm & Ultimate");
+  for (const c of document.querySelectorAll(".card")) if (!c.closest("#signin")) c.innerHTML = html;
+  $("#app").classList.toggle("racers", bay === "redplanet" || bay === "rp4");
+}
 function renderGames() {
+  renderCards();
   const bar = $("#games-bar");
   bar.hidden = !games || games.length < 2;
   if (bar.hidden) return;
-  bar.innerHTML = games.map((g) => `<button type="button" data-game="${g.id}" class="${g.id === bay ? "on" : ""}" aria-pressed="${g.id === bay}"><span>${esc(SHORT[g.id] || g.name)}</span></button>`).join("");
+  bar.innerHTML = games.map((g) => `<button type="button" data-game="${g.id}" class="${g.id === bay ? "on" : ""}" aria-pressed="${g.id === bay}" data-kind="${g.id === "redplanet" || g.id === "rp4" ? "racer" : "mech"}"><span>${esc(SHORT[g.id] || g.name)}</span></button>`).join("");
   for (const b of bar.querySelectorAll("button")) b.onclick = () => switchGame(b.dataset.game);
 }
 async function switchGame(id) {
@@ -245,12 +254,12 @@ function podStats(g, md) {
   $("#g-ov-toggle").hidden = !(st.length || ws.length || eq.length);
   $("#g-overlay").classList.toggle("none", $("#g-ov-toggle").hidden);
   if ($("#g-ov-toggle").hidden) { $("#g-overlay").hidden = true; return; }
+  $("#g-ov-stats").parentElement.hidden = !st.length;
   const all = Object.values(g.models.vehicles);
   const top = (label) => Math.max(1e-9, ...all.map((v) => ((v.stats || []).find((s) => s[0] === label) || [0, 0])[1]));
   const num = (v) => (Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : String(v));
   $("#g-ov-stats").innerHTML = st.map(([k, v, unit]) => `<div class="stat"><span>${esc(k.replace("Armour", "Armor"))}</span><div class="bar"><i style="width:${
-    Math.min(100, (v / top(k)) * 100)}%"></i></div><b>${esc(num(v) + (unit ? " " + unit : ""))}</b></div>`).join("")
-    || '<div class="note">No stats for this one</div>';
+    Math.min(100, (v / top(k)) * 100)}%"></i></div><b>${esc(num(v) + (unit ? " " + unit : ""))}</b></div>`).join("");
   $("#g-ov-loadout").innerHTML = (ws.length ? ws.map(([n, w]) => `<div class="lo-row"><b>${n}×</b><span>${esc(w)}</span></div>`).join("")
     : '<div class="note">No weapons</div>') + eq.map((e) => `<div class="lo-row"><b>+</b><span>${esc(e)}</span></div>`).join("");
 }
@@ -372,7 +381,7 @@ function go() {
   if (route !== went) scrollTo(0, route.startsWith("slot=") && went.startsWith("slot=") ? scrollY : 0);
   went = route;
   $("#games-bar").hidden = !games || games.length < 2;
-  $("#bays").hidden = !route.startsWith("slot=");
+  $("#bays").hidden = route === "pilot";       // (with the PIN: in a wide window only, mechbay.css)
   if (route.startsWith("slot=") && bay !== "firestorm" && garage) {
     $("#v-garage").hidden = false;
     pickRide(+route.slice(5) - 1);
@@ -503,6 +512,7 @@ async function showPilot() {
       ${cell(c.matches ? c.kd.toFixed(2) : "-", "kills / death")}${cell(c.best == null ? "-" : num(c.best), "best match")}
       ${cell(num(c.score), "total score")}${cell(num(c.avg), "average")}</div>`;
   }
+  $("#hs-col").textContent = "XP";
   $("#hs-count").textContent = d.pilots ? d.pilots + (d.pilots === 1 ? " pilot" : " pilots") : "";
   const rows = d.board || [];
   let html = "", last = 0;
@@ -527,6 +537,7 @@ async function showGameStats() {
        ${cell(num(c.kills), g.id === "bt3" ? "kills" : "wrecked")}${cell(num(c.deaths), g.id === "bt3" ? "deaths" : "wrecks")}</div>`
     : `<div class="note">No ${esc(g.name)} matches yet.</div>`);
   $("#hs-count").textContent = d.pilots ? d.pilots + (d.pilots === 1 ? " pilot" : " pilots") : "";
+  $("#hs-col").textContent = "Wins";
   $("#hs-list").innerHTML = (d.board || []).map((r) => `<div class="hs-row${r.me ? " me" : ""}"><span class="hs-pos">${r.place}</span>
     <span class="hs-who"><b>${esc(r.name)}</b><small>${num(r.matches)} matches</small></span>
     <span class="hs-xp"><b>${num(r.wins)}</b><small>wins</small></span></div>`).join("") || '<div class="note">No matches flown yet.</div>';
@@ -572,5 +583,10 @@ $("#pn-save").onclick = async () => {
   $("#signin").hidden = false;
 })();
 offerInstall();
+(async () => {
+  let all = [];
+  try { const r = await fetch("api/games"); if (r.ok) all = (await r.json()).games || []; } catch (e) { return; }      // (the launcher's bay: one game)
+  $("#si-games").innerHTML = all.map((g) => `<div class="card">${cardHtml(g.id, SHORT[g.id] || g.name, true)}</div>`).join("");
+})();
 
 addEventListener("scroll", () => $("#m-head").classList.toggle("stuck", scrollY > 40), { passive: true });

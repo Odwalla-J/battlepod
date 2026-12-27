@@ -71,7 +71,9 @@ loadout, the five slots under it, and the slot's settings, skins and decals on
 the right, where **Save** keeps the changes. **Pilot & Stats**, at the top, has
 the pilot's name, career and highscores in the game chosen; **Change PIN** and
 **Sign Out** are beside it. It is the phone's page in a wide window: a narrow
-one (under 1100 pixels) has the phone's layout and its menu.
+one (under 1100 pixels) has the phone's layout and its menu. The games' title
+cards are the console's own pictures, `console-art/<game>.jpg` beside the
+`teslatech` folder; a game without one shows its name.
 
 <img src="screenshots/mechbay-phone.jpg" alt="The Mech Bay on a phone: signing in, a slot's 'Mech, its skin and decal, and the menu" width="820">
 
