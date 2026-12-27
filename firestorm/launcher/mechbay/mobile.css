@@ -3,12 +3,12 @@
    android/art.py, Michroma is the console's (SIL OFL). */
 @font-face { font-family: Michroma; src: url(Michroma.ttf); font-display: block; }
 :root { --orange: #ff7a10; --amber: #ffb040; --yellow: #ffef3a; --green: #38e04a; --edge: #3f8f5a; --deep: #0b1f1a; --well: #050e0b;
-  --pale: #e4e8dc; --dim: #93a096; --red: #ff4a30; --m: Michroma, "Arial", sans-serif; --cut: 18px;
+  --pale: #e4e8dc; --dim: #93a096; --red: #ff4a30; --vh: 1vh; --m: Michroma, "Arial", sans-serif; --cut: 18px;
   --display: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% calc(100% - var(--cut)), calc(100% - var(--cut)) 100%, 0 100%); }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
 html { background: #1c261f; -webkit-text-size-adjust: 100%; }
-body { margin: 0; min-height: 100vh; min-height: 100dvh; color: var(--pale); font: 14px/1.4 Verdana, "DejaVu Sans", Roboto, sans-serif; }
+body { margin: 0; color: var(--pale); font: 14px/1.4 Verdana, "DejaVu Sans", Roboto, sans-serif; }
 body::before { content: ""; position: fixed; inset: 0; z-index: -1; background: url(metal.jpg) center / cover; }
 body.menu-open, body.asking { overflow: hidden; }
 b { font-weight: 700; }
@@ -61,7 +61,7 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .display::before { content: ""; position: absolute; inset: 1.5px; background: radial-gradient(ellipse at 50% 82%, #16382b 0, #091812 48%, var(--well) 80%); clip-path: var(--display); }
 .display > * { position: absolute; }
 .display canvas { inset: 0; width: 100%; height: 100%; display: block; touch-action: pan-y; }
-.m-viewport { height: 44vh; height: 44svh; min-height: 270px; max-height: 540px; }
+.m-viewport { height: calc(var(--vh) * 43); min-height: 240px; max-height: 540px; }
 .m-viewport .pic { inset: 40px 12px 12px; width: calc(100% - 24px); height: calc(100% - 52px); object-fit: contain; }
 .plate { left: 14px; top: 12px; right: 118px; pointer-events: none; text-shadow: 1px 1px 2px #000; }
 .mech-title { font: 400 18px/1.25 var(--m); color: #fff; overflow-wrap: anywhere; }
@@ -94,12 +94,13 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .m-games button::before { content: ""; position: absolute; inset: 4px; border-radius: 10px; border: 1.5px solid #000; background: repeating-linear-gradient(#5a2408 0 2px, #451a05 2px 4px); }
 .m-games button.on::before { background: repeating-linear-gradient(#ff9a1e 0 2px, #ee7f08 2px 4px); box-shadow: inset 0 0 12px #ffd060; }
 .m-games button span { position: relative; }
+@media (max-width: 400px) { .m-games { gap: 5px; padding: 5px; } .m-games button { padding: 4px 5px; font-size: 8.5px; } }
 .bays { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 0 12px 12px; }
-.bays a { position: relative; display: block; height: 52px; padding: 6px 4px 0; background: #000; border: 1px solid #5d7164; text-align: center; text-decoration: none; color: var(--green); overflow: hidden; }
+.bays a { position: relative; display: block; height: 54px; padding: 5px 3px 0; background: #000; border: 1px solid #5d7164; text-align: center; text-decoration: none; color: var(--green); overflow: hidden; }
 .bays b { display: block; font: 400 15px/19px var(--m); }
-.bays small { display: block; font-size: 10px; line-height: 15px; color: var(--pale); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bays small { display: block; color: var(--pale); overflow: hidden; line-height: 11.5px; font-size: 9.5px; max-height: 23px; overflow-wrap: anywhere; }
 .bays a.empty b, .bays a.empty small { color: #76837a; }
-.bays a.on { border: 2px solid var(--amber); padding: 5px 3px 0; background: #10241a; } .bays a.on b { color: var(--orange); }
+.bays a.on { border: 2px solid var(--amber); padding: 4px 2px 0; background: #10241a; } .bays a.on b { color: var(--orange); }
 .bays a.first::after { content: ""; position: absolute; right: 0; top: 0; border: 8px solid; border-color: var(--yellow) var(--yellow) transparent transparent; }
 
 /* ---- the editor's tabs and swatches */
@@ -149,8 +150,8 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .rk .pip { width: 4px; height: 4px; border-radius: 50%; background: currentColor; }
 
 /* ---- signing in, under the radar */
-#signin .display { height: 27vh; height: 27svh; min-height: 170px; margin-top: 12px; }
-.scope { left: 50%; top: 50%; height: calc(100% - 26px); aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; border: 1px solid #2c6b43;
+#signin .display { container-type: inline-size; height: calc(var(--vh) * 26); min-height: 130px; margin-top: 12px; }
+.scope { left: 50%; top: 50%; height: min(calc(100% - 26px), calc(100cqw - 26px)); aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; border: 1px solid #2c6b43;
   background: linear-gradient(#2c6b43, #2c6b43) center / 1px 100% no-repeat, linear-gradient(#2c6b43, #2c6b43) center / 100% 1px no-repeat,
     radial-gradient(circle closest-side, transparent 24.3%, #2c6b43 24.6% 25.4%, transparent 25.7% 49.3%, #2c6b43 49.6% 50.4%, transparent 50.7% 74.3%, #2c6b43 74.6% 75.4%, transparent 75.7%); }
 .scope::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(transparent 72%, rgba(56, 224, 74, .5)); animation: sweep 2.6s linear infinite; }
@@ -164,7 +165,29 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .ask h2 { width: 70%; margin: 0 auto 12px; background: #000; color: var(--orange); font: 400 13px/34px var(--m); text-align: center; }
 .ask .info { margin: 0 0 14px; } .ask .info b { display: block; color: var(--amber); font-weight: 400; margin-bottom: 3px; }
 .ask .keys { margin: 0; align-items: center; } .ask .go { height: 46px; font-size: 13px; text-transform: none; }
-@media (min-width: 640px) { #app, #signin { max-width: 560px; margin: 0 auto; } }
+
+/* ---- sizes. html.wide / .short / .slim are mobile.js's (its fit()): the page's width and height in its own
+   pixels, which a browser's "desktop site" or zoom makes other than the screen's; --vh is a hundredth of the height */
+.slim .display, .slim .panel, .slim .info, .slim .keys, .slim .main, .slim .m-games, .slim .bays { margin-left: 8px; margin-right: 8px; }
+.slim .m-head { padding-left: 8px; padding-right: 8px; } .slim .tabs { margin-left: 8px; margin-right: 8px; }
+.slim .f { grid-template-columns: 84px 1fr; font-size: 12px; }
+.slim .m-games { grid-template-columns: 1fr 1fr; } .slim .m-games button { height: 40px; font-size: 10px; }
+.slim .swatches { grid-template-columns: repeat(5, 1fr); } .slim .bays { gap: 4px; }
+.slim .b { padding: 0 18px; } .slim .m-overlay { grid-template-columns: 1fr; }
+.slim .mech-title { font-size: 15px; } .slim .go { font-size: 14px; } .slim .f input, .slim .f select { padding-left: 7px; }
+.short .strip { height: calc(28px + env(safe-area-inset-top)); } .short .strip::before { height: calc(9px + env(safe-area-inset-top)); }
+.short .strip h1 { height: 28px; line-height: 28px; font-size: 13px; }
+.short .m-games button { height: 44px; } .short .bays a { height: 50px; padding-top: 3px; } .short .bays a.on { padding-top: 2px; }
+/* a phone on its side, a folding phone open: the display on the left, stays; the rest on the right */
+.wide #app, .wide #signin { max-width: 1000px; margin: 0 auto; padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.wide #v-mech, .wide #v-garage, .wide #signin { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-content: start; align-items: start; }
+.wide #v-mech > *, .wide #v-garage > *, .wide #signin > * { grid-column: 2; }
+.wide #signin > .strip { grid-column: 1 / 3; }
+.wide #v-mech > .display, .wide #v-garage > .display, .wide #signin > .display { grid-column: 1; grid-row: 1 / span 12; position: sticky; top: 66px; margin-right: 0; }
+.wide #signin > .display { grid-row: 2 / span 12; top: 12px; } .wide #signin > .panel { margin-top: 12px; }
+.wide .m-viewport { height: calc(var(--vh) * 100 - 78px); min-height: 230px; }
+.wide #signin .display { height: calc(var(--vh) * 100 - 56px); max-height: 420px; }
+.wide .m-games button { height: 36px; font-size: 9.5px; } .wide #v-pin, .wide #v-pilot { max-width: 620px; margin: 0 auto; }
 #g-fields .f { margin-bottom: 10px; }
 .m-games button.on { color: #1c0b00; text-shadow: none; }
 .bays a, .tabs button, input, select { scroll-margin: 80px 0 20px; }

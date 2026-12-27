@@ -18,6 +18,26 @@ const pref = {
   set(k, v) { try { localStorage.setItem("mechbay-m-" + k, v); } catch (e) { /* this visit only */ } },
 };
 
+// ---------------------------------------------------------------- the page's size
+// "Desktop site" in a phone's browser lays the page out some 980 px wide and shows it tiny: magnified back to
+// the screen's own width. Then what the layout goes by: wide (two columns), short, slim, and --vh.
+function fit() {
+  const root = document.documentElement;
+  const own = innerWidth > innerHeight === screen.width > screen.height ? screen.width : screen.height;     // (iOS: never turned)
+  const z = matchMedia("(pointer: coarse)").matches && own < 1000 && innerWidth > own * 1.25 ? innerWidth / own : 1;
+  root.style.zoom = z === 1 ? "" : z;
+  const w = innerWidth / z, h = innerHeight / z;
+  root.classList.toggle("wide", w >= 600);
+  root.classList.toggle("slim", w < 340);
+  root.classList.toggle("short", h < 700);
+  if (fit.w !== w || Math.abs(fit.h - h) > 120) {     // not each time the address bar slides away
+    fit.w = w; fit.h = h;
+    root.style.setProperty("--vh", h / 100 + "px");
+  }
+}
+fit();
+addEventListener("resize", () => { if (!/^(INPUT|SELECT)$/.test(document.activeElement.tagName) || fit.w !== innerWidth) fit(); });
+
 // ---------------------------------------------------------------- a question, and the information boxes
 // ask("Empty Slot 2", "Its 'Mech is lost.", "Empty") -> true or false
 let answer = null;

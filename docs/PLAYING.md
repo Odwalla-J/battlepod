@@ -68,7 +68,8 @@ browser.
 
 <img src="screenshots/mechbay-phone.jpg" alt="The Mech Bay on a phone: signing in, a slot's 'Mech, its skin and decal, and the menu" width="820">
 
-On a phone the bay is one screen at a time, in the console's look. The games are
+On a phone the bay is one screen at a time, in the console's look (on its side,
+the 'Mech stays on the left and the rest is on the right). The games are
 at the top and the five slots under them: tap a slot to open it, and the one
 with the yellow corner is the primary. Drag the 'Mech to turn it; **Stats** lays
 its stats and loadout over it. **Save** keeps a slot's changes - the **Bay

@@ -26,7 +26,9 @@ All notable changes to this project are documented here. The format follows
   corner marked; an information box says what a slot is and what is not saved;
   emptying a slot, or leaving one with changes, asks in the page's own style.
   The launcher's bay and the TeslaTech server's now show the same page (before:
-  two looks).
+  two looks). It fits itself to the screen: small phones, a phone on its side
+  or a folding one open (the display on the left, the rest on the right), and a
+  browser set to "desktop site".
 - **Red Planet 4's track maps from the game's own radar.** `tools/rp4maps.py`
   reads a track's pieces and their radar drawings out of the game's archive and
   draws the whole track from above, in the radar's colors, with the score zones
