@@ -353,6 +353,24 @@ screens - the five MFDs, the radar and the plasma sign - open as windows.
 The MFDs are the racer's systems: LIFT CUT, SIDE SLIP, HORN, BOOST and CHUTE,
 each with its count, and the control mode (NOV, STD, VET, EXP) on MFD 3.
 
+**CPU racers.** The game has none of its own, so in a race from the TeslaTech
+console each one is a pod of its own: a hidden copy of the game on the console's
+PC, with no window, sound or picture, that a program drives round the track's
+racing line. To the pods it is one more racer. Set **CPU racers** (up to seven,
+eight racers in all) and **CPU skill** in the race's setup:
+
+| CPU skill | |
+|---|---|
+| Rookie | up to 30 m/s, bends taken gently |
+| Regular | up to 42 m/s |
+| Veteran | up to 60 m/s |
+| Extreme | flat out |
+
+They slow for bends, ramps and doors, stay low where a racer is fastest, go round a
+slower racer, and back off a wall. They drive the light racers, and they do not
+fire or hunt anyone. They know eight of the ten tracks: not yet Brewer's Bane or
+Paingod's Passage, and the console says so if one is chosen with CPU racers.
+
 ## The Mech Bay on an Android phone
 
 <img src="screenshots/android-app.jpg" alt="The Mech Bay's Android app: searching, two bays found, and the sign-in" width="820">
@@ -399,7 +417,7 @@ skins and decals are the game's own, a team game gives each pilot a team
 instead, and below the pods up to eight **bots** each have a skill and a 'Mech.
 On the right, **Mission** has the map or track, the length and the conditions,
 and **Options** the rest (heat, friendly fire, splash damage, limited ammo, or
-the hub games' CPU pilots and damage). **Default** puts the game's own settings
+the CPU pilots and racers of the hub games and Red Planet 4, and damage). **Default** puts the game's own settings
 back; **Recall** brings back the last match's.
 
 **3. Load it, and launch.** **LOAD** hands each pod its pilot; the pods load

@@ -38,6 +38,7 @@
  * controllers (named as the battlepod cockpit names them), [keys] buttons
  * to keys; rp4shim.log says what happened. */
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
 #include <mmsystem.h>
 #include <stdint.h>
@@ -355,6 +356,44 @@ static int joy_held(const struct jref *r)
 	}
 }
 
+/* ------------------------------------------------ a program at the controls
+ *
+ * [bot] port=N: this copy of the game is a CPU racer's. A program sends its
+ * controls by UDP to [net] address:N - "RP4C", the five axes 0..1000 (the
+ * throttle open at 1000, the stick at rest at 500) as ints, then 16 bytes, a
+ * bit for each board button - and the keyboard and controllers are left to
+ * the player's own copy. Nothing for a second: everything let go. */
+static int g_bot;
+static volatile LONG g_bot_v[5];
+static volatile uint8_t g_bot_b[16];
+static volatile DWORD g_bot_at;
+static struct in_addr g_net_ip;			/* [net] address, 0: none */
+
+static DWORD WINAPI bot_main(LPVOID p)
+{
+	WSADATA w;
+	SOCKET s;
+	struct sockaddr_in a;
+	struct { char tag[4]; int32_t v[5]; uint8_t b[16]; } m;
+	int i;
+
+	WSAStartup(0x202, &w);
+	s = socket(AF_INET, SOCK_DGRAM, 0);
+	memset(&a, 0, sizeof a);
+	a.sin_family = AF_INET;
+	a.sin_port = htons((u_short)g_bot);
+	a.sin_addr.s_addr = g_net_ip.s_addr ? g_net_ip.s_addr : htonl(INADDR_LOOPBACK);
+	if (bind(s, (struct sockaddr *)&a, sizeof a)) { say("bot: cannot listen on %d (%d)", g_bot, WSAGetLastError()); return 0; }
+	say("bot: controls from a program on port %d", g_bot);
+	for (;;) {
+		int n = recv(s, (char *)&m, sizeof m, 0);
+		if (n != sizeof m || memcmp(m.tag, "RP4C", 4)) { if (n < 0) Sleep(5); continue; }
+		for (i = 0; i < 5; i++) g_bot_v[i] = m.v[i] < 0 ? 0 : m.v[i] > 1000 ? 1000 : m.v[i];
+		for (i = 0; i < 16; i++) g_bot_b[i] = m.b[i];
+		g_bot_at = GetTickCount();
+	}
+}
+
 /* ------------------------------------------------ the controls */
 
 /* The five axes, in the board's order, and their ranges as the game
@@ -530,7 +569,8 @@ static DWORD WINAPI rio_main(LPVOID p)
 			rio_packet(0x8C, &off, 1);
 			say("board out of test mode");
 		}
-		if (!scanned || now - scanned > 2000) {
+		if (g_bot) f = 0;
+		if (!g_bot && (!scanned || now - scanned > 2000)) {
 			joy_scan();
 			for (a = 0; a < A_N; a++) g_jaxis[a].idx = jdev_find(g_jaxis[a].dev);
 			for (i = 0; i < NBTN; i++) g_jbtn[i].idx = jdev_find(g_jbtn[i].dev);
@@ -569,6 +609,7 @@ static DWORD WINAPI rio_main(LPVOID p)
 				if (f && a == A_STICK_Y) { if (key(VK_UP)) c = -1000; if (key(VK_DOWN)) c = 1000; }
 				u = (c + 1000) / 2;
 			}
+			if (g_bot) u = now - g_bot_at < 1000 ? (int)g_bot_v[a] : a >= A_STICK_Y ? 500 : 0;
 			/* The lever counts down as it opens: the game negates it
 			 * (the throttle's calibrator, 0x453340, moved its zero up
 			 * as our count rose, and the throttle stayed shut). Shut is
@@ -600,6 +641,7 @@ static DWORD WINAPI rio_main(LPVOID p)
 		}
 		for (i = 0; i < NBTN; i++) {
 			int h = (f && g_kbtn[i] && key(g_kbtn[i])) || joy_held(&g_jbtn[i]);
+			if (g_bot) h = now - g_bot_at < 1000 && (g_bot_b[i / 8] >> (i % 8) & 1);
 			if (h != g_held[i]) { g_held[i] = h; rio_button(i, h); }
 		}
 	}
@@ -882,12 +924,23 @@ static void vt_patch(void *obj, int slot, void *hook, void **orig)
 	VirtualProtect(&vt[slot], sizeof(void *), old, &old);
 }
 
+/* [view] draw=0: nothing is drawn (a CPU racer's copy, which nobody sees):
+ * the draws and clears answered as done. (Direct3D's null device, NULLREF,
+ * the game does not survive.) */
+static HRESULT WINAPI n_Clear(void *d, DWORD n, const void *r, DWORD f, DWORD c, float z, DWORD s) { return 0; }
+static HRESULT WINAPI n_DrawPrimitive(void *d, int t, UINT a, UINT n) { return 0; }
+static HRESULT WINAPI n_DrawIndexedPrimitive(void *d, int t, INT b, UINT m, UINT v, UINT s, UINT n) { return 0; }
+static HRESULT WINAPI n_DrawPrimitiveUP(void *d, int t, UINT n, const void *v, UINT s) { return 0; }
+static HRESULT WINAPI n_DrawIndexedPrimitiveUP(void *d, int t, UINT m, UINT v, UINT n, const void *i, int f, const void *p, UINT s) { return 0; }
+
 static DWORD q_window(const void *pp) { return ((const DWORD *)pp)[7]; }
 static HRESULT WINAPI i_CreateDevice(void *d3d, UINT ad, int type, HWND w, DWORD fl, void *pp, void **dev)
 {
 	HRESULT hr = -1;
 	UINT asked = ad;
+	int draw = cfg_int("view", "draw", 1);
 	if (VAD(ad)) ad = 0;
+	if (pp && !draw) { ((DWORD *)pp)[0] = 64; ((DWORD *)pp)[1] = 48; }
 	if (pp && cfg_int("displays", "windowed", 1)) {	/* (every screen a window of the desktop) */
 		DWORD *q = (DWORD *)pp;
 		if (!q[8]) {
@@ -938,6 +991,15 @@ static HRESULT WINAPI i_CreateDevice(void *d3d, UINT ad, int type, HWND w, DWORD
 				HWND gw = (HWND)(ULONG_PTR)q_window(pp);
 				if (gw) ShowWindow(gw, SW_HIDE);
 			}
+		}
+		if (!draw) {
+			void *was;
+			vt_patch(*dev, 43, (void *)n_Clear, &was);
+			vt_patch(*dev, 81, (void *)n_DrawPrimitive, &was);
+			vt_patch(*dev, 82, (void *)n_DrawIndexedPrimitive, &was);
+			vt_patch(*dev, 83, (void *)n_DrawPrimitiveUP, &was);
+			vt_patch(*dev, 84, (void *)n_DrawIndexedPrimitiveUP, &was);
+			say("  nothing is drawn on it");
 		}
 		vt_patch(*dev, 17, (void *)i_Present, (void **)&o_Present);
 	}
@@ -1037,6 +1099,118 @@ static void *WINAPI i_Direct3DCreate9(UINT v)
 	return d3d;
 }
 
+/* ------------------------------------------------ several copies on one PC
+ *
+ * [net] address=A: this copy is the pod at A. The game listens on every
+ * address (1501 for the console, 1502 for the other racers) and finds itself
+ * in the egg by the PC's own addresses, so a second copy could neither
+ * listen nor know which racer is its own. With this it listens on A alone,
+ * calls the others from A - they know a caller by its address - and is told
+ * the PC has no address but A.
+ *
+ * CPU racers and real pods: the console's PC runs the CPU racers' copies, at
+ * 127.0.0.11 and on, which is how the egg names them on every pod. They come
+ * last in it, and the game has the later racers call the earlier, so no pod
+ * ever has to call one. A call from 127.0.0.(10+k) to another PC goes out
+ * from port CPU_PORT + 64k and on; every pod's copy of this file takes a
+ * caller from such a port for the racer at 127.0.0.(10+k). */
+#define CPU_PORT 21000
+#define CPU_MAX 16
+#define LOCAL(ip) ((ntohl(ip) >> 8) == 0x7F0000)		/* 127.0.0.x */
+typedef int (WINAPI *BIND_t)(SOCKET, const struct sockaddr *, int);
+typedef struct hostent *(WINAPI *GHBN_t)(const char *);
+static BIND_t o_bind, o_connect;
+typedef int (WINAPI *GPN_t)(SOCKET, struct sockaddr *, int *);
+static GPN_t o_getpeername;
+static GHBN_t o_gethostbyname;
+
+static int WINAPI i_bind(SOCKET s, const struct sockaddr *a, int n)
+{
+	struct sockaddr_in b = *(const struct sockaddr_in *)a;
+	int r;
+
+	if (b.sin_addr.s_addr == INADDR_ANY) b.sin_addr = g_net_ip;
+	r = o_bind(s, (struct sockaddr *)&b, sizeof b);
+	say("net: listening on %s:%d: %s", inet_ntoa(b.sin_addr), ntohs(b.sin_port), r ? "refused" : "ok");
+	return r;
+}
+
+static int WINAPI i_connect(SOCKET s, const struct sockaddr *a, int n)
+{
+	struct sockaddr_in b;
+	const struct sockaddr_in *to = (const struct sockaddr_in *)a;
+	int r;
+
+	memset(&b, 0, sizeof b);
+	b.sin_family = AF_INET;
+	if (LOCAL(g_net_ip.s_addr) && !LOCAL(to->sin_addr.s_addr)) {	/* (a CPU racer, a pod) */
+		/* A port just used to call the same pod stays taken for minutes, and the
+		 * race would not start: each race has 8 of its own ([net] turn, counted
+		 * by the console), and a call ends without holding its port. */
+		static int next = -1;
+		struct linger off = { 1, 0 };
+		int k = (int)(ntohl(g_net_ip.s_addr) & 0xFF) - 10, i;
+		if (next < 0) next = 8 * (cfg_int("net", "turn", (int)(GetTickCount() / 1000)) & 7);
+		setsockopt(s, SOL_SOCKET, SO_LINGER, (const char *)&off, sizeof off);
+		for (i = 0; i < 64; i++) {
+			b.sin_port = htons((u_short)(CPU_PORT + 64 * k + next++ % 64));
+			if (!o_bind(s, (struct sockaddr *)&b, sizeof b)) break;
+		}
+	} else {
+		b.sin_addr = g_net_ip;
+		o_bind(s, (struct sockaddr *)&b, sizeof b);
+	}
+	r = o_connect(s, a, n);
+	{ int e = WSAGetLastError();
+	  say("net: calling %s:%d: %d", inet_ntoa(to->sin_addr), ntohs(to->sin_port), r ? e : 0);
+	  WSASetLastError(e); }
+	return r;
+}
+
+static int WINAPI i_getpeername(SOCKET s, struct sockaddr *a, int *n)
+{
+	int r = o_getpeername(s, a, n);
+	struct sockaddr_in *f = (struct sockaddr_in *)a;
+	int k = r ? 0 : (ntohs(f->sin_port) - CPU_PORT) / 64;
+
+	if (k >= 1 && k <= CPU_MAX && !(LOCAL(f->sin_addr.s_addr) && f->sin_addr.s_addr != htonl(INADDR_LOOPBACK))) {
+		say("net: %s:%d is CPU racer %d", inet_ntoa(f->sin_addr), ntohs(f->sin_port), k);
+		f->sin_addr.s_addr = htonl(0x7F00000A + k);
+	}
+	return r;
+}
+
+static struct hostent *WINAPI i_gethostbyname(const char *name)
+{
+	static char *list[2] = { (char *)&g_net_ip, NULL }, *none[1] = { NULL };
+	static struct hostent h = { (char *)"rp4", none, AF_INET, 4, list };
+	return &h;
+}
+
+/* [view] hide=1: no window, no cursor, no sound - a CPU racer's copy.
+ * [sound] mute=1: the sound alone. */
+typedef HWND (WINAPI *CWEW_t)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+typedef BOOL (WINAPI *SW_t)(HWND, int);
+typedef BOOL (WINAPI *SCP_t)(int, int);
+typedef int (WINAPI *SC_t)(BOOL);
+typedef char (__cdecl *MCC_t)(void *);
+static CWEW_t o_CreateWindowExW; static SW_t o_ShowWindow; static SCP_t o_SetCursorPos; static SC_t o_ShowCursor;
+static MCC_t o_alcMakeContextCurrent;
+static HWND WINAPI i_CreateWindowExW(DWORD ex, LPCWSTR c, LPCWSTR t, DWORD st, int x, int y, int w, int h, HWND p, HMENU m, HINSTANCE i, LPVOID l)
+{
+	return o_CreateWindowExW(ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, c, t, st & ~WS_VISIBLE, x, y, w, h, p, m, i, l);
+}
+static BOOL WINAPI i_ShowWindow(HWND w, int how) { return o_ShowWindow(w, SW_HIDE); }
+static BOOL WINAPI i_SetCursorPos(int x, int y) { return TRUE; }
+static int WINAPI i_ShowCursor(BOOL on) { return on ? 1 : -1; }
+static char __cdecl i_alcMakeContextCurrent(void *ctx)
+{
+	char r = o_alcMakeContextCurrent(ctx);
+	void (__cdecl *gain)(int, float) = (void *)GetProcAddress(GetModuleHandleA("OpenAL32.dll"), "alListenerf");
+	if (ctx && gain) { gain(0x100A, 0.0f); say("sound: muted"); }
+	return r;
+}
+
 /* Point one import of the game's executable at our function. */
 static void iat_hook(const char *dll, const char *fn, void *hook, void **orig)
 {
@@ -1053,9 +1227,12 @@ static void iat_hook(const char *dll, const char *fn, void *hook, void **orig)
 		for (; names->u1.AddressOfData; names++, slots++) {
 			IMAGE_IMPORT_BY_NAME *ibn;
 			DWORD old;
-			if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
-			ibn = (IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData);
-			if (strcmp((char *)ibn->Name, fn)) continue;
+			if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) {	/* (fn "#2": by number) */
+				if (fn[0] != '#' || (int)IMAGE_ORDINAL(names->u1.Ordinal) != atoi(fn + 1)) continue;
+			} else {
+				ibn = (IMAGE_IMPORT_BY_NAME *)(base + names->u1.AddressOfData);
+				if (strcmp((char *)ibn->Name, fn)) continue;
+			}
 			*orig = (void *)slots->u1.Function;
 			VirtualProtect(&slots->u1.Function, sizeof(void *), PAGE_READWRITE, &old);
 			slots->u1.Function = (ULONG_PTR)hook;
@@ -1098,6 +1275,27 @@ BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r)
 			for (t = strtok(b, ", "); t && k < 8; t = strtok(NULL, ", "), k++)
 				sscanf(t, "%dx%d", &g_vsz[k][0], &g_vsz[k][1]);
 		}
+		iat_hook("WS2_32.dll", "#5", (void *)i_getpeername, (void **)&o_getpeername);
+		{
+			char b[64];
+			cfg_str("net", "address", "", b, sizeof b);
+			if (b[0]) {
+				g_net_ip.s_addr = inet_addr(b);
+				iat_hook("WS2_32.dll", "#2", (void *)i_bind, (void **)&o_bind);
+				iat_hook("WS2_32.dll", "#4", (void *)i_connect, (void **)&o_connect);
+				iat_hook("WS2_32.dll", "#52", (void *)i_gethostbyname, (void **)&o_gethostbyname);
+				say("net: this copy is the pod at %s", b);
+			}
+		}
+		if ((g_bot = cfg_int("bot", "port", 0))) CreateThread(NULL, 0, bot_main, NULL, 0, NULL);
+		if (cfg_int("view", "hide", 0)) {
+			iat_hook("USER32.dll", "CreateWindowExW", (void *)i_CreateWindowExW, (void **)&o_CreateWindowExW);
+			iat_hook("USER32.dll", "ShowWindow", (void *)i_ShowWindow, (void **)&o_ShowWindow);
+			iat_hook("USER32.dll", "SetCursorPos", (void *)i_SetCursorPos, (void **)&o_SetCursorPos);
+			iat_hook("USER32.dll", "ShowCursor", (void *)i_ShowCursor, (void **)&o_ShowCursor);
+		}
+		if (cfg_int("view", "hide", 0) || cfg_int("sound", "mute", 0))
+			iat_hook("OpenAL32.dll", "alcMakeContextCurrent", (void *)i_alcMakeContextCurrent, (void **)&o_alcMakeContextCurrent);
 		if (g_vmons) iat_hook("USER32.dll", "GetMonitorInfoW", (void *)i_GetMonitorInfoW, (void **)&o_GetMonitorInfoW);
 		if (cfg_int("view", "fps", 0) || cfg_int("view", "hwvp", 1) || g_vmons)
 			iat_hook("d3d9.dll", "Direct3DCreate9", (void *)i_Direct3DCreate9, (void **)&o_Direct3DCreate9);

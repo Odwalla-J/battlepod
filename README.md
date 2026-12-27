@@ -86,7 +86,8 @@ operator console.
       <sub>Tesla pod · rpl4opt.exe 4.11, 2012</sub><br><br>
       VWE's last Red Planet, run as itself, with a <code>dinput8.dll</code>
       that is the pod's controls board and the pod's five MFDs, radar and
-      plasma sign in windows of their own.
+      plasma sign in windows of their own - and with CPU racers, which the
+      game never had.
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/console-home.jpg" alt="Choosing a game on the console">

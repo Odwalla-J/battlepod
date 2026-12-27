@@ -122,11 +122,13 @@ class Race:
     """A race across pods: wait for their games, send the egg, launch them
     together, follow it, and stop it at its length or when told to.
     Everything the pods report goes to on_event(pod, name, ints); the
-    phases to on_phase(name)."""
+    phases to on_phase(name). The race goes on without a `spare` address
+    whose game is lost once it runs."""
 
-    def __init__(self, addresses, egg, length, on_event=None, on_phase=None, log=None):
+    def __init__(self, addresses, egg, length, on_event=None, on_phase=None, log=None, spare=()):
         self.log = log or (lambda msg: None)
         self.pods = [Pod(a, on_event, self.log) for a in addresses]
+        self.spare = set(spare)
         self.egg = egg
         self.length = length
         self.on_phase = on_phase or (lambda name: None)
@@ -163,10 +165,18 @@ class Race:
                 now = time.time()
                 if now - last_query > 0.5:
                     for p in self.pods:
-                        p.query()
+                        try:
+                            p.query()
+                        except OSError:
+                            pass            # (its pump finds it gone)
                     last_query = now
-                for p in self.pods:
+                for p in list(self.pods):
                     if not p.pump():
+                        if self.running_since and p.address in self.spare:
+                            self.log("the game at %s went away: on without it" % p.address)
+                            p.close()
+                            self.pods.remove(p)
+                            continue
                         self.error = "the game at %s went away" % p.address
                         self.log(self.error)
                         return False

@@ -8,6 +8,14 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **CPU racers in Red Planet 4**, which has none of its own. The console runs up
+  to seven hidden copies of the game, each a pod like the others to the race, and
+  drives them round a racing line worked out from the track's own walls
+  (`teslatech/games/rp4cpu.py`, `tools/rp4lines.py`), at four skill levels, on
+  eight of the ten tracks. The race goes on if one of the copies is lost. The
+  `dinput8.dll` of every pod must be this one: it knows a CPU racer's call from
+  another PC. New in it, all off unless set: `[net] address`, `[bot] port`,
+  `[view] hide` and `draw`, `[sound] mute`.
 - **The Mech Bay's Android app** ([android/](android/README.md)): it looks for
   the center's Mech Bay on the phone's Wi-Fi and opens it - no address to type,
   no QR code. A lone bay opens by itself, the last one used is tried first,

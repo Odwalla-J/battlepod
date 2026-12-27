@@ -402,6 +402,8 @@ class Console:
             seats[str(n)] = seat
         if not names:
             raise ValueError("seat at least one pilot")
+        if hasattr(ad, "check"):
+            ad.check(settings, [s for s in seats.values() if s])
         most = getattr(ad, "MAX_SEATS", None)
         bots = self.bots_of(sc, body.get("bots"))
         if most and len(names) + len(bots) > most:

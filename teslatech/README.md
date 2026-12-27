@@ -14,6 +14,8 @@ it. Design: [docs/TESLATECH-DESIGN.md](../docs/TESLATECH-DESIGN.md).
 | `common/` | Shared by both: the games, the network protocol, settings, system checks |
 | `tools/ttctl.py` | Drives pods from a command line (the console's side of the protocol, for testing) |
 | `tools/rp4maps.py` | Draws Red Planet 4's track maps from the game's own radar data, into `rp4\art\maps` |
+| `games/rp4cpu.py`, `games/rp4lines/` | Red Planet 4's CPU racers: hidden copies of the game on the console's PC (`rp4\cpu\1`..`7`, made when first needed, their files linked to the game's), driven along each track's racing line |
+| `tools/rp4lines.py` | Works those racing lines out from the tracks' own walls and floors |
 | `tools/vendor.py` | Puts Pillow into `vendor/` for the bundled Python 3.13 |
 | `install/setup-kiosk.ps1` | Makes a PC boot into TeslaTech (dry run unless `-Apply`; `-Undo` reverses it) |
 | `install/install.ps1` | The whole install of a pod or the console on Windows 10: files to `C:\TeslaTech`, DirectPlay, Defender, Windows quietened (`tidy-windows.ps1`), pod number, name, kiosk, fixed address. `check-pc.ps1` reports on a PC. `install/kit/` is the set-up kit's double-click files - see [docs/INSTALL-CENTRE.md](../docs/INSTALL-CENTRE.md) |

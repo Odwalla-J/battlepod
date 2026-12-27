@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 
@@ -88,6 +89,94 @@ class RedPlanet4Egg(unittest.TestCase):
         from teslatech.games import rp4
         keys = [o[0] for o in rp4.schema()["seat"][0]["options"]]
         self.assertNotIn("blkspk", keys)               # it crashes the release
+
+
+class RedPlanet4Cpu(unittest.TestCase):
+    SEATS = [{"pod": 1, "address": "10.10.0.11", "pilot": "Comet", "vehicle": "speck", "color": "Blue", "badge": "None"}]
+
+    def test_come_last_and_differ(self):
+        from teslatech.games import rp4
+        m = rp4.Match({"map": "burnt", "minutes": "3", "bots": "7", "skill": "3"}, list(self.SEATS))
+        self.assertEqual([p.address for p in m.race.pods],
+                         ["10.10.0.11"] + ["127.0.0.%d" % n for n in range(11, 18)])
+        self.assertEqual(len({s["pilot"].lower() for s in m.seats}), 8)
+        self.assertNotIn("Blue", [s["color"] for s in m.seats[1:]])
+        self.assertEqual([r["cpu"] for r in m.board.values()], [False] + [True] * 7)
+        self.assertNotIn("10.10.0.11", m.race.spare)   # a pod lost still ends the race
+
+    def test_none(self):
+        from teslatech.games import rp4
+        m = rp4.Match({"map": "burnt", "minutes": "3"}, list(self.SEATS))
+        self.assertIsNone(m.cpu)
+        self.assertEqual(len(m.seats), 1)
+
+    def test_check(self):
+        from teslatech.games import rp4, rp4cpu
+        rp4.check({"map": "burnt", "bots": "7"}, self.SEATS)
+        with self.assertRaises(ValueError):
+            rp4.check({"map": "burnt", "bots": "7"}, self.SEATS * 2)
+        for k, _ in rp4.MAPS:
+            if not rp4cpu.has_line(k):
+                rp4.check({"map": k, "bots": "0"}, self.SEATS)
+                with self.assertRaises(ValueError):
+                    rp4.check({"map": k, "bots": "1"}, self.SEATS)
+
+    def test_lines(self):
+        import json
+        import math
+        from teslatech.games import rp4, rp4cpu
+        for k, _ in rp4.MAPS:
+            if rp4cpu.has_line(k):
+                with open(os.path.join(rp4cpu.LINES, k + ".json")) as f:
+                    legs = json.load(f)["legs"]
+                self.assertEqual(len(legs), 3, k)
+                for g in legs:
+                    self.assertLess(max(math.dist(a[:3], b[:3]) for a, b in zip(g, g[1:])), 9, k)
+                self.assertLess(math.dist(legs[2][-1][:3], legs[1][0][:3]), 45, k)     # it closes
+
+    def test_steers_to_the_line(self):
+        """A racer that goes where it is pushed: straight on from the line's start, then beside it."""
+        from teslatech.games import rp4cpu
+        leg = [[0.0, 0.0, -5.0 * i, 9.0, 9.0] for i in range(200)]
+        d = rp4cpu.Driver([leg, leg], rp4cpu.SKILLS["3"])
+        throttle, _, stick, _ = d.drive(0, (0, 0, -100), (0, 0, 0, 1), (0, 0, -20))
+        self.assertEqual((throttle, stick), (1000, 500))
+        self.assertGreater(d.drive(.03, (6, 0, -101), (0, 0, 0, 1), (0, 0, -20))[2], 600)      # off to the right: left
+        self.assertLess(d.drive(.06, (-6, 0, -102), (0, 0, 0, 1), (0, 0, -20))[2], 400)
+        d.drive(.09, (0, 0, -900), (0, 0, 0, 1), (0, 0, -20))                                   # let go elsewhere
+        self.assertEqual(d.k, 180)
+
+    def test_goes_on_without_a_lost_copy(self):
+        import socket
+        import struct
+        import threading
+        from teslatech.games import munga
+        def game(srv, runs):
+            c = srv.accept()[0]
+            c.settimeout(.05)
+            t = time.time()
+            while time.time() - t < runs:
+                try:
+                    c.recv(65536)
+                    c.sendall(munga.packet(5, 1, struct.pack("<iii", 2, munga.RUNNING, 0)))
+                except OSError:
+                    pass
+            c.close()
+        pods, old = ["127.0.0.61", "127.0.0.62"], munga.PORT
+        srvs = [socket.create_server((a, 0)) for a in pods]
+        srvs[1].close()
+        munga.PORT = srvs[0].getsockname()[1]
+        srvs[1] = socket.create_server((pods[1], munga.PORT))
+        try:
+            for spare, ok in ((pods[1:], True), ((), False)):
+                for s, runs in zip(srvs, (9, 1.5)):
+                    threading.Thread(target=game, args=(s, runs), daemon=True).start()
+                r = munga.Race(pods, "", 1, spare=spare)
+                self.assertEqual(bool(r.run()), ok)
+        finally:
+            munga.PORT = old
+            for s in srvs:
+                s.close()
 
 
 class Receipts(unittest.TestCase):

@@ -18,7 +18,7 @@ import threading
 import time
 
 from ..common import conf
-from . import munga
+from . import munga, rp4cpu
 
 log = logging.getLogger("rp4")
 
@@ -45,6 +45,7 @@ BADGES = [("None", "None"), ("Celtic", "Celtic"), ("Desert", "Desert"), ("Flames
           ("Giraffe", "Giraffe"), ("Hawaii", "Hawaii"), ("Korean", "Korean Camo"), ("Lightning", "Lightning"),
           ("Razzle Dazzle", "Razzle Dazzle"), ("Rising Sun", "Rising Sun"), ("Tiger Stripe", "Tiger Stripes")]
 LENGTHS = [3, 5, 7, 10, 15, 20]
+MOST = 8                # racers in a race
 
 
 def schema():
@@ -62,6 +63,10 @@ def schema():
              "options": [(str(m), "%d minutes" % m) for m in LENGTHS]},
             {"key": "compression", "label": "Score compression", "type": "toggle", "default": "0",
              "help": "Keeps the racers' scores closer together"},
+            {"key": "bots", "label": "CPU racers", "type": "choice", "default": "0",
+             "options": [(str(n), "None" if not n else "%d" % n) for n in range(rp4cpu.MOST + 1)]},
+            {"key": "skill", "label": "CPU skill", "type": "choice", "default": "2",
+             "options": [("1", "Rookie"), ("2", "Regular"), ("3", "Veteran"), ("4", "Extreme")]},
         ],
         "seat": [
             {"key": "vehicle", "label": "Racer", "type": "choice", "default": "speck",
@@ -75,6 +80,16 @@ def schema():
         "scoreboard": {"score": "Score", "scored": "Zones", "kills": "Kills"},
         "name_len": 20,
     }
+
+
+def check(settings, seats):
+    """Before a setup is taken: what it asks for that cannot be raced."""
+    bots = int(settings.get("bots") or 0)
+    if bots and not rp4cpu.has_line(settings["map"]):
+        raise ValueError("CPU racers do not know %s yet: choose %s" % (
+            dict(MAPS)[settings["map"]], ", ".join(n for k, n in MAPS if rp4cpu.has_line(k))))
+    if bots + len(seats) > MOST:
+        raise ValueError("Red Planet 4.0 takes %d racers at most, CPU racers included" % MOST)
 
 
 def vehicle_name(key):
@@ -156,7 +171,9 @@ class Match:
 
     def __init__(self, settings, seats, on_change=None):
         self.settings = settings
-        self.seats = seats
+        cpu = rp4cpu.pick(int(settings.get("bots") or 0), seats)
+        self.cpu = rp4cpu.Racers(cpu, settings["map"], settings.get("skill")) if cpu else None
+        self.seats = seats = seats + cpu            # (theirs last: see rp4cpu)
         self.length = int(float(settings.get("minutes") or 5) * 60)
         self.on_change = on_change or (lambda: None)
         self.phase = "starting"
@@ -167,10 +184,12 @@ class Match:
         self.lock = threading.Lock()
         # the racers by host: 2 for the first seat, 3 for the next...
         self.board = {i + 2: {"pod": s["pod"], "pilot": s["pilot"], "vehicle": vehicle_name(s["vehicle"]),
-                              "score": 0, "scored": 0, "kills": 0, "deaths": 0, "boosts": 0, "final": None}
+                              "score": 0, "scored": 0, "kills": 0, "deaths": 0, "boosts": 0, "final": None,
+                              "cpu": bool(s.get("cpu"))}
                       for i, s in enumerate(seats)}
         self.race = munga.Race([s["address"] for s in seats], egg(settings, seats), self.length,
-                               on_event=self._event, on_phase=self._phase, log=self._log)
+                               on_event=self._event, on_phase=self._phase, log=self._log,
+                               spare=[s["address"] for s in cpu])
 
     def _log(self, msg):
         log.info(msg)
@@ -182,6 +201,8 @@ class Match:
         self.phase = name
         if name == "running":
             self.started = time.time()
+            if self.cpu:
+                self.cpu.go()
         if name == "ended":
             self.ended = time.time()
         self.on_change()
@@ -214,12 +235,17 @@ class Match:
     def start(self):
         def go():
             try:
+                if self.cpu:
+                    self.cpu.start()
                 ok = self.race.run()
                 if not ok:
                     self.error = self.race.error
             except Exception as e:
                 log.exception("the race")
                 self.error = str(e)
+            finally:
+                if self.cpu:
+                    self.cpu.stop()
             self.phase = "ended"
             self.ended = self.ended or time.time()
             self.on_change()
