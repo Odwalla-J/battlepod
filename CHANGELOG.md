@@ -540,6 +540,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **End match in Firestorm and Ultimate always ends it.** When a pod never reported that
+  its match was over, the console went on saying that a match was running until it was
+  restarted. It now closes the match 40 seconds after **End** was pressed.
 - **Red Planet: the red doors are seen to open and shut.** The cockpit always
   drew them shut, though the game's own doors were moving behind the picture:
   their leaves hang on joints the pod sends with each frame, which only 'Mechs

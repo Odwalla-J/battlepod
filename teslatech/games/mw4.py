@@ -298,6 +298,7 @@ class MW4Match:
         self.launched_at = None
         self.board = []
         self.stop_flag = False
+        self.stopped_at = None
         con = launcher_module("console")
         self.con = con.Console(folder(edition), lambda: mech_table(edition))
 
@@ -472,6 +473,9 @@ class MW4Match:
                         break
             if self.stop_flag and self.phase != "running":
                 break
+            if self.stopped_at and time.time() - self.stopped_at > 40:
+                self._log("the pods never said that the match ended: closed without them")
+                break
             self.on_change()
         time.sleep(3)                   # the pods' records finished
         self._camera_window(False)
@@ -492,6 +496,7 @@ class MW4Match:
 
     def end(self):
         self.stop_flag = True
+        self.stopped_at = self.stopped_at or time.time()
         self._log("ended by the operator")
         try:
             self.con.end()
